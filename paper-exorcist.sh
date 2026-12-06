@@ -30,7 +30,7 @@ import tempfile
 import warnings
 import zipfile
 
-VERSION = "1.5.2"
+VERSION = "1.5.3"
 IMAGE_FORMATS = {
     ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP",
     ".bmp": "BMP", ".tif": "TIFF", ".tiff": "TIFF",
@@ -40,6 +40,8 @@ HEIF_SUFFIXES = {".heic", ".heif"}
 PAGE_SUFFIXES = set(IMAGE_FORMATS) | HEIF_SUFFIXES
 # A document candidate whose rim is more colored than this has swallowed background.
 COLORED_RIM_LIMIT = 0.08
+# How far from the page's own color (in Lab a/b) a pixel must be to count as not paper.
+RIM_COLOR_DISTANCE = 16
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 
@@ -382,19 +384,26 @@ def text_coverage(points, ink):
     return float((inside * ink).sum()) / count
 
 
-def colored_rim(points, vivid):
-    """Share of strongly colored pixels just inside a quad's border.
+def colored_rim(points, lab):
+    """Share of pixels just inside a quad's border whose color is not the page's.
 
-    Paper is close to neutral; a desk lit by an LED strip is not, and it is
-    often brighter than the page. A candidate whose rim is colored swallowed
-    background, and warping it bends the text lines Tesseract has to read.
+    The reference is the brighter half of the quad's own middle, which is paper
+    whatever tint the lamp gave it. A desk glowing under an LED strip or a light
+    wooden one can be as bright as the page; a candidate whose rim has their
+    color swallowed background, and warping it bends the lines Tesseract reads.
     """
-    inside = np.zeros(vivid.shape, np.uint8)
+    inside = np.zeros(lab.shape[:2], np.uint8)
     cv2.fillConvexPoly(inside, np.rint(points).astype(np.int32), 1)
     sides = np.linalg.norm(points - np.roll(points, -1, axis=0), axis=1)
     band = max(3, round(float(sides.min()) * 0.06))
-    rim = inside & (1 - cv2.erode(inside, np.ones((2 * band + 1, 2 * band + 1), np.uint8)))
-    return float(vivid[rim > 0].mean()) if rim.any() else 0.0
+    core = cv2.erode(inside, np.ones((2 * band + 1, 2 * band + 1), np.uint8)) > 0
+    rim = (inside > 0) & ~core
+    if not rim.any() or not core.any():
+        return 0.0
+    lightness = lab[..., 0][core]
+    paper = np.median(lab[..., 1:][core][lightness >= np.median(lightness)], axis=0)
+    distance = np.hypot(*(lab[..., 1:][rim] - paper).T)
+    return float((distance > RIM_COLOR_DISTANCE).mean())
 
 
 def detect_border_document(gray, min_area):
@@ -485,8 +494,7 @@ def detect_document(rgb, min_area):
     size = (max(2, round(width * scale)), max(2, round(height * scale)))
     small = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
     raw_gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
-    hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
-    vivid = ((hsv[..., 1] > 120) & (hsv[..., 2] > 60)).astype(np.uint8)
+    lab = cv2.cvtColor(small, cv2.COLOR_RGB2LAB).astype(np.float32)
     ink = text_mask(raw_gray)
     gray = cv2.GaussianBlur(raw_gray, (5, 5), 0)
     edges = cv2.Canny(gray, 40, 140)
@@ -536,7 +544,7 @@ def detect_document(rgb, min_area):
                 if not np.any(inner) or not np.any(ring):
                     continue
                 contrast = abs(float(np.median(gray[inner > 0])) - float(np.median(gray[ring > 0])))
-                if contrast < 12 or colored_rim(points, vivid) > COLORED_RIM_LIMIT:
+                if contrast < 12 or colored_rim(points, lab) > COLORED_RIM_LIMIT:
                     continue
                 candidates.append((area, points))
                 break
@@ -544,7 +552,7 @@ def detect_document(rgb, min_area):
         points = max(candidates, key=lambda candidate: candidate[0])[1]
     else:
         points = detect_border_document(raw_gray, min_area)
-        if points is None or colored_rim(points, vivid) > COLORED_RIM_LIMIT:
+        if points is None or colored_rim(points, lab) > COLORED_RIM_LIMIT:
             return None
     points *= np.array([width / w, height / h], dtype=np.float32)
     points[:, 0] = np.clip(points[:, 0], 0, width - 1)

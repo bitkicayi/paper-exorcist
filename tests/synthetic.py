@@ -15,17 +15,17 @@ def make_page(lines, size=(1240, 1754), font_size=34):
     return page
 
 
-def make_lit_desk_photo(path, lines, quality=90):
-    """A page with an LED-lit strip of desk right above it, as bright as the paper.
+def make_lit_desk_photo(path, lines, desk=(255, 100, 255), quality=90):
+    """A page with a strip of desk right above it, as bright as the paper.
 
     In grayscale the two merge into one tall rectangle; only color tells the
-    magenta desk from the page.
+    desk (magenta under an LED strip by default, or light wood) from the page.
     """
     page = np.asarray(make_page(lines, font_size=40)).astype(np.float32) * 0.65
     h, w = page.shape[:2]
     photo = np.full((2400, 1900, 3), (30, 24, 34), np.float32)
     top, left = 600, 330
-    photo[top - 380:top, left:left + w] = (255, 100, 255)
+    photo[top - 380:top, left:left + w] = desk
     photo[top:top + h, left:left + w] = page
     Image.fromarray(photo.astype(np.uint8)).save(path, quality=quality)
     return path

@@ -2,6 +2,11 @@
 
 the rectangle's medical history.
 
+## 1.5.3
+
+- fixed: a light wooden desk got the same treatment the purple one did in 1.5.2: mistaken for more paper, swallowed, bent. wood is too polite to count as "strongly colored", so the rim is now compared with the page's own color instead of a fixed idea of vivid. paper under a warm lamp still counts as paper.
+- on the retaken book photos that brought the worst page from 70% of the words back to 86%, as good as cropping it by hand.
+
 ## 1.5.2
 
 - fixed: a desk glowing under an led strip, brighter than the paper itself, was mistaken for more paper. the crop swallowed it, the warp bent the lines and ocr read about half the words. paper is boring and grey; anything with a colored rim is now refused as paper and the full photo is kept.

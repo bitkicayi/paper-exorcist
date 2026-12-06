@@ -61,13 +61,16 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertNotIn(b"/ASCII85Decode", (self.work / "out.pdf").read_bytes())
 
     def test_colored_desk_is_not_mistaken_for_paper(self):
-        # Seen on a real book photo under an LED strip: the glowing desk merged
-        # with the page, the warp bent the lines and OCR recall fell from 82% to 41%.
-        photo = make_lit_desk_photo(self.work / "lit.jpg", LINES)
-        result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", photo)
-        self.assertNotIn("perspektif düzeltildi", result.stderr)
-        self.assertIn("tam görüntü", result.stderr)
-        self.assertEqual(page_count(self.work / "out.pdf"), 1)
+        # Seen on real book photos: a desk under an LED strip, and a light wooden
+        # one, merged with the page; the warp bent the lines and OCR lost words.
+        for name, desk in (("led", (255, 100, 255)), ("wood", (220, 190, 150))):
+            with self.subTest(desk=name):
+                photo = make_lit_desk_photo(self.work / f"{name}.jpg", LINES, desk=desk)
+                pdf = self.work / f"{name}.pdf"
+                result = self.run_script("--no-ocr", "-o", pdf, photo)
+                self.assertNotIn("perspektif düzeltildi", result.stderr)
+                self.assertIn("tam görüntü", result.stderr)
+                self.assertEqual(page_count(pdf), 1)
 
     def test_transparent_pixels_become_white_paper(self):
         from PIL import Image
