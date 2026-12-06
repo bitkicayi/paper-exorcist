@@ -11,7 +11,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import make_photo  # noqa: E402
+from synthetic import make_lit_desk_photo, make_photo  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parent.parent / "paper-exorcist.sh"
 LINES = [f"Line {i}: the haunted rectangle signs a lease." for i in range(1, 25)]
@@ -59,6 +59,15 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.work / "out.pdf").stat().st_mode), 0o644)
         # ASCII85 would make every image stream ~25% larger for nothing.
         self.assertNotIn(b"/ASCII85Decode", (self.work / "out.pdf").read_bytes())
+
+    def test_colored_desk_is_not_mistaken_for_paper(self):
+        # Seen on a real book photo under an LED strip: the glowing desk merged
+        # with the page, the warp bent the lines and OCR recall fell from 82% to 41%.
+        photo = make_lit_desk_photo(self.work / "lit.jpg", LINES)
+        result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", photo)
+        self.assertNotIn("perspektif düzeltildi", result.stderr)
+        self.assertIn("tam görüntü", result.stderr)
+        self.assertEqual(page_count(self.work / "out.pdf"), 1)
 
     def test_transparent_pixels_become_white_paper(self):
         from PIL import Image

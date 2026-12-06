@@ -2,6 +2,11 @@
 
 the rectangle's medical history.
 
+## 1.5.2
+
+- fixed: a desk glowing under an led strip, brighter than the paper itself, was mistaken for more paper. the crop swallowed it, the warp bent the lines and ocr read about half the words. paper is boring and grey; anything with a colored rim is now refused as paper and the full photo is kept.
+- on a real book photo that brought ocr from 41% of the words back to 82%.
+
 ## 1.5.1
 
 - about 30% faster with ocr: tesseract now gets an uncompressed image instead of waiting for a png nobody keeps.

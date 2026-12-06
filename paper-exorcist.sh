@@ -30,7 +30,7 @@ import tempfile
 import warnings
 import zipfile
 
-VERSION = "1.5.1"
+VERSION = "1.5.2"
 IMAGE_FORMATS = {
     ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP",
     ".bmp": "BMP", ".tif": "TIFF", ".tiff": "TIFF",
@@ -38,6 +38,8 @@ IMAGE_FORMATS = {
 # iPhone photos arrive as HEIC; heif-convert (libheif-examples) decodes them.
 HEIF_SUFFIXES = {".heic", ".heif"}
 PAGE_SUFFIXES = set(IMAGE_FORMATS) | HEIF_SUFFIXES
+# A document candidate whose rim is more colored than this has swallowed background.
+COLORED_RIM_LIMIT = 0.08
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 
@@ -380,6 +382,21 @@ def text_coverage(points, ink):
     return float((inside * ink).sum()) / count
 
 
+def colored_rim(points, vivid):
+    """Share of strongly colored pixels just inside a quad's border.
+
+    Paper is close to neutral; a desk lit by an LED strip is not, and it is
+    often brighter than the page. A candidate whose rim is colored swallowed
+    background, and warping it bends the text lines Tesseract has to read.
+    """
+    inside = np.zeros(vivid.shape, np.uint8)
+    cv2.fillConvexPoly(inside, np.rint(points).astype(np.int32), 1)
+    sides = np.linalg.norm(points - np.roll(points, -1, axis=0), axis=1)
+    band = max(3, round(float(sides.min()) * 0.06))
+    rim = inside & (1 - cv2.erode(inside, np.ones((2 * band + 1, 2 * band + 1), np.uint8)))
+    return float(vivid[rim > 0].mean()) if rim.any() else 0.0
+
+
 def detect_border_document(gray, min_area):
     """Recover near-upright large pages whose contour is broken by shadows."""
     h, w = gray.shape
@@ -468,6 +485,8 @@ def detect_document(rgb, min_area):
     size = (max(2, round(width * scale)), max(2, round(height * scale)))
     small = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
     raw_gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    hsv = cv2.cvtColor(small, cv2.COLOR_RGB2HSV)
+    vivid = ((hsv[..., 1] > 120) & (hsv[..., 2] > 60)).astype(np.uint8)
     ink = text_mask(raw_gray)
     gray = cv2.GaussianBlur(raw_gray, (5, 5), 0)
     edges = cv2.Canny(gray, 40, 140)
@@ -517,7 +536,7 @@ def detect_document(rgb, min_area):
                 if not np.any(inner) or not np.any(ring):
                     continue
                 contrast = abs(float(np.median(gray[inner > 0])) - float(np.median(gray[ring > 0])))
-                if contrast < 12:
+                if contrast < 12 or colored_rim(points, vivid) > COLORED_RIM_LIMIT:
                     continue
                 candidates.append((area, points))
                 break
@@ -525,7 +544,7 @@ def detect_document(rgb, min_area):
         points = max(candidates, key=lambda candidate: candidate[0])[1]
     else:
         points = detect_border_document(raw_gray, min_area)
-        if points is None:
+        if points is None or colored_rim(points, vivid) > COLORED_RIM_LIMIT:
             return None
     points *= np.array([width / w, height / h], dtype=np.float32)
     points[:, 0] = np.clip(points[:, 0], 0, width - 1)

@@ -115,6 +115,8 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 
 **one bad photo killed the whole zip.** `--keep-going` skips it, including damaged zips and damaged files inside them, finishes the pdf and exits with `2` so scripts can tell. a mistyped path or a `--zip-max-*` limit still stops the run, and `--strict` refuses to share a command with it.
 
+**half the words are missing.** the photo is the usual suspect. whatsapp shrinks photos to about 0.8 megapixels; send them as a document instead. keep the whole page in frame, the hand out of it, the book as flat as it allows, and the purple gaming light off. ocr reads letters, not vibes.
+
 **it's slow.** ocr is most of the time. `--jobs` uses more cores, `--no-ocr` skips the reading entirely.
 
 this is still a coffee-powered script, not a resurrection service.
