@@ -7,6 +7,17 @@ exorcist="${PAPER_EXORCIST:-$(command -v paper-exorcist || echo "$HOME/.local/bi
 log="${XDG_CACHE_HOME:-$HOME/.cache}/paper-exorcist/last-run.log"
 mkdir -p "$(dirname "$log")"
 
+# Turkish when PAPER_EXORCIST_LANG or the locale says so, English otherwise.
+case "${PAPER_EXORCIST_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
+    tr* | TR*) turkish=1 ;;
+    *) turkish="" ;;
+esac
+
+# say TURKISH ENGLISH
+say() {
+    if [ -n "$turkish" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi
+}
+
 tell() {
     if command -v notify-send >/dev/null 2>&1; then
         notify-send --app-name=paper-exorcist --icon=x-office-document "paper-exorcist" "$1"
@@ -31,11 +42,13 @@ else
     inputs=("$@")
 fi
 if [ "${#inputs[@]}" -eq 0 ]; then
-    complain "önce fotoğraf, zip ya da klasör seçin. boşluğu pdf'e çeviremiyorum; denedim."
+    complain "$(say "önce fotoğraf, zip ya da klasör seçin. boşluğu pdf'e çeviremiyorum; denedim." \
+        "select photos, a zip or a folder first. i can't turn nothing into a pdf; i tried.")"
     exit 1
 fi
 if [ ! -x "$exorcist" ]; then
-    complain "paper-exorcist bulunamadı. repoda 'make install' çalıştırın."
+    complain "$(say "paper-exorcist bulunamadı. repoda 'make install' çalıştırın." \
+        "paper-exorcist not found. run 'make install' in the repo.")"
     exit 1
 fi
 
@@ -65,7 +78,9 @@ pid=$!
 # Feed zenity from the log's [n/total] lines. A failed write means the window
 # was closed, and a closed window means "stop".
 progress() {
-    local step="" last=""
+    local step="" last="" starting evicting
+    starting="$(say "[başlıyor]" "[starting]")"
+    evicting="$(say "gölgeler tahliye ediliyor..." "evicting the shadows...")"
     while kill -0 "$pid" 2>/dev/null; do
         step="$(grep -o '^\[[0-9]*/[0-9]*\]' "$log" | tail -n 1)"
         if [ -n "$step" ] && [ "$step" != "$last" ]; then
@@ -74,14 +89,14 @@ progress() {
             step="${step%]}"
             printf '%s\n' "$((${step%/*} * 99 / ${step#*/}))" || return
         fi
-        printf '# %s\n' "${last:-[başlıyor]} gölgeler tahliye ediliyor..." || return
+        printf '# %s %s\n' "${last:-$starting}" "$evicting" || return
         sleep 0.3
     done
     printf '100\n'
 }
 
 if command -v zenity >/dev/null 2>&1; then
-    progress | zenity --progress --title="paper-exorcist" --text="kağıt okunuyor..." \
+    progress | zenity --progress --title="paper-exorcist" --text="$(say "kağıt okunuyor..." "reading the paper...")" \
         --percentage=0 --auto-close --width=420
 fi
 if kill -0 "$pid" 2>/dev/null && command -v zenity >/dev/null 2>&1; then
@@ -91,9 +106,10 @@ wait "$pid"
 status=$?
 
 case "$status" in
-    0) tell "$(basename -- "$output") hazır. gölgeler tahliye edildi." ;;
-    2) tell "$(basename -- "$output") hazır, ama bazı sayfalar direndi. ayrıntılar: $log" ;;
-    130 | 143) tell "iptal edildi. kağıt hâlâ perili." ;;
-    *) complain "$(tail -n 8 "$log")"$'\n\n'"tam kayıt: $log" ;;
+    0) tell "$(basename -- "$output") $(say "hazır. gölgeler tahliye edildi." "is ready. shadows evicted.")" ;;
+    2) tell "$(basename -- "$output") $(say "hazır, ama bazı sayfalar direndi. ayrıntılar:" \
+        "is ready, but some pages resisted. details:") $log" ;;
+    130 | 143) tell "$(say "iptal edildi. kağıt hâlâ perili." "cancelled. the paper is still haunted.")" ;;
+    *) complain "$(tail -n 8 "$log")"$'\n\n'"$(say "tam kayıt:" "full log:") $log" ;;
 esac
 exit "$status"

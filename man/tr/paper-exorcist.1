@@ -1,0 +1,256 @@
+.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.6.0" "Kullanıcı Komutları"
+.nh
+.ad l
+.SH AD
+paper-exorcist \- kâğıt fotoğraflarını tek, temiz, aranabilir bir PDF'e çevirir
+.SH KULLANIM
+.B paper-exorcist
+.RI [ seçenekler ]
+.IR resim | zip | klasör " ..."
+.SH AÇIKLAMA
+Telefonunuz perili bir dikdörtgen sundu; bu araç bir PDF sunar.
+.B paper-exorcist
+her fotoğraftaki sayfayı bulur, kırpar, perspektifini düzeltir, isterseniz
+gölgeleri tahliye eder ve bütün sayfaları tek PDF'te toplar.
+Aksi söylenmedikçe
+.BR tesseract (1)
+de çalışır ve her sayfanın üstüne görünmez, seçilebilir metin koyar; böylece
+PDF'te arama yapılabilir, metin kopyalanabilir.
+.PP
+Girdiler PNG, JPEG, WebP, BMP, tek sayfalık TIFF ve HEIC/HEIF fotoğraflar,
+bunların ZIP arşivleri (alt klasörler dahil) ve klasörlerdir.
+Klasör ve arşiv içerikleri doğal dosya adı sırasıyla alınır;
+.IR sayfa10 ,
+.IR sayfa9 'dan
+sonra gelir.
+Her resim bir sayfa olur, girdiler verildikleri sırayla eklenir.
+Sayfalar paralel işlenir.
+.PP
+Sayfa sınırı bulunamazsa görüntünün tamamı kullanılır ve uyarı yazılır.
+Bitmiş PDF yalnızca işlem başarılı olursa ortaya çıkar; var olan bir dosyanın
+üzerine
+.B \-\-force
+olmadan asla yazılmaz.
+.SH SEÇENEKLER
+.SS Çıktı
+.TP
+.BI \-o " PDF" "\fR, \fP\-\-output " PDF
+PDF'in yolu.
+Tek girdide varsayılan, bulunulan klasörde
+.IR GİRDİ_ADI.pdf 'tir;
+birden fazla girdide zorunludur.
+.TP
+.BR \-f ", " \-\-force
+Var olan PDF'in üzerine yaz.
+.TP
+.BR \-\-paper " {" a4 | letter | image }
+Sayfa boyutu.
+.B image
+her sayfaya görüntünün
+.B \-\-dpi
+ile hesaplanan kendi boyutunu verir.
+Varsayılan: a4.
+.TP
+.BI \-\-dpi " DPI"
+.B "\-\-paper image"
+için çözünürlük, 36 ile 1200 arası.
+Varsayılan: 300.
+.TP
+.BI \-\-margin\-mm " MM"
+Sayfa kenar boşluğu, 0 ile 50 arası.
+Varsayılan: 5.
+.TP
+.BR \-\-compression " {" auto | lossless | jpeg }
+Görüntülerin saklanma biçimi.
+.B auto
+JPEG ve HEIC kaynakları JPEG olarak sıkıştırır, diğerlerini kayıpsız bırakır.
+Varsayılan: auto.
+.TP
+.BI \-\-jpeg\-quality " 1-100"
+JPEG kalitesi.
+Varsayılan: 92.
+.SS Sayfayı bulmak
+.TP
+.BI \-\-crop " X,Y,W,H"
+Sayfayı algılamak yerine piksel cinsinden elle kırp (x, y, genişlik, yükseklik).
+.TP
+.B \-\-no\-auto\-crop
+Görüntünün tamamını kullan.
+.TP
+.B \-\-strict
+Sayfa sınırı bulunamazsa tam görüntüyle devam etmek yerine PDF oluşturmadan
+dur.
+Yalnızca otomatik kırpmayla;
+.B \-\-keep\-going
+ile birlikte kullanılamaz.
+.TP
+.BI \-\-min\-area " ORAN"
+Bir sayfanın sayfa sayılması için kaplaması gereken en küçük alan oranı,
+0.01 ile 0.95 arası (0.95 hariç).
+Varsayılan: 0.15.
+.TP
+.BI \-\-debug\-dir " KLASÖR"
+Algılamanın ne gördüğünü kaydet: inandığı köşeler (yeşil) ve son sayfa.
+Kayıt ayrıca köşeleri ve düzenleyip yeniden kullanabileceğiniz bir
+.B \-\-crop
+önerisi yazar.
+.SS Daha iyi görünmek
+.TP
+.BR \-\-mode " {" color | gray | bw | scan }
+.B color
+fotoğrafın renklerini korur,
+.B gray
+ve
+.B bw
+renkleri atar,
+.B scan
+gölgeleri ve dengesiz ışığı düzleştirip taranmış gibi duran gri bir sayfa
+üretir.
+Varsayılan: color.
+.TP
+.BR \-\-rotate " {" 0 | 90 | 180 | 270 | auto }
+Kırpmadan sonra sayfayı saat yönünde döndür.
+.B auto
+Tesseract'a hangi tarafın yukarı olduğunu sorar ve yalnızca eminse döndürür;
+çok az metin içeren sayfalar olduğu gibi kalır.
+.B osd
+dil verisini gerektirir.
+Varsayılan: 0.
+.SS Metni okumak (OCR)
+.TP
+.BR \-\-ocr ", " \-\-no\-ocr
+Seçilebilir metin ekle ya da yalnızca görüntüleri koy.
+.B \-\-no\-ocr
+Tesseract gerektirmez.
+Varsayılan: \-\-ocr.
+.TP
+.BI \-\-ocr\-lang " DİL"
+.B +
+ile birleştirilmiş Tesseract dilleri, örneğin
+.BR tur+eng " veya " eng .
+Kurulu olanları
+.B tesseract \-\-list\-langs
+gösterir.
+Varsayılan: tur+eng.
+.TP
+.BR \-\-ocr\-psm " {" 3 | 4 | 6 | 11 }
+Sayfa yerleşimi: 3 otomatik, 4 tek sütun, 6 tek metin bloğu, 11 dağınık
+etiketler.
+Varsayılan: 3.
+.TP
+.BR \-\-ocr\-preprocess " {" scan | none }
+Gölgeleri yalnızca okuma için kullanılan bir çalışma kopyasında temizle; PDF'teki
+sayfaya dokunulmaz.
+.B none
+görüntüyü olduğu gibi okur.
+Varsayılan: scan.
+.TP
+.BI \-\-ocr\-timeout " SANİYE"
+Bir sayfayı okuma süresi sınırı.
+Varsayılan: 120.
+.SS Çok sayıda girdi
+.TP
+.BR \-r ", " \-\-recursive
+Klasör girdilerinin alt klasörlerine de bak.
+.TP
+.BR \-j ", " \-\-jobs " \fISAYI\fP"
+Aynı anda işlenen sayfa sayısı, 1 ile 64 arası.
+Varsayılan: çekirdek sayısı, en fazla 4.
+.TP
+.BR \-k ", " \-\-keep\-going
+İşlenemeyen sayfaları, bozuk ZIP'leri ve bozuk ZIP üyelerini atla, PDF'i
+kalanlarla oluştur; çıkış kodu bu durumda 2 olur.
+Güvenlik sınırları ve bulunamayan girdiler işlemi yine durdurur.
+.TP
+.BI \-\-zip\-max\-mb " MiB"
+ZIP'lerden açılacak resimlerin toplam boyut sınırı.
+Varsayılan: 1024.
+.TP
+.BI \-\-zip\-max\-files " SAYI"
+ZIP'lerden alınacak resim sayısı sınırı.
+Varsayılan: 5000.
+.SS Diğer
+.TP
+.BR \-h ", " \-\-help
+Örnekli kısa yardım.
+.TP
+.B \-\-version
+Sürümü yaz.
+.SH ÇIKIŞ KODU
+.TP
+.B 0
+PDF hazır.
+.TP
+.B 1
+Bir şeyler ters gitti; PDF yazılmadı.
+.TP
+.B 2
+PDF hazır, ama
+.B \-\-keep\-going
+bazı sayfaları atladı; sonda listelenirler.
+.TP
+.B 130
+Ctrl\-C veya SIGTERM ile iptal edildi; geride bir şey kalmadı.
+.SH ORTAM
+.TP
+.B PAPER_EXORCIST_LANG
+Türkçe iletiler için
+.BR tr ,
+İngilizce için
+.BR en .
+Verilmezse yerel ayar karar verir: önce
+.BR LC_ALL ,
+sonra
+.BR LC_MESSAGES ,
+sonra
+.BR LANG .
+.TP
+.B PAPER_EXORCIST_PYTHON
+Çalıştırılacak Python yorumlayıcısı.
+Varsayılan:
+.IR /usr/bin/python3 .
+.SH DOSYALAR
+.TP
+.I ~/.cache/paper\-exorcist/last\-run.log
+Dosyalar uygulamasının sağ tık menüsünden
+.RB ( "make install\-nautilus" )
+başlatılan son çalışmanın tam kaydı.
+.SH ÖRNEKLER
+Tek fotoğraf, adını ondan alan tek PDF:
+.PP
+.RS
+.B paper-exorcist foto.jpg
+.RE
+.PP
+Taranmış gibi duran kitap sayfalarından oluşan bir zip, yan duranlar
+düzeltilmiş halde:
+.PP
+.RS
+.B paper-exorcist \-\-mode scan \-\-rotate auto \-o kitap.pdf sayfalar.zip
+.RE
+.PP
+Koca bir dönem, lanetli tek bir fotoğrafın durdurmasına izin vermeden:
+.PP
+.RS
+.B paper-exorcist \-\-recursive \-\-keep\-going \-o donem.pdf ./dersler
+.RE
+.PP
+Kırpmanın neden yanlış gittiğini görmek, sonra elle kırpmak:
+.PP
+.RS
+.B paper-exorcist \-\-debug\-dir debug/ \-o sayfa.pdf foto.jpg
+.br
+.B paper-exorcist \-\-crop 120,80,1000,1400 \-o sayfa.pdf foto.jpg
+.RE
+.SH NOTLAR
+Kötü sonuçların çoğu fotoğrafta başlar.
+Mesajlaşma uygulamaları fotoğrafları bir megapikselin epey altına küçültür;
+onları belge olarak gönderin.
+Sayfanın tamamını kadraja alın, elleri dışarıda tutun, kitabı düz bastırın ve
+renkli ışıkları kapatın: kâğıttan parlak parlayan bir masa kâğıt sayılmaz ve
+fotoğrafın tamamı kullanılır.
+.SH AYRICA BAKINIZ
+.BR tesseract (1),
+.BR heif\-convert (1)
+.PP
+https://github.com/bitkicayi/paper\-exorcist

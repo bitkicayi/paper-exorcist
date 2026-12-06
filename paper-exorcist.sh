@@ -4,8 +4,11 @@ set -euo pipefail
 
 python_bin="${PAPER_EXORCIST_PYTHON:-/usr/bin/python3}"
 if ! command -v "$python_bin" >/dev/null 2>&1; then
-    printf 'Hata: Python bulunamadı: %s\n' "$python_bin" >&2
-    printf 'Kurulum: sudo apt install python3 python3-opencv python3-pil python3-reportlab\n' >&2
+    case "${PAPER_EXORCIST_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
+        tr* | TR*) printf 'Hata: Python bulunamadı: %s\nKurulum: ' "$python_bin" >&2 ;;
+        *) printf 'Error: Python not found: %s\nInstall: ' "$python_bin" >&2 ;;
+    esac
+    printf 'sudo apt install python3 python3-opencv python3-pil python3-reportlab\n' >&2
     exit 127
 fi
 
@@ -30,7 +33,7 @@ import tempfile
 import warnings
 import zipfile
 
-VERSION = "1.5.3"
+VERSION = "1.6.0"
 IMAGE_FORMATS = {
     ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP",
     ".bmp": "BMP", ".tif": "TIFF", ".tiff": "TIFF",
@@ -44,6 +47,261 @@ COLORED_RIM_LIMIT = 0.08
 RIM_COLOR_DISTANCE = 16
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
+
+
+def interface_language():
+    """Turkish when PAPER_EXORCIST_LANG or the locale asks for it, English otherwise."""
+    for name in ("PAPER_EXORCIST_LANG", "LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(name, "")
+        if value:
+            return "tr" if value.lower().startswith("tr") else "en"
+    return "en"
+
+
+LANGUAGE = interface_language()
+
+# English is the source text; this is what the Turkish locale reads instead.
+TURKISH = {
+    "Missing Python dependency: {error}.\nInstall: sudo apt install python3-opencv python3-pil python3-reportlab\nUsing a custom Python? Check the PAPER_EXORCIST_PYTHON variable.":
+        "Eksik Python bağımlılığı: {error}.\nKurulum: sudo apt install python3-opencv python3-pil python3-reportlab\nÖzel Python ortamı kullanıyorsanız PAPER_EXORCIST_PYTHON değişkenini kontrol edin.",
+    "Crop must look like X,Y,WIDTH,HEIGHT; X/Y >= 0, width/height >= 2.":
+        "Kırpma X,Y,GENİŞLİK,YÜKSEKLİK biçiminde olmalı; X/Y >= 0, genişlik/yükseklik >= 2.",
+    "examples:\n  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n  paper-exorcist --mode scan -o book.pdf pages.zip\n  paper-exorcist --rotate auto -k -o all.pdf ./photos\n\nexit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n130 cancelled.\nlanguage: turkish when the locale is turkish; PAPER_EXORCIST_LANG=en or tr\ndecides instead.\nmore: man paper-exorcist":
+        "örnekler:\n  paper-exorcist foto.jpg                      tek fotoğraf, tek pdf: foto.pdf\n  paper-exorcist --mode scan -o kitap.pdf sayfalar.zip\n  paper-exorcist --rotate auto -k -o hepsi.pdf ./fotograflar\n\nçıkış kodu: 0 tamam, 1 hata, 2 tamam ama sayfa atlandı (--keep-going),\n130 iptal.\ndil: yerel ayar Türkçeyse Türkçe; PAPER_EXORCIST_LANG=en veya tr ile\nseçilebilir.\nayrıntılar: man paper-exorcist",
+    "Crop document photos, fix their perspective, add searchable text\nand bind them into one PDF.":
+        "Belge fotoğraflarını kırp, perspektiflerini düzelt, aranabilir metin\nekle ve tek PDF'te topla.",
+    "Photos, ZIP archives or folders, in page order":
+        "Sayfa sırasıyla fotoğraflar, ZIP arşivleri veya klasörler",
+    "IMAGE_ZIP_DIR":
+        "RESİM_ZIP_KLASÖR",
+    "N":
+        "SAYI",
+    "DIR":
+        "KLASÖR",
+    "RATIO":
+        "ORAN",
+    "LANG":
+        "DİL",
+    "SECONDS":
+        "SANİYE",
+    "Output PDF; for a single input defaults to INPUT_NAME.pdf here":
+        "Çıktı PDF yolu; tek girdide varsayılan: bu klasörde GİRDİ_ADI.pdf",
+    "Look inside subfolders too":
+        "Klasörlerin altına da bak",
+    "Overwrite an existing PDF":
+        "Mevcut PDF'in üzerine yaz",
+    "Pages processed at once (default: cores, at most 4)":
+        "Aynı anda işlenecek sayfa sayısı (varsayılan: çekirdek sayısı, en fazla 4)",
+    "Skip pages that fail and build the PDF from the rest (exit status 2)":
+        "İşlenemeyen sayfaları atla; PDF'i kalan sayfalarla oluştur (çıkış kodu 2)",
+    "Save the detected corners and the final page image in this folder":
+        "Algılanan köşeleri ve son sayfa görüntüsünü bu klasöre kaydet",
+    "Crop by hand, in pixels":
+        "Piksel cinsinden elle kırp",
+    "Use the whole image":
+        "Görüntünün tamamını kullan",
+    "Stop without a PDF when no document is found":
+        "Belge algılanamazsa PDF oluşturmadan dur",
+    "Smallest share of the image a document must cover (default: 0.15)":
+        "Belgenin kaplaması gereken en küçük alan oranı (varsayılan: 0.15)",
+    "Color, gray, black-and-white or shadow-reduced scan (default: color)":
+        "Renkli, gri, siyah-beyaz veya gölge azaltılmış tarama (varsayılan: color)",
+    "Image compression in the PDF; auto recompresses JPEG/HEIC sources as JPEG (default: auto)":
+        "PDF resim sıkıştırması; auto: JPEG/HEIC kaynakları JPEG olarak sıkıştır (varsayılan: auto)",
+    "JPEG quality (default: 92)":
+        "JPEG sıkıştırma kalitesi (varsayılan: 92)",
+    "Rotate clockwise after cropping; auto lets Tesseract guess (default: 0)":
+        "Kırpmadan sonra saat yönünde döndür; auto: Tesseract yönü tahmin eder (varsayılan: 0)",
+    "Page size; image: the image's own size at --dpi (default: a4)":
+        "Sayfa boyutu; image: görüntünün --dpi ile kendi boyutu (varsayılan: a4)",
+    "DPI for --paper image (default: 300)":
+        "--paper image için DPI (varsayılan: 300)",
+    "Page margin in the PDF (default: 5 mm)":
+        "PDF sayfa kenar boşluğu (varsayılan: 5 mm)",
+    "Limit on the total unpacked image size from ZIPs (default: 1024 MiB)":
+        "ZIP'lerden açılacak toplam resim boyutu sınırı (varsayılan: 1024 MiB)",
+    "Limit on the number of images taken from ZIPs (default: 5000)":
+        "ZIP'lerden açılacak toplam resim sayısı sınırı (varsayılan: 5000)",
+    "Add selectable text (default)":
+        "Seçilebilir metin ekle (varsayılan)",
+    "Images only, no OCR":
+        "OCR yapmadan yalnızca görüntüyü ekle",
+    "Tesseract languages, e.g. tur+eng or eng (default: tur+eng)":
+        "Tesseract dilleri; örnek: tur+eng veya eng (varsayılan: tur+eng)",
+    "OCR layout: 3 automatic, 4 columns, 6 one text block, 11 scattered text (default: 3)":
+        "OCR yerleşimi: 3 otomatik, 4 sütun, 6 metin bloğu, 11 dağınık metin (varsayılan: 3)",
+    "Shadow cleanup for OCR only; the PDF image is unchanged (default: scan)":
+        "OCR için gölge temizliği; PDF görüntüsünü değiştirmez (varsayılan: scan)",
+    "OCR time limit per page (default: 120 seconds)":
+        "Sayfa başına OCR süre sınırı (varsayılan: 120 saniye)",
+    "Show the version and exit":
+        "Sürümü göster ve çık",
+    "--min-area must be between 0.01 and 0.95 (0.95 excluded).":
+        "--min-area 0.01 ile 0.95 arasında olmalı (0.95 hariç).",
+    "--dpi must be between 36 and 1200.":
+        "--dpi 36 ile 1200 arasında olmalı.",
+    "--margin-mm must be between 0 and 50.":
+        "--margin-mm 0 ile 50 arasında olmalı.",
+    "--strict only works with automatic cropping.":
+        "--strict yalnızca otomatik kırpma ile kullanılabilir.",
+    "--strict stops at the first problem, --keep-going carries on; pick one.":
+        "--strict ilk sorunda durur, --keep-going devam eder; birlikte kullanılamaz.",
+    "--zip-max-mb and --zip-max-files must be at least 1.":
+        "--zip-max-mb ve --zip-max-files en az 1 olmalı.",
+    "--jpeg-quality must be between 1 and 100.":
+        "--jpeg-quality 1 ile 100 arasında olmalı.",
+    "--jobs must be between 1 and 64.":
+        "--jobs 1 ile 64 arasında olmalı.",
+    "--ocr-lang must look like tur+eng.":
+        "--ocr-lang dil kodları tur+eng biçiminde olmalı.",
+    "--ocr-timeout must be positive and finite.":
+        "--ocr-timeout pozitif ve sonlu olmalı.",
+    "No supported images or ZIPs in the folder: {path}":
+        "Klasörde desteklenen resim veya ZIP bulunamadı: {path}",
+    "No supported image, ZIP or folder: {path}":
+        "Desteklenen resim, ZIP veya klasör bulunamadı: {path}",
+    "{prefix}Skipped: {label}: {reason}":
+        "{prefix}Atlandı: {label}: {reason}",
+    "No supported images in the archive.":
+        "Arşivde desteklenen resim bulunamadı.",
+    "Too many images in ZIPs; raise the limit with --zip-max-files.":
+        "ZIP resim sayısı sınırı aşıldı; --zip-max-files ile artırabilirsiniz.",
+    "Unpacked ZIP size limit exceeded; raise it with --zip-max-mb.":
+        "Açılmış ZIP boyutu sınırı aşıldı; --zip-max-mb ile artırabilirsiniz.",
+    "Encrypted ZIP images are not supported.":
+        "Şifreli ZIP resmi desteklenmiyor.",
+    "Unpacked ZIP size limit exceeded (--zip-max-mb).":
+        "Açılmış ZIP boyutu sınırı aşıldı (--zip-max-mb).",
+    "Could not open ZIP: {path}: {error}":
+        "ZIP açılamadı: {path}: {error}",
+    "Content is not {format}: {label}":
+        "İçerik {format} biçiminde değil: {label}",
+    "Animated or multi-page images are not supported: {label}":
+        "Animasyonlu/çok sayfalı resim desteklenmiyor: {label}",
+    "The image must be at least 2 x 2 pixels: {label}":
+        "Görüntü en az 2 x 2 piksel olmalı: {label}",
+    "HEIC conversion timed out.":
+        "HEIC dönüştürme zaman aşımı.",
+    "Could not convert HEIC: {error}":
+        "HEIC dönüştürülemedi: {error}",
+    "The HEIC converter produced no image.":
+        "HEIC dönüştürücü resim üretmedi.",
+    "Warning: the HEIC holds {count} images; only the first is used.":
+        "Uyarı: HEIC içinde {count} resim var; yalnızca ilki kullanılıyor.",
+    "full image":
+        "tam görüntü",
+    "The crop goes past the image: {label} ({width}x{height})":
+        "Kırpma görüntü sınırlarını aşıyor: {label} ({width}x{height})",
+    "cropped by hand":
+        "elle kırpıldı",
+    "Document border not found":
+        "Belge sınırı algılanamadı",
+    "Warning: {message}; using the full image.":
+        "Uyarı: {message}; tam görüntü kullanılıyor.",
+    "document cropped / perspective fixed":
+        "belge kırpıldı / perspektif düzeltildi",
+    "Corners: {corners}; --crop suggestion: {crop}":
+        "Köşeler: {corners}; --crop önerisi: {crop}",
+    "Orientation: too little text, left as it was.":
+        "Yön: metin az, olduğu gibi bırakıldı.",
+    "Orientation: {angle}° suggested but confidence is low ({confidence:.1f}); not rotated.":
+        "Yön: {angle}° önerildi ama güven düşük ({confidence:.1f}); döndürülmedi.",
+    "Orientation: rotated {angle}° (confidence {confidence:.1f}).":
+        "Yön: {angle}° döndürüldü (güven {confidence:.1f}).",
+    "Debug: {path}":
+        "Hata ayıklama: {path}",
+    "Tesseract is needed for selectable text and --rotate auto.\nInstall: sudo apt install tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core\nFor an image-only PDF, use --no-ocr.":
+        "Seçilebilir metin ve --rotate auto için Tesseract gerekli.\nKurulum: sudo apt install tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core\nYalnızca görüntü içeren PDF için --no-ocr kullanabilirsiniz.",
+    "Timed out while asking Tesseract for its languages.":
+        "Tesseract dil listesi alınırken zaman aşımı oluştu.",
+    "Tesseract failed to start: {error}":
+        "Tesseract başlatılamadı: {error}",
+    "Missing OCR language pack: {languages}.\nTurkish/English: sudo apt install tesseract-ocr-tur tesseract-ocr-eng\nFor --rotate auto: sudo apt install tesseract-ocr-osd\nInstalled languages: tesseract --list-langs":
+        "OCR dil paketi eksik: {languages}.\nTürkçe/İngilizce kurulumu: sudo apt install tesseract-ocr-tur tesseract-ocr-eng\n--rotate auto için: sudo apt install tesseract-ocr-osd\nYüklü dilleri görmek için: tesseract --list-langs",
+    "No font for the OCR text. Install: sudo apt install fonts-dejavu-core":
+        "OCR metin fontu bulunamadı. Kurulum: sudo apt install fonts-dejavu-core",
+    "OCR timed out: raise the limit with --ocr-timeout.":
+        "OCR zaman aşımı: --ocr-timeout ile süreyi artırabilirsiniz.",
+    "Tesseract OCR failed: {error}":
+        "Tesseract OCR başarısız: {error}",
+    "Tesseract returned no valid TSV text data.":
+        "Tesseract geçerli TSV metin verisi döndürmedi.",
+    "Tesseract returned invalid word coordinates.":
+        "Tesseract geçersiz sözcük koordinatları döndürdü.",
+    "The margin is too large for the page.":
+        "Kenar boşluğu sayfa için fazla büyük.",
+    "OCR: {count} words; {languages}":
+        "OCR: {count} sözcük; {languages}",
+    "Warning: OCR found no readable text on this page.":
+        "Uyarı: Bu sayfada OCR ile okunabilir metin bulunamadı.",
+    "Several inputs need an output PDF path: use -o.":
+        "Birden fazla girdi için -o ile çıktı PDF yolu verin.",
+    "Could not derive an output name; give one with -o.":
+        "Çıktı adı türetilemedi; -o ile çıktı PDF yolu verin.",
+    "The output must end in .pdf.":
+        "Çıktı dosyasının uzantısı .pdf olmalı.",
+    "The output folder does not exist: {path}":
+        "Çıktı klasörü mevcut değil: {path}",
+    "The output cannot be a symbolic link: {path}":
+        "Çıktı sembolik bağlantı olamaz: {path}",
+    "The output already exists: {path}. Use --force to replace it.":
+        "Çıktı zaten var: {path}. Değiştirmek için --force kullanın.",
+    "The output cannot be one of the inputs.":
+        "Çıktı bir girdi dosyasıyla aynı olamaz.",
+    "HEIC/HEIF images need heif-convert.\nInstall: sudo apt install libheif-examples":
+        "HEIC/HEIF resimleri için heif-convert gerekli.\nKurulum: sudo apt install libheif-examples",
+    "Could not process: {label}: {error}":
+        "İşlenemedi: {label}: {error}",
+    "No page could be processed; no PDF was created.":
+        "Hiçbir sayfa işlenemedi; PDF oluşturulmadı.",
+    "Output appeared while working: {path}":
+        "Çıktı işlem sırasında oluşturuldu: {path}",
+    "Done: {path} ({count} page)":
+        "Hazır: {path} ({count} sayfa)",
+    "Done: {path} ({count} pages)":
+        "Hazır: {path} ({count} sayfa)",
+    "Warning: {count} items skipped: {items}":
+        "Uyarı: {count} öğe atlandı: {items}",
+    "\nCancelled.":
+        "\nİşlem iptal edildi.",
+    "Error: {error}":
+        "Hata: {error}",
+}
+EPILOG = (
+    "examples:\n"
+    "  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n"
+    "  paper-exorcist --mode scan -o book.pdf pages.zip\n"
+    "  paper-exorcist --rotate auto -k -o all.pdf ./photos\n"
+    "\n"
+    "exit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n"
+    "130 cancelled.\n"
+    "language: turkish when the locale is turkish; PAPER_EXORCIST_LANG=en or tr\n"
+    "decides instead.\n"
+    "more: man paper-exorcist"
+)
+# argparse speaks for itself in a few places and Ubuntu ships it no Turkish.
+ARGPARSE_TURKISH = {
+    "usage: ": "kullanım: ",
+    "positional arguments": "konumsal argümanlar",
+    "options": "seçenekler",
+    "optional arguments": "seçenekler",
+    "show this help message and exit": "bu yardımı göster ve çık",
+    "%(prog)s: error: %(message)s\n": "%(prog)s: hata: %(message)s\n",
+    "the following arguments are required: %s": "şu argümanlar gerekli: %s",
+    "unrecognized arguments: %s": "tanınmayan argümanlar: %s",
+    "argument %(argument_name)s: %(message)s": "argüman %(argument_name)s: %(message)s",
+    "invalid choice: %(value)r (choose from %(choices)s)": "geçersiz seçim: %(value)r (seçenekler: %(choices)s)",
+    "invalid %(type)s value: %(value)r": "geçersiz %(type)s değeri: %(value)r",
+    "expected one argument": "bir değer bekleniyor",
+    "not allowed with argument %s": "%s ile birlikte kullanılamaz",
+}
+
+
+def say(text, **values):
+    """The message in the user's language, with {placeholders} filled in."""
+    if LANGUAGE == "tr":
+        text = TURKISH.get(text, text)
+    return text.format(**values) if values else text
 
 
 class ArchiveLimitError(ValueError):
@@ -63,11 +321,10 @@ def load_dependencies():
         from reportlab.pdfbase.ttfonts import TTFont
         from reportlab import rl_config
     except ImportError as exc:
-        raise ValueError(
-            f"Eksik Python bağımlılığı: {exc}.\n"
-            "Kurulum: sudo apt install python3-opencv python3-pil python3-reportlab\n"
-            "Özel Python ortamı kullanıyorsanız PAPER_EXORCIST_PYTHON değişkenini kontrol edin."
-        ) from exc
+        raise ValueError(say("Missing Python dependency: {error}.\n"
+                             "Install: sudo apt install python3-opencv python3-pil python3-reportlab\n"
+                             "Using a custom Python? Check the PAPER_EXORCIST_PYTHON variable.",
+                             error=exc)) from exc
     # ASCII85 turns image streams into text and makes every page ~25% larger.
     rl_config.useA85 = 0
 
@@ -79,10 +336,7 @@ def crop_argument(value):
             raise ValueError
         return x, y, width, height
     except ValueError:
-        raise argparse.ArgumentTypeError(
-            "Kırpma X,Y,GENİŞLİK,YÜKSEKLİK biçiminde olmalı; "
-            "X/Y >= 0, genişlik/yükseklik >= 2."
-        )
+        raise argparse.ArgumentTypeError(say("Crop must look like X,Y,WIDTH,HEIGHT; X/Y >= 0, width/height >= 2."))
 
 
 def default_jobs():
@@ -92,79 +346,85 @@ def default_jobs():
 
 
 def arguments():
+    if LANGUAGE == "tr":
+        argparse._ = lambda text: ARGPARSE_TURKISH.get(text, text)
     parser = argparse.ArgumentParser(
         prog="paper-exorcist",
-        description="Resim veya ZIP içindeki belgeleri kırp, perspektiflerini düzelt ve PDF oluştur.",
-        epilog="Örnek: paper-exorcist -o belgeler.pdf taramalar.zip sayfa1.png",
+        description=say("Crop document photos, fix their perspective, add searchable text\n"
+                        "and bind them into one PDF."),
+        epilog=say(EPILOG),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("inputs", nargs="+", metavar="RESİM_ZIP_KLASÖR")
+    parser.add_argument("inputs", nargs="+", metavar=say("IMAGE_ZIP_DIR"),
+                        help=say("Photos, ZIP archives or folders, in page order"))
     parser.add_argument("-o", "--output", metavar="PDF",
-                        help="Çıktı PDF yolu; tek girdide varsayılan: bu klasörde GİRDİ_ADI.pdf")
-    parser.add_argument("-r", "--recursive", action="store_true", help="Klasörlerin altına da bak")
-    parser.add_argument("-f", "--force", action="store_true", help="Mevcut PDF'in üzerine yaz")
-    parser.add_argument("-j", "--jobs", type=int, default=default_jobs(), metavar="SAYI",
-                        help="Aynı anda işlenecek sayfa sayısı (varsayılan: çekirdek sayısı, en fazla 4)")
+                        help=say("Output PDF; for a single input defaults to INPUT_NAME.pdf here"))
+    parser.add_argument("-r", "--recursive", action="store_true", help=say("Look inside subfolders too"))
+    parser.add_argument("-f", "--force", action="store_true", help=say("Overwrite an existing PDF"))
+    parser.add_argument("-j", "--jobs", type=int, default=default_jobs(), metavar=say("N"),
+                        help=say("Pages processed at once (default: cores, at most 4)"))
     parser.add_argument("-k", "--keep-going", action="store_true",
-                        help="İşlenemeyen sayfaları atla; PDF'i kalan sayfalarla oluştur (çıkış kodu 2)")
-    parser.add_argument("--debug-dir", metavar="KLASÖR",
-                        help="Algılanan köşeleri ve son sayfa görüntüsünü bu klasöre kaydet")
+                        help=say("Skip pages that fail and build the PDF from the rest (exit status 2)"))
+    parser.add_argument("--debug-dir", metavar=say("DIR"),
+                        help=say("Save the detected corners and the final page image in this folder"))
     crop = parser.add_mutually_exclusive_group()
-    crop.add_argument("--crop", type=crop_argument, metavar="X,Y,W,H", help="Piksel cinsinden elle kırp")
-    crop.add_argument("--no-auto-crop", action="store_true", help="Görüntünün tamamını kullan")
-    parser.add_argument("--strict", action="store_true", help="Belge algılanamazsa PDF oluşturmadan dur")
-    parser.add_argument("--min-area", type=float, default=0.15, metavar="ORAN",
-                        help="Belgenin kaplaması gereken en küçük alan oranı (varsayılan: 0.15)")
+    crop.add_argument("--crop", type=crop_argument, metavar="X,Y,W,H", help=say("Crop by hand, in pixels"))
+    crop.add_argument("--no-auto-crop", action="store_true", help=say("Use the whole image"))
+    parser.add_argument("--strict", action="store_true", help=say("Stop without a PDF when no document is found"))
+    parser.add_argument("--min-area", type=float, default=0.15, metavar=say("RATIO"),
+                        help=say("Smallest share of the image a document must cover (default: 0.15)"))
     parser.add_argument("--mode", choices=("color", "gray", "bw", "scan"), default="color",
-                        help="Renkli, gri, siyah-beyaz veya gölge azaltılmış tarama (varsayılan: color)")
+                        help=say("Color, gray, black-and-white or shadow-reduced scan (default: color)"))
     parser.add_argument("--compression", choices=("auto", "lossless", "jpeg"), default="auto",
-                        help="PDF resim sıkıştırması; auto: JPEG/HEIC kaynakları yeniden sıkıştır (varsayılan: auto)")
+                        help=say("Image compression in the PDF; auto recompresses JPEG/HEIC sources as JPEG (default: auto)"))
     parser.add_argument("--jpeg-quality", type=int, default=92, metavar="1-100",
-                        help="JPEG sıkıştırma kalitesi (varsayılan: 92)")
+                        help=say("JPEG quality (default: 92)"))
     parser.add_argument("--rotate", choices=("0", "90", "180", "270", "auto"), default="0",
-                        help="Kırpmadan sonra saat yönünde döndür; auto: Tesseract yönü tahmin eder")
+                        help=say("Rotate clockwise after cropping; auto lets Tesseract guess (default: 0)"))
     parser.add_argument("--paper", choices=("a4", "letter", "image"), default="a4",
-                        help="Sayfa boyutu; image: görüntü/DPI (varsayılan: a4)")
-    parser.add_argument("--dpi", type=int, default=300, help="image modunun DPI değeri (varsayılan: 300)")
+                        help=say("Page size; image: the image's own size at --dpi (default: a4)"))
+    parser.add_argument("--dpi", type=int, default=300, help=say("DPI for --paper image (default: 300)"))
     parser.add_argument("--margin-mm", type=float, default=5.0, metavar="MM",
-                        help="PDF sayfa kenar boşluğu (varsayılan: 5 mm)")
+                        help=say("Page margin in the PDF (default: 5 mm)"))
     parser.add_argument("--zip-max-mb", type=int, default=1024, metavar="MiB",
-                        help="ZIP'lerden açılacak toplam resim boyutu sınırı (varsayılan: 1024 MiB)")
-    parser.add_argument("--zip-max-files", type=int, default=5000, metavar="SAYI",
-                        help="ZIP'lerden açılacak toplam resim sayısı sınırı (varsayılan: 5000)")
+                        help=say("Limit on the total unpacked image size from ZIPs (default: 1024 MiB)"))
+    parser.add_argument("--zip-max-files", type=int, default=5000, metavar=say("N"),
+                        help=say("Limit on the number of images taken from ZIPs (default: 5000)"))
     ocr = parser.add_mutually_exclusive_group()
-    ocr.add_argument("--ocr", dest="ocr", action="store_true", help="Seçilebilir metin ekle (varsayılan)")
-    ocr.add_argument("--no-ocr", dest="ocr", action="store_false", help="OCR yapmadan yalnızca görüntüyü ekle")
+    ocr.add_argument("--ocr", dest="ocr", action="store_true", help=say("Add selectable text (default)"))
+    ocr.add_argument("--no-ocr", dest="ocr", action="store_false", help=say("Images only, no OCR"))
     parser.set_defaults(ocr=True)
-    parser.add_argument("--ocr-lang", default="tur+eng", metavar="DİL",
-                        help="Tesseract dilleri; örnek: tur+eng veya eng (varsayılan: tur+eng)")
+    parser.add_argument("--ocr-lang", default="tur+eng", metavar=say("LANG"),
+                        help=say("Tesseract languages, e.g. tur+eng or eng (default: tur+eng)"))
     parser.add_argument("--ocr-psm", type=int, choices=(3, 4, 6, 11), default=3,
-                        help="OCR yerleşimi: 3 otomatik, 4 sütun, 6 metin bloğu, 11 dağınık metin")
+                        help=say("OCR layout: 3 automatic, 4 columns, 6 one text block, 11 scattered text (default: 3)"))
     parser.add_argument("--ocr-preprocess", choices=("scan", "none"), default="scan",
-                        help="OCR için gölge temizliği; PDF görüntüsünü değiştirmez (varsayılan: scan)")
-    parser.add_argument("--ocr-timeout", type=float, default=120, metavar="SANİYE",
-                        help="Sayfa başına OCR süre sınırı (varsayılan: 120 saniye)")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
+                        help=say("Shadow cleanup for OCR only; the PDF image is unchanged (default: scan)"))
+    parser.add_argument("--ocr-timeout", type=float, default=120, metavar=say("SECONDS"),
+                        help=say("OCR time limit per page (default: 120 seconds)"))
+    parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
+                        help=say("Show the version and exit"))
     args = parser.parse_args()
     if not math.isfinite(args.min_area) or not 0.01 <= args.min_area < 0.95:
-        parser.error("--min-area 0.01 ile 0.95 arasında olmalı (0.95 hariç).")
+        parser.error(say("--min-area must be between 0.01 and 0.95 (0.95 excluded)."))
     if not 36 <= args.dpi <= 1200:
-        parser.error("--dpi 36 ile 1200 arasında olmalı.")
+        parser.error(say("--dpi must be between 36 and 1200."))
     if not math.isfinite(args.margin_mm) or not 0 <= args.margin_mm <= 50:
-        parser.error("--margin-mm 0 ile 50 arasında olmalı.")
+        parser.error(say("--margin-mm must be between 0 and 50."))
     if args.strict and (args.crop or args.no_auto_crop):
-        parser.error("--strict yalnızca otomatik kırpma ile kullanılabilir.")
+        parser.error(say("--strict only works with automatic cropping."))
     if args.strict and args.keep_going:
-        parser.error("--strict ilk sorunda durur, --keep-going devam eder; birlikte kullanılamaz.")
+        parser.error(say("--strict stops at the first problem, --keep-going carries on; pick one."))
     if args.zip_max_mb < 1 or args.zip_max_files < 1:
-        parser.error("--zip-max-mb ve --zip-max-files en az 1 olmalı.")
+        parser.error(say("--zip-max-mb and --zip-max-files must be at least 1."))
     if not 1 <= args.jpeg_quality <= 100:
-        parser.error("--jpeg-quality 1 ile 100 arasında olmalı.")
+        parser.error(say("--jpeg-quality must be between 1 and 100."))
     if not 1 <= args.jobs <= 64:
-        parser.error("--jobs 1 ile 64 arasında olmalı.")
+        parser.error(say("--jobs must be between 1 and 64."))
     if not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", args.ocr_lang):
-        parser.error("--ocr-lang dil kodları tur+eng biçiminde olmalı.")
+        parser.error(say("--ocr-lang must look like tur+eng."))
     if not math.isfinite(args.ocr_timeout) or args.ocr_timeout <= 0:
-        parser.error("--ocr-timeout pozitif ve sonlu olmalı.")
+        parser.error(say("--ocr-timeout must be positive and finite."))
     return args
 
 
@@ -189,11 +449,11 @@ def collect_inputs(inputs, recursive):
                 key=natural_key,
             )
             if not candidates:
-                raise ValueError(f"Klasörde desteklenen resim veya ZIP bulunamadı: {path}")
+                raise ValueError(say("No supported images or ZIPs in the folder: {path}", path=path))
         elif path.is_file() and path.suffix.lower() in supported:
             candidates = [path]
         else:
-            raise ValueError(f"Desteklenen resim, ZIP veya klasör bulunamadı: {path}")
+            raise ValueError(say("No supported image, ZIP or folder: {path}", path=path))
         for candidate in candidates:
             resolved = candidate.resolve()
             if resolved not in seen:
@@ -203,7 +463,7 @@ def collect_inputs(inputs, recursive):
 
 
 def skip_page(label, reason, args, prefix=""):
-    print(f"{prefix}Atlandı: {label}: {reason}", file=sys.stderr)
+    print(say("{prefix}Skipped: {label}: {reason}", prefix=prefix, label=label, reason=reason), file=sys.stderr)
     args.skipped.append(label)
 
 
@@ -227,11 +487,11 @@ def expand_archives(files, directory, args):
                         members.append(info)
                 members.sort(key=lambda info: natural_key(info.filename.replace("\\", "/")))
                 if not members:
-                    raise ValueError("Arşivde desteklenen resim bulunamadı.")
+                    raise ValueError(say("No supported images in the archive."))
                 if total_files + len(members) > args.zip_max_files:
-                    raise ArchiveLimitError("ZIP resim sayısı sınırı aşıldı; --zip-max-files ile artırabilirsiniz.")
+                    raise ArchiveLimitError(say("Too many images in ZIPs; raise the limit with --zip-max-files."))
                 if total_size + sum(info.file_size for info in members) > limit:
-                    raise ArchiveLimitError("Açılmış ZIP boyutu sınırı aşıldı; --zip-max-mb ile artırabilirsiniz.")
+                    raise ArchiveLimitError(say("Unpacked ZIP size limit exceeded; raise it with --zip-max-mb."))
                 for info in members:
                     total_files += 1
                     suffix = Path(info.filename.replace("\\", "/")).suffix.lower()
@@ -241,7 +501,7 @@ def expand_archives(files, directory, args):
                     label = f"{path}!{info.filename}"
                     try:
                         if info.flag_bits & 1:
-                            raise ValueError("Şifreli ZIP resmi desteklenmiyor.")
+                            raise ValueError(say("Encrypted ZIP images are not supported."))
                         with archive.open(info) as source, destination.open("xb") as target:
                             while True:
                                 chunk = source.read(1024 * 1024)
@@ -249,7 +509,7 @@ def expand_archives(files, directory, args):
                                     break
                                 total_size += len(chunk)
                                 if total_size > limit:
-                                    raise ArchiveLimitError("Açılmış ZIP boyutu sınırı aşıldı (--zip-max-mb).")
+                                    raise ArchiveLimitError(say("Unpacked ZIP size limit exceeded (--zip-max-mb)."))
                                 target.write(chunk)
                     except ArchiveLimitError:
                         raise
@@ -261,10 +521,10 @@ def expand_archives(files, directory, args):
                         continue
                     pages.append((destination, label))
         except ArchiveLimitError as exc:
-            raise ValueError(f"ZIP açılamadı: {path}: {exc}") from exc
+            raise ValueError(say("Could not open ZIP: {path}: {error}", path=path, error=exc)) from exc
         except Exception as exc:
             if not args.keep_going:
-                raise ValueError(f"ZIP açılamadı: {path}: {exc}") from exc
+                raise ValueError(say("Could not open ZIP: {path}: {error}", path=path, error=exc)) from exc
             skip_page(str(path), exc, args)
     return pages
 
@@ -277,11 +537,11 @@ def read_rgb(path, label=None):
         with Image.open(path) as source:
             expected = IMAGE_FORMATS.get(path.suffix.lower())
             if source.format != expected:
-                raise ValueError(f"İçerik {expected} biçiminde değil: {label}")
+                raise ValueError(say("Content is not {format}: {label}", format=expected, label=label))
             if getattr(source, "n_frames", 1) > 1:
-                raise ValueError(f"Animasyonlu/çok sayfalı resim desteklenmiyor: {label}")
+                raise ValueError(say("Animated or multi-page images are not supported: {label}", label=label))
             if min(source.size) < 2:
-                raise ValueError(f"Görüntü en az 2 x 2 piksel olmalı: {label}")
+                raise ValueError(say("The image must be at least 2 x 2 pixels: {label}", label=label))
             is_tiff = source.format == "TIFF"
             source.load()
             # Pillow's TIFF decoder applies orientation while loading. Calling
@@ -310,17 +570,17 @@ def read_heif(path, label, args, messages):
                                     capture_output=True, text=True, encoding="utf-8",
                                     errors="replace", timeout=args.ocr_timeout)
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("HEIC dönüştürme zaman aşımı.") from exc
+            raise ValueError(say("HEIC conversion timed out.")) from exc
         if result.returncode:
-            raise ValueError(f"HEIC dönüştürülemedi: {(result.stderr or result.stdout).strip()}")
+            raise ValueError(say("Could not convert HEIC: {error}", error=(result.stderr or result.stdout).strip()))
         # heif-convert also writes auxiliary images such as page-depth.png for
         # portrait photos; only top-level images (page.png, page-N.png) are pages.
         images = sorted((p for p in Path(directory).iterdir()
                          if re.fullmatch(r"page(?:-\d+)?\.png", p.name)), key=natural_key)
         if not images:
-            raise ValueError("HEIC dönüştürücü resim üretmedi.")
+            raise ValueError(say("The HEIC converter produced no image."))
         if len(images) > 1:
-            messages.append(f"Uyarı: HEIC içinde {len(images)} resim var; yalnızca ilki kullanılıyor.")
+            messages.append(say("Warning: the HEIC holds {count} images; only the first is used.", count=len(images)))
         return read_rgb(images[0], label)
 
 
@@ -645,40 +905,44 @@ def process_page(index, path, label, args, messages):
         rgb = read_rgb(path, label)
     source = rgb
     original_h, original_w = rgb.shape[:2]
-    status = "tam görüntü"
+    status = say("full image")
     corners, note = None, "auto crop off"
     if args.crop:
         x, y, width, height = args.crop
         if x + width > original_w or y + height > original_h:
-            raise ValueError(f"Kırpma görüntü sınırlarını aşıyor: {label} ({original_w}x{original_h})")
+            raise ValueError(say("The crop goes past the image: {label} ({width}x{height})",
+                                 label=label, width=original_w, height=original_h))
         rgb = rgb[y:y + height, x:x + width].copy()
         corners = np.float32([[x, y], [x + width, y], [x + width, y + height], [x, y + height]])
-        status, note = "elle kırpıldı", None
+        status, note = say("cropped by hand"), None
     elif not args.no_auto_crop:
         corners = detect_document(rgb, args.min_area)
         if corners is None:
-            message = "Belge sınırı algılanamadı"
+            message = say("Document border not found")
             if args.strict:
                 raise ValueError(message)
-            messages.append(f"Uyarı: {message}; tam görüntü kullanılıyor.")
+            messages.append(say("Warning: {message}; using the full image.", message=message))
             note = "no document found"
         else:
             rgb = warp_document(rgb, corners)
-            status, note = "belge kırpıldı / perspektif düzeltildi", None
+            status, note = say("document cropped / perspective fixed"), None
             if args.debug_dir:
                 x, y = (int(v) for v in np.floor(corners.min(axis=0)))
                 right, bottom = (int(v) for v in np.ceil(corners.max(axis=0)))
-                messages.append(f"Köşeler: {', '.join(f'{px:.0f},{py:.0f}' for px, py in corners)}; "
-                                f"--crop önerisi: {x},{y},{right - x},{bottom - y}")
+                messages.append(say("Corners: {corners}; --crop suggestion: {crop}",
+                                    corners=", ".join(f"{px:.0f},{py:.0f}" for px, py in corners),
+                                    crop=f"{x},{y},{right - x},{bottom - y}"))
     if args.rotate == "auto":
         rotate, confidence = detect_rotation(rgb, args)
         if confidence is None:
-            messages.append("Yön: metin az, olduğu gibi bırakıldı.")
+            messages.append(say("Orientation: too little text, left as it was."))
         elif rotate and confidence < 1.5:
-            messages.append(f"Yön: {rotate}° önerildi ama güven düşük ({confidence:.1f}); döndürülmedi.")
+            messages.append(say("Orientation: {angle}° suggested but confidence is low ({confidence:.1f}); "
+                                "not rotated.", angle=rotate, confidence=confidence))
             rotate = 0
         elif rotate:
-            messages.append(f"Yön: {rotate}° döndürüldü (güven {confidence:.1f}).")
+            messages.append(say("Orientation: rotated {angle}° (confidence {confidence:.1f}).",
+                                angle=rotate, confidence=confidence))
     else:
         rotate = int(args.rotate)
     if rotate:
@@ -699,7 +963,7 @@ def process_page(index, path, label, args, messages):
     else:
         image = Image.fromarray(rgb)
     if args.debug_dir:
-        messages.append(f"Hata ayıklama: {save_debug(index, label, source, corners, note, image, args)}")
+        messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, image, args)))
     messages.insert(0, f"{original_w}x{original_h} -> {image.width}x{image.height}; {status}")
     return image
 
@@ -715,25 +979,25 @@ def prepare_tools(args):
     args.tesseract = shutil.which("tesseract")
     if args.tesseract is None:
         raise ValueError(
-            "Seçilebilir metin ve --rotate auto için Tesseract gerekli.\n"
-            "Kurulum: sudo apt install tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core\n"
-            "Yalnızca görüntü içeren PDF için --no-ocr kullanabilirsiniz."
+            say("Tesseract is needed for selectable text and --rotate auto.\n"
+                "Install: sudo apt install tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core\n"
+                "For an image-only PDF, use --no-ocr.")
         )
     try:
         result = subprocess.run([args.tesseract, "--list-langs"], capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=30)
     except subprocess.TimeoutExpired as exc:
-        raise ValueError("Tesseract dil listesi alınırken zaman aşımı oluştu.") from exc
+        raise ValueError(say("Timed out while asking Tesseract for its languages.")) from exc
     if result.returncode:
-        raise ValueError(f"Tesseract başlatılamadı: {result.stderr.strip()}")
+        raise ValueError(say("Tesseract failed to start: {error}", error=result.stderr.strip()))
     available = set(result.stdout.splitlines())
     missing = languages - available
     if missing:
         raise ValueError(
-            f"OCR dil paketi eksik: {', '.join(sorted(missing))}.\n"
-            "Türkçe/İngilizce kurulumu: sudo apt install tesseract-ocr-tur tesseract-ocr-eng\n"
-            "--rotate auto için: sudo apt install tesseract-ocr-osd\n"
-            "Yüklü dilleri görmek için: tesseract --list-langs"
+            say("Missing OCR language pack: {languages}.\n"
+                "Turkish/English: sudo apt install tesseract-ocr-tur tesseract-ocr-eng\n"
+                "For --rotate auto: sudo apt install tesseract-ocr-osd\n"
+                "Installed languages: tesseract --list-langs", languages=", ".join(sorted(missing)))
         )
     if not args.ocr:
         return
@@ -744,7 +1008,7 @@ def prepare_tools(args):
     )
     font_path = next((path for path in fonts if path.is_file()), None)
     if font_path is None:
-        raise ValueError("OCR metin fontu bulunamadı. Kurulum: sudo apt install fonts-dejavu-core")
+        raise ValueError(say("No font for the OCR text. Install: sudo apt install fonts-dejavu-core"))
     args.ocr_font = "PaperExorcistOCR"
     pdfmetrics.registerFont(TTFont(args.ocr_font, str(font_path)))
 
@@ -781,14 +1045,14 @@ def recognize_words(image, args, effective_dpi):
             result = subprocess.run(command, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=args.ocr_timeout)
         except subprocess.TimeoutExpired as exc:
-            raise ValueError("OCR zaman aşımı: --ocr-timeout ile süreyi artırabilirsiniz.") from exc
+            raise ValueError(say("OCR timed out: raise the limit with --ocr-timeout.")) from exc
     if result.returncode:
-        raise ValueError(f"Tesseract OCR başarısız: {result.stderr.strip()}")
+        raise ValueError(say("Tesseract OCR failed: {error}", error=result.stderr.strip()))
     reader = csv.DictReader(io.StringIO(result.stdout), delimiter="\t", quoting=csv.QUOTE_NONE)
     required = {"level", "page_num", "block_num", "par_num", "line_num",
                 "left", "top", "width", "height", "text"}
     if not required.issubset(reader.fieldnames or ()):
-        raise ValueError("Tesseract geçerli TSV metin verisi döndürmedi.")
+        raise ValueError(say("Tesseract returned no valid TSV text data."))
     words = []
     for row in reader:
         if row.get("level") != "5":
@@ -799,7 +1063,7 @@ def recognize_words(image, args, effective_dpi):
         try:
             left, top, width, height = (int(row[key]) for key in ("left", "top", "width", "height"))
         except (TypeError, ValueError) as exc:
-            raise ValueError("Tesseract geçersiz sözcük koordinatları döndürdü.") from exc
+            raise ValueError(say("Tesseract returned invalid word coordinates.")) from exc
         if min(left, top) < 0 or min(width, height) <= 0:
             continue
         right, bottom = min(size[0], left + width), min(size[1], top + height)
@@ -850,7 +1114,7 @@ def page_layout(image, args):
             page_w, page_h = page_h, page_w
     content_w, content_h = page_w - 2 * margin, page_h - 2 * margin
     if min(content_w, content_h) <= 0:
-        raise ValueError("Kenar boşluğu sayfa için fazla büyük.")
+        raise ValueError(say("The margin is too large for the page."))
     factor = min(content_w / image.width, content_h / image.height)
     width, height = image.width * factor, image.height * factor
     # Page size, image box (x, y, width, height) and the effective DPI for OCR.
@@ -867,8 +1131,9 @@ def render_page(index, path, label, args):
             words = None
             if args.ocr:
                 words = recognize_words(image, args, layout[2])
-                messages.append(f"OCR: {len(words)} sözcük; {args.ocr_lang}" if words
-                                else "Uyarı: Bu sayfada OCR ile okunabilir metin bulunamadı.")
+                messages.append(say("OCR: {count} words; {languages}", count=len(words), languages=args.ocr_lang)
+                                if words
+                                else say("Warning: OCR found no readable text on this page."))
         except BaseException:
             image.close()
             raise
@@ -939,12 +1204,12 @@ def rendered_pages(pages, args):
 
 def default_output(inputs):
     if len(inputs) != 1:
-        raise ValueError("Birden fazla girdi için -o ile çıktı PDF yolu verin.")
+        raise ValueError(say("Several inputs need an output PDF path: use -o."))
     # abspath also gives '.' and '..' a real name.
     path = Path(os.path.abspath(Path(inputs[0]).expanduser()))
     name = path.name if path.is_dir() else path.stem
     if not name:
-        raise ValueError("Çıktı adı türetilemedi; -o ile çıktı PDF yolu verin.")
+        raise ValueError(say("Could not derive an output name; give one with -o."))
     return f"{name}.pdf"
 
 
@@ -952,17 +1217,17 @@ def create_pdf(args):
     files = collect_inputs(args.inputs, args.recursive)
     output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
     if output.suffix.lower() != ".pdf":
-        raise ValueError("Çıktı dosyasının uzantısı .pdf olmalı.")
+        raise ValueError(say("The output must end in .pdf."))
     if not output.parent.is_dir():
-        raise ValueError(f"Çıktı klasörü mevcut değil: {output.parent}")
+        raise ValueError(say("The output folder does not exist: {path}", path=output.parent))
     if output.is_symlink():
-        raise ValueError(f"Çıktı sembolik bağlantı olamaz: {output}")
+        raise ValueError(say("The output cannot be a symbolic link: {path}", path=output))
     if output.exists() and (not args.force or not output.is_file()):
-        raise ValueError(f"Çıktı zaten var: {output}. Değiştirmek için --force kullanın.")
+        raise ValueError(say("The output already exists: {path}. Use --force to replace it.", path=output))
     resolved_output = output.resolve()
     for path in files:
         if path.resolve() == resolved_output or (output.exists() and os.path.samefile(path, output)):
-            raise ValueError("Çıktı bir girdi dosyasıyla aynı olamaz.")
+            raise ValueError(say("The output cannot be one of the inputs."))
     if args.debug_dir:
         args.debug_dir = str(Path(args.debug_dir).expanduser().absolute())
         Path(args.debug_dir).mkdir(parents=True, exist_ok=True)
@@ -970,8 +1235,8 @@ def create_pdf(args):
     with tempfile.TemporaryDirectory(prefix="paper-exorcist-zip-") as directory:
         pages = expand_archives(files, Path(directory), args)
         if args.heif_convert is None and any(p.suffix.lower() in HEIF_SUFFIXES for p, _ in pages):
-            raise ValueError("HEIC/HEIF resimleri için heif-convert gerekli.\n"
-                             "Kurulum: sudo apt install libheif-examples")
+            raise ValueError(say("HEIC/HEIF images need heif-convert.\n"
+                                 "Install: sudo apt install libheif-examples"))
         return write_pdf(pages, output, args)
 
 
@@ -997,7 +1262,7 @@ def write_pdf(pages, output, args):
                 prefix = f"[{number}/{total}]"
                 if isinstance(outcome, Exception):
                     if not args.keep_going:
-                        raise ValueError(f"İşlenemedi: {label}: {outcome}")
+                        raise ValueError(say("Could not process: {label}: {error}", label=label, error=outcome))
                     skip_page(label, outcome, args, f"{prefix} ")
                     continue
                 image, words, layout, source_format, messages = outcome
@@ -1010,7 +1275,7 @@ def write_pdf(pages, output, args):
                 # ReportLab's readers sit in reference cycles, each holding a page's raw pixels.
                 gc.collect()
         if not drawn:
-            raise ValueError("Hiçbir sayfa işlenemedi; PDF oluşturulmadı.")
+            raise ValueError(say("No page could be processed; no PDF was created."))
         pdf.save()
         if args.force:
             os.replace(temporary, output)
@@ -1019,17 +1284,19 @@ def write_pdf(pages, output, args):
             try:
                 os.link(temporary, output)
             except FileExistsError as exc:
-                raise ValueError(f"Çıktı işlem sırasında oluşturuldu: {output}") from exc
+                raise ValueError(say("Output appeared while working: {path}", path=output)) from exc
             except OSError:
                 # FAT/exFAT USB sticks have no hard links: reserve the name, then replace.
                 try:
                     os.close(os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
                 except FileExistsError as exc:
-                    raise ValueError(f"Çıktı işlem sırasında oluşturuldu: {output}") from exc
+                    raise ValueError(say("Output appeared while working: {path}", path=output)) from exc
                 os.replace(temporary, output)
-        print(f"Hazır: {output} ({drawn} sayfa)")
+        print(say("Done: {path} ({count} page)" if drawn == 1 else "Done: {path} ({count} pages)",
+                  path=output, count=drawn))
         if args.skipped:
-            print(f"Uyarı: {len(args.skipped)} öğe atlandı: {', '.join(args.skipped)}", file=sys.stderr)
+            print(say("Warning: {count} items skipped: {items}",
+                      count=len(args.skipped), items=", ".join(args.skipped)), file=sys.stderr)
             return EXIT_PARTIAL
         return 0
     finally:
@@ -1052,10 +1319,10 @@ def main():
         prepare_tools(args)
         return create_pdf(args)
     except KeyboardInterrupt:
-        print("\nİşlem iptal edildi.", file=sys.stderr)
+        print(say("\nCancelled."), file=sys.stderr)
         return 130
     except Exception as exc:
-        print(f"Hata: {exc}", file=sys.stderr)
+        print(say("Error: {error}", error=exc), file=sys.stderr)
         return 1
 
 

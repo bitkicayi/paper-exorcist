@@ -4,6 +4,9 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import ast
+import re
+import string
 import sys
 import tempfile
 import textwrap
@@ -13,8 +16,22 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import make_lit_desk_photo, make_photo  # noqa: E402
 
-SCRIPT = Path(__file__).resolve().parent.parent / "paper-exorcist.sh"
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "paper-exorcist.sh"
 LINES = [f"Line {i}: the haunted rectangle signs a lease." for i in range(1, 25)]
+# Most assertions below read the Turkish messages; the language tests pick their own.
+os.environ["PAPER_EXORCIST_LANG"] = "tr"
+
+
+def engine_source():
+    text = SCRIPT.read_text(encoding="utf-8")
+    return text[text.index("<<'PYTHON'\n") + len("<<'PYTHON'\n"):text.rindex("\nPYTHON")]
+
+
+def options_in(text):
+    # Man pages write -- as \-\- and switch fonts with \fB; read them as plain text.
+    text = re.sub(r"\\f[A-Z]", "", text.replace("\\-", "-"))
+    return set(re.findall(r"(?<![\w-])--?[a-z][a-z-]*", text))
 
 
 def page_text(pdf):
@@ -71,6 +88,87 @@ class PaperExorcistTest(unittest.TestCase):
                 self.assertNotIn("perspektif düzeltildi", result.stderr)
                 self.assertIn("tam görüntü", result.stderr)
                 self.assertEqual(page_count(pdf), 1)
+
+    def test_speaks_english_unless_the_locale_is_turkish(self):
+        for language, expected, help_word in (("C.UTF-8", "Done: ", "examples:"),
+                                              ("en_US.UTF-8", "document cropped", "usage:"),
+                                              ("tr_TR.UTF-8", "Hazır: ", "kullanım:")):
+            with self.subTest(language=language):
+                env = {key: value for key, value in os.environ.items()
+                       if key not in ("PAPER_EXORCIST_LANG", "LC_ALL", "LC_MESSAGES")}
+                env["LANG"] = language
+                result = self.run_script("--no-ocr", "-f", "-o", self.work / "out.pdf", self.photo, env=env)
+                self.assertIn(expected, result.stdout + result.stderr)
+                self.assertIn(help_word, self.run_script("--help", env=env).stdout)
+        env = dict(os.environ, LANG="tr_TR.UTF-8", PAPER_EXORCIST_LANG="en")
+        result = self.run_script("--no-ocr", "-o", self.work / "missing.pdf", self.work / "nope.jpg", env=env, expect=1)
+        self.assertIn("Error: No supported image", result.stderr)
+
+    def test_every_message_has_a_turkish_translation(self):
+        tree = ast.parse(engine_source())
+        catalog = constant = None
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                if node.targets[0].id == "TURKISH":
+                    catalog = ast.literal_eval(node.value)
+                elif node.targets[0].id == "EPILOG":
+                    constant = ast.literal_eval(node.value)
+        used = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "say":
+                argument = node.args[0]
+                branches = [argument.body, argument.orelse] if isinstance(argument, ast.IfExp) else [argument]
+                for branch in branches:
+                    used.add(constant if isinstance(branch, ast.Name) else ast.literal_eval(branch))
+        self.assertEqual(sorted(used - set(catalog)), [], "messages without a Turkish translation")
+        self.assertEqual(sorted(set(catalog) - used), [], "translations nobody says anymore")
+        fields = lambda text: sorted(name for _, name, _, _ in string.Formatter().parse(text) if name)
+        for english, turkish in catalog.items():
+            self.assertEqual(fields(english), fields(turkish), english)
+
+    def test_help_man_pages_and_completion_know_every_option(self):
+        options = options_in(self.run_script("--help").stdout)
+        self.assertIn("--ocr-timeout", options)
+        for document in ("man/paper-exorcist.1", "man/tr/paper-exorcist.1", "completion/paper-exorcist.bash"):
+            with self.subTest(document=document):
+                self.assertEqual(sorted(options - options_in((ROOT / document).read_text(encoding="utf-8"))), [])
+
+    @unittest.skipUnless(shutil.which("groff"), "groff is not installed")
+    def test_man_pages_render_without_warnings(self):
+        for page in ("man/paper-exorcist.1", "man/tr/paper-exorcist.1"):
+            with self.subTest(page=page):
+                result = subprocess.run(["groff", "-man", "-ww", "-z", "-K", "utf8", str(ROOT / page)],
+                                        capture_output=True, text=True)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+
+    @unittest.skipUnless(Path("/usr/share/bash-completion/bash_completion").is_file(),
+                         "bash-completion is not installed")
+    def test_tab_completes_options_choices_and_photos(self):
+        for name in ("a.jpg", "B.JPG", "notes.txt", "pages.zip", "old.pdf"):
+            (self.work / name).touch()
+        (self.work / "photos").mkdir()
+        driver = textwrap.dedent(f"""\
+            source /usr/share/bash-completion/bash_completion
+            source {ROOT / "completion/paper-exorcist.bash"}
+            for line in "$@"; do
+                COMP_LINE="$line"; COMP_POINT=${{#line}}
+                read -ra COMP_WORDS <<<"$line"
+                [[ $line == *" " ]] && COMP_WORDS+=("")
+                COMP_CWORD=$((${{#COMP_WORDS[@]}} - 1))
+                COMPREPLY=()
+                _paper_exorcist paper-exorcist "${{COMP_WORDS[COMP_CWORD]}}" "${{COMP_WORDS[COMP_CWORD-1]}}"
+                printf '%s\\n' "$(printf '%s\\n' "${{COMPREPLY[@]}}" | LC_ALL=C sort | xargs)"
+            done
+        """)
+        lines = ["paper-exorcist --ocr-p", "paper-exorcist --mode ", "paper-exorcist ", "paper-exorcist -o "]
+        result = subprocess.run(["bash", "-c", driver, "driver", *lines], capture_output=True, text=True,
+                                cwd=self.work, check=True)
+        self.assertEqual(result.stdout.splitlines(), [
+            "--ocr-preprocess --ocr-psm",
+            "bw color gray scan",
+            "B.JPG a.jpg pages.zip photos",
+            "old.pdf photos",
+        ])
 
     def test_transparent_pixels_become_white_paper(self):
         from PIL import Image

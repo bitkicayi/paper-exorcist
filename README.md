@@ -22,7 +22,8 @@ cd paper-exorcist
 make install
 ```
 
-`make install` puts it in `~/.local/bin`. if your terminal still forgets the command, add `$HOME/.local/bin` to its `PATH`.
+`make install` puts it in `~/.local/bin`, with a man page (`man paper-exorcist`) and tab completion for options, their choices and photos. open a new terminal for the tab to wake up.
+if your terminal still forgets the command, add `$HOME/.local/bin` to its `PATH`.
 `make uninstall` sends it back. you can also skip installation and run `bash paper-exorcist.sh` with the same options.
 
 ## or don't open a terminal at all
@@ -83,8 +84,9 @@ paper-exorcist --no-auto-crop -o document.pdf scans.zip
 # manual eviction: x,y,width,height in pixels
 paper-exorcist --crop 120,80,1000,1400 -o document.pdf photo.png
 
-# the remaining knobs
+# the remaining knobs, briefly or at length
 paper-exorcist --help
+man paper-exorcist
 ```
 
 png, jpeg, webp, bmp, heic and single-page tiff work. zip subfolders are included automatically.
@@ -94,7 +96,8 @@ pages are processed in parallel, up to four at a time. `--jobs 1` for a quiet la
 `--mode scan` reduces shadows and produces grayscale. the default keeps colors.
 existing output? add `--force`. failed detection keeps the full image; `--strict` stops instead.
 
-the script speaks turkish. the paper doesn't mind.
+it speaks english, or turkish when your locale is turkish: messages, `--help` and the man page alike.
+`PAPER_EXORCIST_LANG=tr` or `PAPER_EXORCIST_LANG=en` overrules the locale. the paper doesn't mind either way.
 
 ## ocr
 

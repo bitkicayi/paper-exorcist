@@ -2,6 +2,14 @@
 
 the rectangle's medical history.
 
+## 1.6.0
+
+- `man paper-exorcist`, in english and in turkish. every option, every exit code, and advice for photos that came out cursed.
+- tab completion: options, `--mode scan`-style choices, installed ocr languages (`tur+e<Tab>`), and only the files it can eat.
+- bilingual: english by default, turkish when the locale is turkish (`PAPER_EXORCIST_LANG` decides otherwise). argparse learned some turkish too, and so did the right-click menu.
+- `--help` got examples, exit codes and a pointer to the man page.
+- `make install` brings the man pages and completion along; `make uninstall` takes them back.
+
 ## 1.5.3
 
 - fixed: a light wooden desk got the same treatment the purple one did in 1.5.2: mistaken for more paper, swallowed, bent. wood is too polite to count as "strongly colored", so the rim is now compared with the page's own color instead of a fixed idea of vivid. paper under a warm lamp still counts as paper.

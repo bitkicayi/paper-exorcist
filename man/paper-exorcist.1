@@ -1,0 +1,253 @@
+.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.6.0" "User Commands"
+.nh
+.ad l
+.SH NAME
+paper-exorcist \- turn photos of paper into one clean, searchable PDF
+.SH SYNOPSIS
+.B paper-exorcist
+.RI [ options ]
+.IR image | zip | folder " ..."
+.SH DESCRIPTION
+Your phone offered a haunted rectangle; this offers a PDF.
+.B paper-exorcist
+finds the page in each photo, crops it, corrects its perspective, optionally
+evicts the shadows, and binds every page into one PDF.
+Unless told otherwise it also runs
+.BR tesseract (1)
+and lays invisible, selectable text over each page, so the PDF can be searched
+and copied from.
+.PP
+Inputs are PNG, JPEG, WebP, BMP, single\-page TIFF and HEIC/HEIF photos, ZIP
+archives of them (subfolders included) and folders.
+Folder and archive contents are taken in natural filename order, so
+.I page10
+comes after
+.IR page9 .
+One image becomes one page, in the order the inputs are given.
+Pages are processed in parallel.
+.PP
+When no page border is found the full image is kept and a warning is printed.
+A finished PDF appears only when the run succeeds; an existing file is never
+replaced without
+.BR \-\-force .
+.SH OPTIONS
+.SS Output
+.TP
+.BI \-o " PDF" "\fR, \fP\-\-output " PDF
+Where the PDF goes.
+With a single input it defaults to
+.I INPUT_NAME.pdf
+in the current folder; several inputs need it.
+.TP
+.BR \-f ", " \-\-force
+Overwrite an existing PDF.
+.TP
+.BR \-\-paper " {" a4 | letter | image }
+Page size.
+.B image
+gives every page the image's own size at
+.BR \-\-dpi .
+Default: a4.
+.TP
+.BI \-\-dpi " DPI"
+Resolution for
+.BR "\-\-paper image" ,
+36 to 1200.
+Default: 300.
+.TP
+.BI \-\-margin\-mm " MM"
+Page margin, 0 to 50.
+Default: 5.
+.TP
+.BR \-\-compression " {" auto | lossless | jpeg }
+How images are stored.
+.B auto
+recompresses JPEG and HEIC sources as JPEG and keeps the rest lossless.
+Default: auto.
+.TP
+.BI \-\-jpeg\-quality " 1-100"
+JPEG quality.
+Default: 92.
+.SS Finding the page
+.TP
+.BI \-\-crop " X,Y,W,H"
+Crop by hand, in pixels, instead of detecting the page.
+.TP
+.B \-\-no\-auto\-crop
+Use the whole image.
+.TP
+.B \-\-strict
+Stop without a PDF when a page border is not found, instead of keeping the
+full image.
+Only with automatic cropping; not with
+.BR \-\-keep\-going .
+.TP
+.BI \-\-min\-area " RATIO"
+Smallest share of the image a page must cover to count as one, 0.01 up to
+(not including) 0.95.
+Default: 0.15.
+.TP
+.BI \-\-debug\-dir " DIR"
+Save what detection saw: the corners it believed in (green) and the final
+page.
+The log also prints the corners and a
+.B \-\-crop
+suggestion to adjust and reuse.
+.SS Looking better
+.TP
+.BR \-\-mode " {" color | gray | bw | scan }
+.B color
+keeps the photo's colors,
+.B gray
+and
+.B bw
+drop them,
+.B scan
+flattens shadows and uneven light into a grayscale page that looks scanned.
+Default: color.
+.TP
+.BR \-\-rotate " {" 0 | 90 | 180 | 270 | auto }
+Turn the page clockwise after cropping.
+.B auto
+asks Tesseract which way is up and only acts when it is confident; pages with
+very little text stay as they are.
+Needs the
+.B osd
+language data.
+Default: 0.
+.SS Reading the text (OCR)
+.TP
+.BR \-\-ocr ", " \-\-no\-ocr
+Add selectable text, or only the images.
+.B \-\-no\-ocr
+does not need Tesseract.
+Default: \-\-ocr.
+.TP
+.BI \-\-ocr\-lang " LANG"
+Tesseract languages joined with
+.BR + ,
+for example
+.BR tur+eng " or " eng .
+.B tesseract \-\-list\-langs
+shows what is installed.
+Default: tur+eng.
+.TP
+.BR \-\-ocr\-psm " {" 3 | 4 | 6 | 11 }
+Page layout: 3 automatic, 4 one column, 6 one block of text, 11 scattered
+labels.
+Default: 3.
+.TP
+.BR \-\-ocr\-preprocess " {" scan | none }
+Clean shadows in a working copy used only for reading; the page in the PDF is
+not touched.
+.B none
+reads the image as it is.
+Default: scan.
+.TP
+.BI \-\-ocr\-timeout " SECONDS"
+Time limit for reading one page.
+Default: 120.
+.SS Many inputs
+.TP
+.BR \-r ", " \-\-recursive
+Look inside subfolders of folder inputs too.
+.TP
+.BR \-j ", " \-\-jobs " \fIN\fP"
+Pages processed at once, 1 to 64.
+Default: the number of cores, at most 4.
+.TP
+.BR \-k ", " \-\-keep\-going
+Skip pages, damaged ZIPs and damaged ZIP members that cannot be processed and
+build the PDF from the rest; the exit status is then 2.
+Safety limits and missing inputs still stop the run.
+.TP
+.BI \-\-zip\-max\-mb " MiB"
+Limit on the total unpacked size of images taken from ZIPs.
+Default: 1024.
+.TP
+.BI \-\-zip\-max\-files " N"
+Limit on the number of images taken from ZIPs.
+Default: 5000.
+.SS Other
+.TP
+.BR \-h ", " \-\-help
+Short help, with examples.
+.TP
+.B \-\-version
+Print the version.
+.SH EXIT STATUS
+.TP
+.B 0
+The PDF is ready.
+.TP
+.B 1
+Something went wrong; no PDF was written.
+.TP
+.B 2
+The PDF is ready, but
+.B \-\-keep\-going
+skipped some pages; they are listed at the end.
+.TP
+.B 130
+Cancelled with Ctrl\-C or SIGTERM; nothing was left behind.
+.SH ENVIRONMENT
+.TP
+.B PAPER_EXORCIST_LANG
+.B tr
+for Turkish messages,
+.B en
+for English.
+Without it the locale decides:
+.BR LC_ALL ,
+then
+.BR LC_MESSAGES ,
+then
+.BR LANG .
+.TP
+.B PAPER_EXORCIST_PYTHON
+The Python interpreter to run.
+Default:
+.IR /usr/bin/python3 .
+.SH FILES
+.TP
+.I ~/.cache/paper\-exorcist/last\-run.log
+The full log of the last run started from the Files right\-click menu
+.RB ( "make install\-nautilus" ).
+.SH EXAMPLES
+One photo, one PDF, named after it:
+.PP
+.RS
+.B paper-exorcist photo.jpg
+.RE
+.PP
+A zip of book pages that look scanned, sideways ones turned upright:
+.PP
+.RS
+.B paper-exorcist \-\-mode scan \-\-rotate auto \-o book.pdf pages.zip
+.RE
+.PP
+A whole semester, without letting one cursed photo stop it:
+.PP
+.RS
+.B paper-exorcist \-\-recursive \-\-keep\-going \-o semester.pdf ./lectures
+.RE
+.PP
+Find out why a crop went wrong, then crop by hand:
+.PP
+.RS
+.B paper-exorcist \-\-debug\-dir debug/ \-o page.pdf photo.jpg
+.br
+.B paper-exorcist \-\-crop 120,80,1000,1400 \-o page.pdf photo.jpg
+.RE
+.SH NOTES
+Most bad results start in the photo.
+Messaging apps shrink photos to well under a megapixel; send them as a
+document instead.
+Keep the whole page in the frame and hands out of it, press books flat, and
+switch off colored lights: a desk that glows brighter than the paper is
+refused as paper, and the full photo is kept.
+.SH SEE ALSO
+.BR tesseract (1),
+.BR heif\-convert (1)
+.PP
+https://github.com/bitkicayi/paper\-exorcist
