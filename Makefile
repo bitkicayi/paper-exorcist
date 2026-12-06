@@ -3,7 +3,9 @@ BIN := $(DESTDIR)$(PREFIX)/bin/paper-exorcist
 MAN := $(DESTDIR)$(PREFIX)/share/man
 # bash-completion loads this on the first <Tab>; no .bashrc edits needed.
 COMPLETION := $(DESTDIR)$(PREFIX)/share/bash-completion/completions/paper-exorcist
-NAUTILUS_DIR ?= $(HOME)/.local/share/nautilus/scripts
+# Everything follows PREFIX, so a trial `make install PREFIX=/tmp/x` never touches
+# the real menu. Files reads ~/.local/share/nautilus/scripts, the default here.
+NAUTILUS_DIR ?= $(PREFIX)/share/nautilus/scripts
 NAUTILUS_SCRIPTS := "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF" "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF (scan)"
 
 .PHONY: install install-nautilus uninstall lint test demo

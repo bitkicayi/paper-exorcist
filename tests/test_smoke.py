@@ -170,6 +170,30 @@ class PaperExorcistTest(unittest.TestCase):
             "old.pdf photos",
         ])
 
+    @unittest.skipUnless(shutil.which("make"), "make is not installed")
+    def test_make_install_and_uninstall_stay_inside_prefix(self):
+        # A trial uninstall with another PREFIX once deleted the real right-click menu.
+        home, prefix = self.work / "home", self.work / "prefix"
+        menu = home / ".local/share/nautilus/scripts"
+        menu.mkdir(parents=True)
+        (menu / "Exorcise to PDF").write_text("the real one\n")
+        env = dict(os.environ, HOME=str(home))
+        for target in ("install-nautilus", "uninstall"):
+            subprocess.run(["make", "-s", "-C", str(ROOT), target, f"PREFIX={prefix}"],
+                           env=env, check=True, capture_output=True)
+            if target == "install-nautilus":
+                installed = sorted(str(p.relative_to(prefix)) for p in prefix.rglob("*") if p.is_file())
+                self.assertEqual(installed, [
+                    "bin/paper-exorcist",
+                    "share/bash-completion/completions/paper-exorcist",
+                    "share/man/man1/paper-exorcist.1",
+                    "share/man/tr/man1/paper-exorcist.1",
+                    "share/nautilus/scripts/Exorcise to PDF",
+                    "share/nautilus/scripts/Exorcise to PDF (scan)",
+                ])
+        self.assertEqual([p for p in prefix.rglob("*") if p.is_file()], [])
+        self.assertEqual([p.name for p in menu.iterdir()], ["Exorcise to PDF"])
+
     def test_transparent_pixels_become_white_paper(self):
         from PIL import Image
         transparent = self.work / "transparent.png"
