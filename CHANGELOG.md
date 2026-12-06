@@ -2,6 +2,12 @@
 
 the rectangle's medical history.
 
+## 1.7.0
+
+- photos that will cost words now say so: letters only a few pixels tall (with the megapixels, and a hint that messaging apps shrink photos) and blur each get a warning, and a count at the end. the right-click notification repeats it. thresholds come from real phone photos, not vibes.
+- `--split` cuts open-book spreads into two pages at the gutter. it looks for the binding's shadow, so a table of contents with a quiet column stays whole, and so does anything else without a fold, with a warning.
+- `--debug-dir` saves both halves of a split spread.
+
 ## 1.6.0
 
 - `man paper-exorcist`, in english and in turkish. every option, every exit code, and advice for photos that came out cursed.

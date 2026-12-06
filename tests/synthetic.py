@@ -31,6 +31,24 @@ def make_lit_desk_photo(path, lines, desk=(255, 100, 255), quality=90):
     return path
 
 
+def make_spread_photo(path, left_lines, right_lines, quality=90):
+    """An open book: two pages side by side, a shadowed gutter, a slight tilt."""
+    spread = np.hstack([np.asarray(make_page(left_lines)), np.asarray(make_page(right_lines))]).astype(np.float32)
+    h, w = spread.shape[:2]
+    # The fold darkens the paper towards the middle, like a real binding does.
+    fold = 1 - 0.45 * np.exp(-((np.arange(w) - w / 2) / (w * 0.025)) ** 2)
+    spread = (spread * fold[None, :, None]).astype(np.uint8)
+    table = np.full((2400, 3200, 3), (60, 45, 35), np.uint8)
+    source = np.float32([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]])
+    target = np.float32([[180, 300], [3020, 260], [3060, 2150], [140, 2190]])
+    matrix = cv2.getPerspectiveTransform(source, target)
+    warped = cv2.warpPerspective(spread, matrix, (3200, 2400))
+    mask = cv2.warpPerspective(np.full((h, w), 255, np.uint8), matrix, (3200, 2400))
+    table[mask > 0] = warped[mask > 0]
+    Image.fromarray(table).save(path, quality=quality)
+    return path
+
+
 def make_photo(path, lines, rotate=0, quality=90):
     """A tilted page on a dark table with a shadow falling from the left."""
     page = np.asarray(make_page(lines))

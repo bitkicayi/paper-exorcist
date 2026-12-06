@@ -33,7 +33,7 @@ import tempfile
 import warnings
 import zipfile
 
-VERSION = "1.6.0"
+VERSION = "1.7.0"
 IMAGE_FORMATS = {
     ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP",
     ".bmp": "BMP", ".tif": "TIFF", ".tiff": "TIFF",
@@ -45,6 +45,14 @@ PAGE_SUFFIXES = set(IMAGE_FORMATS) | HEIF_SUFFIXES
 COLORED_RIM_LIMIT = 0.08
 # How far from the page's own color (in Lab a/b) a pixel must be to count as not paper.
 RIM_COLOR_DISTANCE = 16
+# Letters shorter than this (in pixels) cost Tesseract words; measured on real phone photos.
+SMALL_LETTER_PX = 10
+# Sharpness near the ink with letters scaled to 20 px. Real phone photos measured 84
+# and up; text blurred enough to lose words measured below 10.
+BLURRY_SHARPNESS = 30
+# A book's fold is at least this much darker than the paper next to it (0.92 = 8%).
+# Measured: 0.55 on a spread, 0.99-1.00 on table-of-contents gaps in single pages.
+GUTTER_SHADOW = 0.92
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 
@@ -266,6 +274,20 @@ TURKISH = {
         "\nİşlem iptal edildi.",
     "Error: {error}":
         "Hata: {error}",
+    "Cut two-page book spreads at the gutter into two pages":
+        "Çift sayfalık kitap açılımlarını cilt boşluğundan ikiye böl",
+    "Warning: small text (letters about {height:.0f} px, photo {megapixels:.1f} MP): OCR will miss words. Messaging apps shrink photos; send the original as a file.":
+        "Uyarı: yazı küçük (harfler yaklaşık {height:.0f} px, fotoğraf {megapixels:.1f} MP): OCR kelime kaçıracak. Mesajlaşma uygulamaları fotoğrafı küçültür; aslını dosya olarak gönderin.",
+    "Warning: small text (letters about {height:.0f} px): OCR will miss words. Get closer to the page.":
+        "Uyarı: yazı küçük (harfler yaklaşık {height:.0f} px): OCR kelime kaçıracak. Sayfaya yaklaşın.",
+    "Warning: the photo looks blurry: OCR will miss words. Hold still and let the camera focus.":
+        "Uyarı: fotoğraf bulanık görünüyor: OCR kelime kaçıracak. Kıpırdamayın, kameranın odaklanmasını bekleyin.",
+    "Warning: no gutter found for --split; kept as one page.":
+        "Uyarı: --split için cilt boşluğu bulunamadı; tek sayfa olarak bırakıldı.",
+    "split at the gutter":
+        "cilt boşluğundan bölündü",
+    "Warning: {count} of {total} photos look too small or blurry for good OCR; the warnings above say why.":
+        "Uyarı: {total} fotoğraftan {count} tanesi iyi OCR için fazla küçük veya bulanık; nedenleri yukarıda.",
 }
 EPILOG = (
     "examples:\n"
@@ -371,6 +393,8 @@ def arguments():
     crop.add_argument("--crop", type=crop_argument, metavar="X,Y,W,H", help=say("Crop by hand, in pixels"))
     crop.add_argument("--no-auto-crop", action="store_true", help=say("Use the whole image"))
     parser.add_argument("--strict", action="store_true", help=say("Stop without a PDF when no document is found"))
+    parser.add_argument("--split", action="store_true",
+                        help=say("Cut two-page book spreads at the gutter into two pages"))
     parser.add_argument("--min-area", type=float, default=0.15, metavar=say("RATIO"),
                         help=say("Smallest share of the image a document must cover (default: 0.15)"))
     parser.add_argument("--mode", choices=("color", "gray", "bw", "scan"), default="color",
@@ -871,12 +895,85 @@ def detect_rotation(rgb, args):
     return int(rotate.group(1)) % 360, float(confidence.group(1))
 
 
+def ink_mask(gray):
+    """Dark marks on the paper: letters, mostly. Shadows are slow, ink is sudden."""
+    darkness = cv2.subtract(cv2.medianBlur(gray, 51), gray)
+    return (darkness > max(25.0, float(np.percentile(darkness, 99.5)) * 0.4)).astype(np.uint8)
+
+
+def photo_quality(rgb, megapixels):
+    """Warnings for photos OCR will struggle with: tiny letters or blur."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    ink = ink_mask(gray)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    heights, widths = stats[1:, cv2.CC_STAT_HEIGHT], stats[1:, cv2.CC_STAT_WIDTH]
+    letters = ((heights >= 3) & (heights < gray.shape[0] * 0.08) & (widths < gray.shape[1] * 0.2)
+               & (stats[1:, cv2.CC_STAT_AREA] >= 6))
+    if letters.sum() <= 30:
+        # A cover or a blank page: nothing worth judging.
+        return []
+    height = float(np.median(heights[letters]))
+    warnings = []
+    if height < SMALL_LETTER_PX:
+        if megapixels < 2:
+            warnings.append(say("Warning: small text (letters about {height:.0f} px, photo {megapixels:.1f} MP): "
+                                "OCR will miss words. Messaging apps shrink photos; send the original as a file.",
+                                height=height, megapixels=megapixels))
+        else:
+            warnings.append(say("Warning: small text (letters about {height:.0f} px): OCR will miss words. "
+                                "Get closer to the page.", height=height))
+    # Judge blur at a common letter size, so big soft letters are not punished.
+    factor = 20 / height
+    size = (max(2, round(gray.shape[1] * factor)), max(2, round(gray.shape[0] * factor)))
+    resized = cv2.resize(gray, size, interpolation=cv2.INTER_AREA if factor < 1 else cv2.INTER_CUBIC)
+    near = cv2.resize(cv2.dilate(ink, np.ones((5, 5), np.uint8)), size, interpolation=cv2.INTER_NEAREST)
+    if near.any() and cv2.Laplacian(resized, cv2.CV_64F)[near > 0].var() < BLURRY_SHARPNESS:
+        warnings.append(say("Warning: the photo looks blurry: OCR will miss words. "
+                            "Hold still and let the camera focus."))
+    return warnings
+
+
+def find_gutter(rgb):
+    """The column where a two-page spread folds, or None when there is no such fold.
+
+    Between the two pages runs a strip with no text: the margins and the gutter.
+    The fold is the darkest column of the text-free strip nearest the middle,
+    and it must be noticeably darker than the paper beside it.
+    """
+    width = rgb.shape[1]
+    scale = min(1.0, 1000 / width)
+    small = rgb if scale == 1 else cv2.resize(
+        rgb, (max(2, round(width * scale)), max(2, round(rgb.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    h, w = gray.shape
+    rows = slice(round(h * 0.05), round(h * 0.95))
+    window = np.ones(max(3, w // 100)) / max(3, w // 100)
+    text = np.convolve(ink_mask(gray)[rows].mean(axis=0), window, mode="same")
+    light = np.convolve(gray[rows].mean(axis=0), window, mode="same")
+    sides = min(text[:round(w * 0.4)].mean(), text[round(w * 0.6):].mean())
+    if sides < 0.002:
+        return None
+    start, stop = round(w * 0.35), round(w * 0.65)
+    quiet = np.flatnonzero(text[start:stop] < sides * 0.15) + start
+    if not len(quiet):
+        return None
+    runs = np.split(quiet, np.flatnonzero(np.diff(quiet) > 1) + 1)
+    run = min(runs, key=lambda columns: abs(columns.mean() - w / 2))
+    fold = int(run[np.argmin(light[run])])
+    # A binding casts a shadow; the gap between a table of contents and its page
+    # numbers does not. Without one, this is a single page with a quiet column.
+    reach = round(w * 0.05)
+    if light[fold] > light[max(0, run[0] - reach):run[-1] + reach + 1].max() * GUTTER_SHADOW:
+        return None
+    return round(fold / scale)
+
+
 def debug_name(index, label):
     stem = re.sub(r"[^\w.-]+", "_", Path(label.split("!")[-1]).stem).strip("._")[:60]
     return f"{index + 1:04d}-{stem or 'page'}"
 
 
-def save_debug(index, label, rgb, corners, note, image, args):
+def save_debug(index, label, rgb, corners, note, images, args):
     directory = Path(args.debug_dir)
     name = debug_name(index, label)
     scale = min(1.0, 1600 / max(rgb.shape[:2]))
@@ -893,8 +990,9 @@ def save_debug(index, label, rgb, corners, note, image, args):
         cv2.putText(preview, note, (20, 20 + 20 * thickness), cv2.FONT_HERSHEY_SIMPLEX,
                     thickness / 2, (230, 0, 0), thickness)
     Image.fromarray(preview).save(directory / f"{name}-detect.jpg", quality=85)
-    page = image.convert("L") if image.mode == "1" else image
-    page.save(directory / f"{name}-page.jpg", quality=85)
+    for number, image in enumerate(images, 1):
+        page = image.convert("L") if image.mode == "1" else image
+        page.save(directory / (f"{name}-page.jpg" if len(images) == 1 else f"{name}-page-{number}.jpg"), quality=85)
     return directory / f"{name}-detect.jpg"
 
 
@@ -947,6 +1045,26 @@ def process_page(index, path, label, args, messages):
         rotate = int(args.rotate)
     if rotate:
         rgb = np.ascontiguousarray(np.rot90(rgb, -(rotate // 90)))
+    quality = photo_quality(rgb, original_w * original_h / 1e6)
+    messages.extend(quality)
+    halves = [rgb]
+    if args.split:
+        gutter = find_gutter(rgb)
+        if gutter is None:
+            messages.append(say("Warning: no gutter found for --split; kept as one page."))
+        else:
+            halves = [rgb[:, :gutter].copy(), rgb[:, gutter:].copy()]
+            status += "; " + say("split at the gutter")
+    images = [finish_page(half, args) for half in halves]
+    if args.debug_dir:
+        messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, images, args)))
+    sizes = " + ".join(f"{image.width}x{image.height}" for image in images)
+    messages.insert(0, f"{original_w}x{original_h} -> {sizes}; {status}")
+    return images, bool(quality)
+
+
+def finish_page(rgb, args):
+    """The visible page in the chosen --mode."""
     if args.mode in ("gray", "bw", "scan"):
         gray = scan_image(rgb) if args.mode == "scan" else cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         if args.mode == "bw":
@@ -960,12 +1078,8 @@ def process_page(index, path, label, args, messages):
         image = Image.fromarray(gray)
         if args.mode == "bw":
             image = image.convert("1", dither=Image.NONE)
-    else:
-        image = Image.fromarray(rgb)
-    if args.debug_dir:
-        messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, image, args)))
-    messages.insert(0, f"{original_w}x{original_h} -> {image.width}x{image.height}; {status}")
-    return image
+        return image
+    return Image.fromarray(rgb)
 
 
 def prepare_tools(args):
@@ -1125,23 +1239,25 @@ def render_page(index, path, label, args):
     """Everything per page except PDF drawing; safe to run in a worker process."""
     messages = []
     try:
-        image = process_page(index, path, label, args, messages)
+        images, doubtful = process_page(index, path, label, args, messages)
         try:
-            layout = page_layout(image, args)
-            words = None
+            layouts = [page_layout(image, args) for image in images]
+            words = [None] * len(images)
             if args.ocr:
-                words = recognize_words(image, args, layout[2])
-                messages.append(say("OCR: {count} words; {languages}", count=len(words), languages=args.ocr_lang)
-                                if words
+                words = [recognize_words(image, args, layout[2]) for image, layout in zip(images, layouts)]
+                messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
+                                    count=" + ".join(str(len(found)) for found in words))
+                                if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
         except BaseException:
-            image.close()
+            for image in images:
+                image.close()
             raise
     except Exception as exc:
         # OpenCV/Pillow errors may not survive pickling back to the parent.
         raise ValueError(str(exc) or type(exc).__name__) from None
     source_format = "JPEG" if path.suffix.lower() in HEIF_SUFFIXES else IMAGE_FORMATS[path.suffix.lower()]
-    return image, words, layout, source_format, messages
+    return list(zip(images, words, layouts)), source_format, messages, doubtful
 
 
 def draw_page(pdf, image, words, layout, source_format, args):
@@ -1250,7 +1366,7 @@ def write_pdf(pages, output, args):
     # FAT/exFAT and some network mounts refuse chmod; the mount decides there.
     with contextlib.suppress(OSError):
         os.chmod(temporary, 0o666 & ~umask)
-    drawn = 0
+    drawn = doubtful = 0
     try:
         pdf = canvas.Canvas(temporary, pagesize=A4, pageCompression=1)
         pdf.setTitle(output.stem)
@@ -1265,13 +1381,15 @@ def write_pdf(pages, output, args):
                         raise ValueError(say("Could not process: {label}: {error}", label=label, error=outcome))
                     skip_page(label, outcome, args, f"{prefix} ")
                     continue
-                image, words, layout, source_format, messages = outcome
+                sheets, source_format, messages, suspicious = outcome
                 print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
                 for message in messages[1:]:
                     print(f"    {message}", file=sys.stderr)
-                with image:
-                    draw_page(pdf, image, words, layout, source_format, args)
-                drawn += 1
+                for image, words, layout in sheets:
+                    with image:
+                        draw_page(pdf, image, words, layout, source_format, args)
+                    drawn += 1
+                doubtful += suspicious
                 # ReportLab's readers sit in reference cycles, each holding a page's raw pixels.
                 gc.collect()
         if not drawn:
@@ -1294,6 +1412,10 @@ def write_pdf(pages, output, args):
                 os.replace(temporary, output)
         print(say("Done: {path} ({count} page)" if drawn == 1 else "Done: {path} ({count} pages)",
                   path=output, count=drawn))
+        if doubtful:
+            # The right-click menu repeats this line in its notification.
+            print(say("Warning: {count} of {total} photos look too small or blurry for good OCR; "
+                      "the warnings above say why.", count=doubtful, total=total), file=sys.stderr)
         if args.skipped:
             print(say("Warning: {count} items skipped: {items}",
                       count=len(args.skipped), items=", ".join(args.skipped)), file=sys.stderr)

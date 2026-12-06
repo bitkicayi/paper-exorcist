@@ -1,4 +1,4 @@
-.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.6.0" "Kullanıcı Komutları"
+.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.7.0" "Kullanıcı Komutları"
 .nh
 .ad l
 .SH AD
@@ -83,6 +83,14 @@ dur.
 Yalnızca otomatik kırpmayla;
 .B \-\-keep\-going
 ile birlikte kullanılamaz.
+.TP
+.B \-\-split
+Açık kitap fotoğraflarını cilt boşluğundan iki sayfaya böl: ortaya yakın,
+yazı olmayan ve cildin gölge düşürdüğü şerit.
+Önce sol sayfa gelir.
+Böyle bir kıvrımı olmayan fotoğraf, örneğin tek bir sayfa, uyarıyla tek parça
+kalır; yani açılımlarla tek sayfaları karıştıran bir zip sorun değildir.
+Gölgede çekilmiş iki sütunlu sayfalar açılım sanılabilir.
 .TP
 .BI \-\-min\-area " ORAN"
 Bir sayfanın sayfa sayılması için kaplaması gereken en küçük alan oranı,
@@ -243,7 +251,10 @@ Kırpmanın neden yanlış gittiğini görmek, sonra elle kırpmak:
 .B paper-exorcist \-\-crop 120,80,1000,1400 \-o sayfa.pdf foto.jpg
 .RE
 .SH NOTLAR
-Kötü sonuçların çoğu fotoğrafta başlar.
+Kötü sonuçların çoğu fotoğrafta başlar ve kayıt, anlayabildiğinde bunu söyler:
+yalnızca birkaç piksel boyundaki harfler (çoğunlukla bir mesajlaşma
+uygulamasının küçülttüğü fotoğraflardan) ve bulanıklık kendi sayfasında
+uyarı, sonda da bir sayı alır.
 Mesajlaşma uygulamaları fotoğrafları bir megapikselin epey altına küçültür;
 onları belge olarak gönderin.
 Sayfanın tamamını kadraja alın, elleri dışarıda tutun, kitabı düz bastırın ve

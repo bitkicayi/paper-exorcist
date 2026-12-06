@@ -105,10 +105,14 @@ fi
 wait "$pid"
 status=$?
 
+# Photos too small or blurry for good OCR: pass the engine's summary line along.
+doubt="$(grep -m 1 -E '^(Warning: [0-9]+ of [0-9]+ photos|Uyarı: [0-9]+ fotoğraftan) ' "$log")"
+doubt="${doubt:+$'\n'$doubt}"
+
 case "$status" in
-    0) tell "$(basename -- "$output") $(say "hazır. gölgeler tahliye edildi." "is ready. shadows evicted.")" ;;
+    0) tell "$(basename -- "$output") $(say "hazır. gölgeler tahliye edildi." "is ready. shadows evicted.")$doubt" ;;
     2) tell "$(basename -- "$output") $(say "hazır, ama bazı sayfalar direndi. ayrıntılar:" \
-        "is ready, but some pages resisted. details:") $log" ;;
+        "is ready, but some pages resisted. details:") $log$doubt" ;;
     130 | 143) tell "$(say "iptal edildi. kağıt hâlâ perili." "cancelled. the paper is still haunted.")" ;;
     *) complain "$(tail -n 8 "$log")"$'\n\n'"$(say "tam kayıt:" "full log:") $log" ;;
 esac

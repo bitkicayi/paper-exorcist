@@ -14,7 +14,7 @@ import unittest
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import make_lit_desk_photo, make_photo  # noqa: E402
+from synthetic import make_lit_desk_photo, make_photo, make_spread_photo  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
@@ -72,6 +72,7 @@ class PaperExorcistTest(unittest.TestCase):
             os.umask(old)
         self.assertIn("[1/1]", result.stderr)
         self.assertIn("perspektif düzeltildi", result.stderr)
+        self.assertNotIn("Uyarı", result.stderr)
         self.assertIn("haunted rectangle", page_text(self.work / "out.pdf"))
         self.assertEqual(stat.S_IMODE((self.work / "out.pdf").stat().st_mode), 0o644)
         # ASCII85 would make every image stream ~25% larger for nothing.
@@ -193,6 +194,49 @@ class PaperExorcistTest(unittest.TestCase):
                 ])
         self.assertEqual([p for p in prefix.rglob("*") if p.is_file()], [])
         self.assertEqual([p.name for p in menu.iterdir()], ["Exorcise to PDF"])
+
+    def shrunk_and_blurred(self):
+        from PIL import Image, ImageFilter
+        with Image.open(self.photo) as photo:
+            # What a messaging app does to a phone photo, and what a shaky hand does.
+            photo.resize((768, 970), Image.LANCZOS).save(self.work / "small.jpg", quality=80)
+            photo.filter(ImageFilter.GaussianBlur(5)).save(self.work / "blurry.jpg", quality=90)
+        return self.work / "small.jpg", self.work / "blurry.jpg"
+
+    def test_small_or_blurry_photos_say_so(self):
+        small, blurry = self.shrunk_and_blurred()
+        result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", self.photo, small, blurry)
+        blocks = re.split(r"^(?=\[\d/3\])", result.stderr, flags=re.M)
+        good, shrunk, shaky = blocks[1], blocks[2], blocks[3]
+        self.assertNotIn("Uyarı", good)
+        self.assertRegex(shrunk, r"yazı küçük \(harfler yaklaşık \d px, fotoğraf 0\.7 MP\)")
+        self.assertIn("dosya olarak gönderin", shrunk)
+        self.assertIn("bulanık", shaky)
+        self.assertIn("Uyarı: 3 fotoğraftan 2 tanesi", result.stderr)
+
+    def test_nautilus_passes_the_quality_warning_on(self):
+        small, _ = self.shrunk_and_blurred()
+        result, calls = self.nautilus(small)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hazır. gölgeler tahliye edildi.\nUyarı: 1 fotoğraftan 1 tanesi", calls)
+
+    def test_split_cuts_spreads_at_the_gutter_and_leaves_pages_whole(self):
+        left = [f"Left {i}: the ghost reads the even pages." for i in range(1, 25)]
+        spread = make_spread_photo(self.work / "spread.jpg", left, LINES)
+        output, debug = self.work / "book.pdf", self.work / "debug"
+        result = self.run_script("--split", "--ocr-lang", "eng", "--debug-dir", debug, "-o", output,
+                                 spread, self.photo)
+        self.assertEqual(page_count(output), 3)
+        self.assertIn("cilt boşluğundan bölündü", result.stderr)
+        self.assertIn("cilt boşluğu bulunamadı", result.stderr)
+        texts = [subprocess.run(["pdftotext", "-f", str(n), "-l", str(n), str(output), "-"], capture_output=True,
+                                text=True, check=True).stdout for n in (1, 2, 3)]
+        self.assertIn("ghost reads", texts[0])
+        self.assertNotIn("haunted", texts[0])
+        self.assertIn("haunted rectangle", texts[1])
+        self.assertNotIn("ghost", texts[1])
+        self.assertIn("haunted rectangle", texts[2])
+        self.assertIn("0001-spread-page-2.jpg", [p.name for p in debug.iterdir()])
 
     def test_transparent_pixels_become_white_paper(self):
         from PIL import Image

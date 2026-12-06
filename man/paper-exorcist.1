@@ -1,4 +1,4 @@
-.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.6.0" "User Commands"
+.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.7.0" "User Commands"
 .nh
 .ad l
 .SH NAME
@@ -81,6 +81,14 @@ Stop without a PDF when a page border is not found, instead of keeping the
 full image.
 Only with automatic cropping; not with
 .BR \-\-keep\-going .
+.TP
+.B \-\-split
+Cut open\-book spreads into two pages at the gutter: the text\-free strip near
+the middle where the binding casts its shadow.
+The left page comes first.
+A photo without such a fold, a single page for instance, stays whole with a
+warning, so a zip mixing spreads and single pages is fine.
+Two\-column pages photographed in a shadow could be mistaken for a spread.
 .TP
 .BI \-\-min\-area " RATIO"
 Smallest share of the image a page must cover to count as one, 0.01 up to
@@ -240,7 +248,9 @@ Find out why a crop went wrong, then crop by hand:
 .B paper-exorcist \-\-crop 120,80,1000,1400 \-o page.pdf photo.jpg
 .RE
 .SH NOTES
-Most bad results start in the photo.
+Most bad results start in the photo, and the log says so when it can tell:
+letters only a few pixels tall, usually from a photo a messaging app shrank,
+and blur get a warning on their page and a count at the end.
 Messaging apps shrink photos to well under a megapixel; send them as a
 document instead.
 Keep the whole page in the frame and hands out of it, press books flat, and
