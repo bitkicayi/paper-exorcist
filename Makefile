@@ -35,3 +35,4 @@ test:
 
 demo:
 	python3 tests/make_demo.py docs/demo.jpg
+	python3 tests/make_demo_gif.py docs/demo.gif

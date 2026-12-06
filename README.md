@@ -42,6 +42,10 @@ closing the progress bar cancels the ritual cleanly. no half-born pdfs.
 
 ## feed it rectangles
 
+a zip of lecture photos, one of them sideways, becomes a searchable pdf. the log, the corners and the pages are what the script really produced:
+
+![a terminal runs paper-exorcist on a zip of three lecture photos; each photo is found, cropped and turned upright, and grep then finds a word inside the finished pdf](docs/demo.gif)
+
 ```bash
 # one photo, one pdf. it even names the child: photo.pdf
 paper-exorcist photo.png
@@ -134,7 +138,7 @@ this is still a coffee-powered script, not a resurrection service.
 ```bash
 make test   # fakes phone photos, runs the real script, reads the pdf back
 make lint   # shellcheck + pyflakes on the python hiding in the heredoc
-make demo   # redraws docs/demo.jpg
+make demo   # redraws docs/demo.jpg and docs/demo.gif
 ```
 
 tests need `poppler-utils`; the man page and tab tests also use `groff-base` and `bash-completion` when they're around. lint needs `shellcheck` and `python3-pyflakes`. ci does all of it on ubuntu 22.04.
