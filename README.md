@@ -4,6 +4,7 @@ i wanted a pdf. my phone offered a haunted rectangle.
 
 so i put python inside a bash script and told the shadows to find a job.
 it crops document photos, corrects perspective, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text.
+it comes with a man page, tab completion and two languages, because even exorcists need documentation.
 
 ![a tilted, shadowed photo of a page next to the clean pdf page it became](docs/demo.jpg)
 
@@ -110,6 +111,8 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 
 **the crop ate half the page.** the rectangle had ambitions. run with `--debug-dir debug/` and look at `debug/0001-*-detect.jpg`: green is what it believed was paper. the log also prints a `--crop` suggestion you can adjust and reuse.
 
+**it kept the whole photo instead of the page.** on purpose, probably. a desk glowing under a purple led strip, or light wood, can look as bright as paper; when the edge of what it found isn't the page's own color, it refuses to call it paper rather than bend your text. move the page onto something darker, or show it where the page is with `--crop`.
+
 **the page came out sideways.** add `--rotate auto`. pages with very little text keep their orientation, because guessing is how hauntings start. `--rotate 90` when you know better.
 
 **ocr wrote "Satir" instead of "Satır".** tesseract is still learning turkish. aren't we all. use `--ocr-lang tur` for turkish-only pages; blur, handwriting and tiny text stay hard.
@@ -119,6 +122,8 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 **one bad photo killed the whole zip.** `--keep-going` skips it, including damaged zips and damaged files inside them, finishes the pdf and exits with `2` so scripts can tell. a mistyped path or a `--zip-max-*` limit still stops the run, and `--strict` refuses to share a command with it.
 
 **half the words are missing.** the photo is the usual suspect. whatsapp shrinks photos to about 0.8 megapixels; send them as a document instead. keep the whole page in frame, the hand out of it, the book as flat as it allows, and the purple gaming light off. ocr reads letters, not vibes.
+
+**tab does nothing, or `man` says no manual entry.** open a new terminal first. tab needs the `bash-completion` package (ubuntu has it unless someone removed it) and the default `make install`; with another `PREFIX`, point `XDG_DATA_DIRS` at it. `man` finds the page through `~/.local/bin` being in your `PATH`.
 
 **it's slow.** ocr is most of the time. `--jobs` uses more cores, `--no-ocr` skips the reading entirely.
 
@@ -132,5 +137,6 @@ make lint   # shellcheck + pyflakes on the python hiding in the heredoc
 make demo   # redraws docs/demo.jpg
 ```
 
-tests need `poppler-utils`; lint needs `shellcheck` and `python3-pyflakes`. ci does all of it on ubuntu 22.04.
+tests need `poppler-utils`; the man page and tab tests also use `groff-base` and `bash-completion` when they're around. lint needs `shellcheck` and `python3-pyflakes`. ci does all of it on ubuntu 22.04.
+the tests also refuse a message without a turkish translation, and an option that help, the man pages and tab completion don't all know about.
 history lives in [CHANGELOG.md](CHANGELOG.md).
