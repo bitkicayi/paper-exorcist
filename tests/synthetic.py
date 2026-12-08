@@ -67,3 +67,58 @@ def make_photo(path, lines, rotate=0, quality=90):
         photo = photo.rotate(-rotate, expand=True)
     photo.save(path, quality=quality)
     return path
+
+
+def make_document_photo(path):
+    """A page with what a text export must rebuild: a heading, a justified paragraph
+    with an indented first line and a hyphenated word, a bulleted list and a table
+    of contents with dot leaders."""
+    page = Image.new("RGB", (1240, 1754), "white")
+    draw = ImageDraw.Draw(page)
+    font = ImageFont.truetype(FONT, 30)
+    left, right = 110, 1130
+
+    def justified(y, words, indent=0):
+        x0 = left + indent
+        widths = [draw.textlength(word, font=font) for word in words]
+        gap = (right - x0 - sum(widths)) / (len(words) - 1)
+        x = x0
+        for word, width in zip(words, widths):
+            draw.text((x, y), word, fill="black", font=font)
+            x += width + gap
+
+    draw.text((left, 90), "Chapter Seven", fill="black", font=ImageFont.truetype(FONT, 64))
+    lines = ["The ghost in the scanner refused to leave the office until",
+             "every photographed page had been cropped and straightened, which",
+             "took the whole night and most of the coffee. Nobody was haun-",
+             "ted afterwards, and the printer finally stopped whispering."]
+    for i, line in enumerate(lines):
+        words = line.split()
+        if i == len(lines) - 1:
+            draw.text((left, 230 + i * 46), line, fill="black", font=font)
+        else:
+            justified(230 + i * 46, words, indent=60 if i == 0 else 0)
+    bullets = [("Crop the page and fix its perspective so that every single line", "runs straight across."),
+               ("Read the text.", None)]
+    y = 460
+    for first, second in bullets:
+        draw.text((left + 10, y), "•", fill="black", font=font)
+        if second:
+            justified(y, first.split(), indent=60)
+        else:
+            draw.text((left + 60, y), first, fill="black", font=font)
+        y += 46
+        if second:
+            draw.text((left + 60, y), second, fill="black", font=font)
+            y += 46
+    y += 50
+    for number, title, page_number in (("1.1", "Haunted rectangles", "7"), ("1.2", "Polite exorcisms", "19")):
+        draw.text((left, y), number, fill="black", font=font)
+        draw.text((left + 90, y), title, fill="black", font=font)
+        start = left + 90 + draw.textlength(title, font=font) + 20
+        end = right - draw.textlength(page_number, font=font) - 20
+        draw.text((start, y), "." * int((end - start) / draw.textlength(".", font=font)), fill="black", font=font)
+        draw.text((right - draw.textlength(page_number, font=font), y), page_number, fill="black", font=font)
+        y += 46
+    page.save(path)
+    return path

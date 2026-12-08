@@ -11,14 +11,16 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from xml.etree import ElementTree
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import make_lit_desk_photo, make_photo, make_spread_photo  # noqa: E402
+from synthetic import make_document_photo, make_lit_desk_photo, make_photo, make_spread_photo  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
 LINES = [f"Line {i}: the haunted rectangle signs a lease." for i in range(1, 25)]
+WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # Most assertions below read the Turkish messages; the language tests pick their own.
 os.environ["PAPER_EXORCIST_LANG"] = "tr"
 
@@ -237,6 +239,59 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertNotIn("ghost", texts[1])
         self.assertIn("haunted rectangle", texts[2])
         self.assertIn("0001-spread-page-2.jpg", [p.name for p in debug.iterdir()])
+
+    def test_docx_rebuilds_headings_paragraphs_lists_and_contents(self):
+        photo = make_document_photo(self.work / "page.png")
+        from PIL import Image
+        blank = self.work / "blank.png"
+        Image.new("RGB", (1240, 1754), "white").save(blank)
+        output = self.work / "notes.docx"
+        result = self.run_script("-o", output, photo, blank)
+        self.assertIn("notes.docx (2 sayfa)", result.stdout)
+        with zipfile.ZipFile(output) as docx:
+            self.assertIn("word/styles.xml", docx.namelist())
+            body = ElementTree.fromstring(docx.read("word/document.xml")).find(f"{WORD}body")
+        paragraphs = []
+        for p in body.iter(f"{WORD}p"):
+            text = "".join("\t" if node.tag == f"{WORD}tab" else node.text or ""
+                           for run in p.iter(f"{WORD}r") for node in run)
+            paragraphs.append((text, p.find(f"{WORD}pPr")))
+
+        def find(start):
+            return next((props for text, props in paragraphs if text.startswith(start)), None)
+
+        def attribute(props, path, name):
+            node = props.find(path)
+            return None if node is None else node.get(f"{WORD}{name}")
+
+        heading = find("Chapter Seven")
+        self.assertEqual(attribute(heading, f"{WORD}pStyle", "val"), "Heading1")
+        # Four photographed lines, one paragraph: hyphen rejoined, first line indented.
+        prose = find("The ghost in the scanner")
+        texts = [text for text, _ in paragraphs]
+        self.assertTrue(any("cropped and straightened" in t and "haunted afterwards" in t for t in texts), texts)
+        self.assertEqual(attribute(prose, f"{WORD}jc", "val"), "both")
+        self.assertGreater(int(attribute(prose, f"{WORD}ind", "firstLine")), 0)
+        bullet = find("•\tCrop the page")
+        self.assertIsNotNone(bullet, texts)
+        self.assertTrue(any(t.endswith("every single line runs straight across.") for t in texts), texts)
+        self.assertGreater(int(attribute(bullet, f"{WORD}ind", "hanging")), 0)
+        self.assertIsNotNone(find("•\tRead the text."), texts)
+        # Contents: the page number goes to a right tab stop with dots before it.
+        contents = [(text, props) for text, props in paragraphs if text.endswith(("\t7", "\t19"))]
+        self.assertEqual(len(contents), 2, texts)
+        for _, props in contents:
+            self.assertEqual(attribute(props, f"{WORD}tabs/{WORD}tab[@{WORD}val='right']", "leader"), "dot")
+        # The blank photo still gets its own page.
+        self.assertEqual(sum(props.find(f"{WORD}pageBreakBefore") is not None
+                             for _, props in paragraphs), 1)
+
+    def test_docx_needs_ocr_and_other_formats_are_refused(self):
+        result = self.run_script("--no-ocr", "-o", self.work / "notes.docx", self.photo, expect=1)
+        self.assertIn("--no-ocr", result.stderr)
+        result = self.run_script("-o", self.work / "notes.txt", self.photo, expect=1)
+        self.assertIn(".pdf veya .docx", result.stderr)
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_transparent_pixels_become_white_paper(self):
         from PIL import Image
@@ -458,7 +513,7 @@ class PaperExorcistTest(unittest.TestCase):
         heic = self.work / "IMG_0001.HEIC"
         make_photo(self.work / "source.png", LINES)
         shutil.copy(self.work / "source.png", heic)
-        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}")
+        env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", PYTHONNOUSERSITE="1")
         result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", heic, env=env)
         self.assertIn("perspektif düzeltildi", result.stderr)
         self.assertNotIn("HEIC içinde", result.stderr)
@@ -467,9 +522,57 @@ class PaperExorcistTest(unittest.TestCase):
     def test_heic_without_converter_explains_how_to_install(self):
         heic = self.work / "IMG_0001.heic"
         heic.write_bytes(b"\0")
-        env = dict(os.environ, PATH="/nonexistent")
+        # PYTHONNOUSERSITE hides a pillow-heif installed with pip --user.
+        env = dict(os.environ, PATH="/nonexistent", PYTHONNOUSERSITE="1")
         result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", heic, env=env, expect=1)
         self.assertIn("libheif-examples", result.stderr)
+        self.assertIn("pip install --user pillow-heif", result.stderr)
+
+    def old_heif_convert(self):
+        """Ubuntu 22.04's heif-convert, faced with a photo from a newer iPhone."""
+        tools = self.work / "bin"
+        tools.mkdir()
+        stub = tools / "heif-convert"
+        stub.write_text("#!/bin/sh\necho 'Could not read HEIF/AVIF file: Invalid input: Unspecified: "
+                        "Too many auxiliary image references' >&2\nexit 1\n")
+        stub.chmod(0o755)
+        heic = self.work / "IMG_0828.HEIC"
+        make_photo(self.work / "source.png", LINES)
+        shutil.copy(self.work / "source.png", heic)
+        return dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", PYTHONNOUSERSITE="1"), heic
+
+    def test_old_heif_convert_points_to_pillow_heif(self):
+        env, heic = self.old_heif_convert()
+        result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", heic, env=env, expect=1)
+        self.assertIn("Too many auxiliary image references", result.stderr)
+        self.assertIn("pip install --user pillow-heif", result.stderr)
+
+    def test_pillow_heif_reads_what_heif_convert_cannot(self):
+        env, heic = self.old_heif_convert()
+        # A stand-in for pillow-heif: the "HEIC" is really a PNG.
+        library = self.work / "lib"
+        library.mkdir()
+        (library / "pillow_heif.py").write_text(textwrap.dedent("""\
+            from PIL import Image
+
+            class HeifFile:
+                def __init__(self, path):
+                    self.path = path
+
+                def __len__(self):
+                    return 1
+
+                def to_pillow(self):
+                    return Image.open(self.path)
+
+            def open_heif(path, convert_hdr_to_8bit=False):
+                assert convert_hdr_to_8bit
+                return HeifFile(path)
+        """))
+        env["PYTHONPATH"] = str(library)
+        result = self.run_script("--no-ocr", "-o", self.work / "out.pdf", heic, env=env)
+        self.assertIn("perspektif düzeltildi", result.stderr)
+        self.assertEqual(page_count(self.work / "out.pdf"), 1)
 
     @unittest.skipUnless(shutil.which("heif-enc") and shutil.which("heif-convert"),
                          "libheif-examples is not installed")

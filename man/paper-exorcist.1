@@ -1,4 +1,4 @@
-.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.7.0" "User Commands"
+.TH PAPER-EXORCIST 1 "2026-12-08" "paper-exorcist 1.8.0" "User Commands"
 .nh
 .ad l
 .SH NAME
@@ -19,6 +19,11 @@ and copied from.
 .PP
 Inputs are PNG, JPEG, WebP, BMP, single\-page TIFF and HEIC/HEIF photos, ZIP
 archives of them (subfolders included) and folders.
+HEIC is read with the pillow\-heif Python package when it is installed
+.RB ( "pip install \-\-user pillow\-heif" ),
+otherwise with
+.BR heif\-convert (1),
+whose version in Ubuntu 22.04 cannot read photos from newer iPhones.
 Folder and archive contents are taken in natural filename order, so
 .I page10
 comes after
@@ -26,15 +31,27 @@ comes after
 One image becomes one page, in the order the inputs are given.
 Pages are processed in parallel.
 .PP
+An output ending in
+.I .docx
+gives editable text instead of a PDF: the recognized words, rebuilt into
+paragraphs, headings, bulleted lists and tables of contents with dot leaders
+and right\-aligned page numbers, with hyphenated words joined again and
+indents made even.
+Each photo starts a new page.
+Photos and drawings are left out; so are the options that only shape a PDF
+page.
+.PP
 When no page border is found the full image is kept and a warning is printed.
-A finished PDF appears only when the run succeeds; an existing file is never
+A finished file appears only when the run succeeds; an existing file is never
 replaced without
 .BR \-\-force .
 .SH OPTIONS
 .SS Output
 .TP
-.BI \-o " PDF" "\fR, \fP\-\-output " PDF
-Where the PDF goes.
+.BI \-o " FILE" "\fR, \fP\-\-output " FILE
+Where the PDF goes, or a
+.I .docx
+for editable text.
 With a single input it defaults to
 .I INPUT_NAME.pdf
 in the current folder; several inputs need it.
@@ -128,7 +145,8 @@ Default: 0.
 .BR \-\-ocr ", " \-\-no\-ocr
 Add selectable text, or only the images.
 .B \-\-no\-ocr
-does not need Tesseract.
+does not need Tesseract, and cannot make a
+.IR .docx .
 Default: \-\-ocr.
 .TP
 .BI \-\-ocr\-lang " LANG"
@@ -240,6 +258,12 @@ A whole semester, without letting one cursed photo stop it:
 .B paper-exorcist \-\-recursive \-\-keep\-going \-o semester.pdf ./lectures
 .RE
 .PP
+A chapter photographed page by page, retyped into a document to edit:
+.PP
+.RS
+.B paper-exorcist \-o chapter.docx chapter.zip
+.RE
+.PP
 Find out why a crop went wrong, then crop by hand:
 .PP
 .RS
@@ -253,6 +277,11 @@ letters only a few pixels tall, usually from a photo a messaging app shrank,
 and blur get a warning on their page and a count at the end.
 Messaging apps shrink photos to well under a megapixel; send them as a
 document instead.
+A
+.I .docx
+is only as good as the recognition under it: it keeps every word Tesseract
+read, mistakes included, and drops only what looks like a dot leader or a
+speck.
 Keep the whole page in the frame and hands out of it, press books flat, and
 switch off colored lights: a desk that glows brighter than the paper is
 refused as paper, and the full photo is kept.

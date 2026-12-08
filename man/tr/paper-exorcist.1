@@ -1,4 +1,4 @@
-.TH PAPER-EXORCIST 1 "2026-12-06" "paper-exorcist 1.7.0" "Kullanıcı Komutları"
+.TH PAPER-EXORCIST 1 "2026-12-08" "paper-exorcist 1.8.0" "Kullanıcı Komutları"
 .nh
 .ad l
 .SH AD
@@ -19,6 +19,11 @@ PDF'te arama yapılabilir, metin kopyalanabilir.
 .PP
 Girdiler PNG, JPEG, WebP, BMP, tek sayfalık TIFF ve HEIC/HEIF fotoğraflar,
 bunların ZIP arşivleri (alt klasörler dahil) ve klasörlerdir.
+HEIC, kuruluysa pillow\-heif Python paketiyle
+.RB ( "pip install \-\-user pillow\-heif" ),
+değilse
+.BR heif\-convert (1)
+ile okunur; bunun Ubuntu 22.04'teki sürümü yeni iPhone fotoğraflarını okuyamaz.
 Klasör ve arşiv içerikleri doğal dosya adı sırasıyla alınır;
 .IR sayfa10 ,
 .IR sayfa9 'dan
@@ -26,16 +31,28 @@ sonra gelir.
 Her resim bir sayfa olur, girdiler verildikleri sırayla eklenir.
 Sayfalar paralel işlenir.
 .PP
+Uzantısı
+.I .docx
+olan bir çıktı PDF yerine düzenlenebilir metin verir: tanınan sözcükler
+paragraflara, başlıklara, madde işaretli listelere ve noktalı çizgili, sağa
+dayalı sayfa numaralı içindekiler satırlarına yeniden dizilir; satır sonunda
+bölünmüş sözcükler birleşir, girintiler eşitlenir.
+Her fotoğraf yeni bir sayfada başlar.
+Fotoğraflar ve çizimler alınmaz; yalnızca PDF sayfasını biçimlendiren
+seçenekler de etkisizdir.
+.PP
 Sayfa sınırı bulunamazsa görüntünün tamamı kullanılır ve uyarı yazılır.
-Bitmiş PDF yalnızca işlem başarılı olursa ortaya çıkar; var olan bir dosyanın
+Bitmiş dosya yalnızca işlem başarılı olursa ortaya çıkar; var olan bir dosyanın
 üzerine
 .B \-\-force
 olmadan asla yazılmaz.
 .SH SEÇENEKLER
 .SS Çıktı
 .TP
-.BI \-o " PDF" "\fR, \fP\-\-output " PDF
-PDF'in yolu.
+.BI \-o " DOSYA" "\fR, \fP\-\-output " DOSYA
+PDF'in yolu; düzenlenebilir metin için
+.I .docx
+verin.
 Tek girdide varsayılan, bulunulan klasörde
 .IR GİRDİ_ADI.pdf 'tir;
 birden fazla girdide zorunludur.
@@ -129,7 +146,9 @@ Varsayılan: 0.
 .BR \-\-ocr ", " \-\-no\-ocr
 Seçilebilir metin ekle ya da yalnızca görüntüleri koy.
 .B \-\-no\-ocr
-Tesseract gerektirmez.
+Tesseract gerektirmez, ama
+.I .docx
+de üretemez.
 Varsayılan: \-\-ocr.
 .TP
 .BI \-\-ocr\-lang " DİL"
@@ -243,6 +262,12 @@ Koca bir dönem, lanetli tek bir fotoğrafın durdurmasına izin vermeden:
 .B paper-exorcist \-\-recursive \-\-keep\-going \-o donem.pdf ./dersler
 .RE
 .PP
+Sayfa sayfa çekilmiş bir bölüm, düzenlenecek bir belgeye dökülmüş halde:
+.PP
+.RS
+.B paper-exorcist \-o bolum.docx bolum.zip
+.RE
+.PP
 Kırpmanın neden yanlış gittiğini görmek, sonra elle kırpmak:
 .PP
 .RS
@@ -257,6 +282,10 @@ uygulamasının küçülttüğü fotoğraflardan) ve bulanıklık kendi sayfası
 uyarı, sonda da bir sayı alır.
 Mesajlaşma uygulamaları fotoğrafları bir megapikselin epey altına küçültür;
 onları belge olarak gönderin.
+Bir
+.I .docx
+altındaki tanıma kadar iyidir: Tesseract'ın okuduğu her sözcüğü, yanlışlarıyla
+birlikte tutar; yalnızca noktalı çizgiye ya da lekeye benzeyenleri atar.
 Sayfanın tamamını kadraja alın, elleri dışarıda tutun, kitabı düz bastırın ve
 renkli ışıkları kapatın: kâğıttan parlak parlayan bir masa kâğıt sayılmaz ve
 fotoğrafın tamamı kullanılır.

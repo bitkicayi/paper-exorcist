@@ -3,7 +3,7 @@
 i wanted a pdf. my phone offered a haunted rectangle.
 
 so i put python inside a bash script and told the shadows to find a job.
-it crops document photos, corrects perspective, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text.
+it crops document photos, corrects perspective, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text, or retypes the page into a word document you can edit.
 it comes with a man page, tab completion and two languages, because even exorcists need documentation.
 
 ![a tilted, shadowed photo of a page next to the clean pdf page it became](docs/demo.jpg)
@@ -16,7 +16,7 @@ made this for myself. use it if you want ([mit](LICENSE)). bring your own coffee
 sudo apt update
 sudo apt install python3 python3-opencv python3-pil python3-reportlab
 sudo apt install tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core
-sudo apt install libheif-examples   # optional: iphone heic photos
+pip install --user pillow-heif      # optional: iphone heic photos, newer iphones included
 
 git clone https://github.com/bitkicayi/paper-exorcist.git
 cd paper-exorcist
@@ -77,6 +77,9 @@ paper-exorcist --no-ocr -o image-only.pdf photo.png
 # several offerings, one pdf, in the order you give them
 paper-exorcist -o combined.pdf page1.png page2.jpg archive.zip
 
+# the words without the rectangle: an editable word document
+paper-exorcist -o notes.docx photos.zip
+
 # an open book, two pages per photo: cut at the gutter
 paper-exorcist --split --mode scan -o book.pdf spreads.zip
 
@@ -114,6 +117,18 @@ ocr follows cropping and rotation. it cleans shadows in its own working copy by 
 invisible, selectable text follows the recognized lines so copying a sentence does not turn it into word soup. `--no-ocr` skips recognition and does not require tesseract.
 `--ocr-psm 3` handles page layout automatically; try `6` for one text block or `11` for scattered labels. slow page? raise `--ocr-timeout 120`.
 
+## the words without the photo
+
+give `-o` a name ending in `.docx` and you get the text instead of the picture: paragraphs, headings, bulleted lists and tables of contents, typed out straight as if somebody had retyped the page in word. the photo was crooked; the document isn't.
+
+- lines that only wrap become one paragraph again, `yön-` and `lendirmiştir` become one word, and justified prose comes back justified.
+- bigger letters with room around them, or a line sticking out to the left, become headings: real word headings, so the navigation pane lists them.
+- bullets come back as bullets with a hanging indent, even when tesseract read the tiny `■` as an `m`.
+- a table of contents keeps its dot leaders and right-aligned page numbers as a tab stop, and the garbage tesseract reads from the dots (`....ssscessseec`) goes in the bin.
+- indents are snapped to each other, so things that were meant to line up do. each photo starts a new page.
+
+photos and drawings stay behind for now, and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
+
 ## when the exorcism fails
 
 **the crop ate half the page.** the rectangle had ambitions. run with `--debug-dir debug/` and look at `debug/0001-*-detect.jpg`: green is what it believed was paper. the log also prints a `--crop` suggestion you can adjust and reuse.
@@ -126,7 +141,7 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 
 **ocr wrote "Satir" instead of "Satır".** tesseract is still learning turkish. aren't we all. use `--ocr-lang tur` for turkish-only pages; blur, handwriting and tiny text stay hard.
 
-**iphone photo refused.** it's heic. `sudo apt install libheif-examples` and try again. portrait-mode depth maps are ignored; they were never part of the document.
+**iphone photo refused.** it's heic. `pip install --user pillow-heif` and try again. `sudo apt install libheif-examples` also works for older iphones, but ubuntu 22.04's libheif is too old for newer ones (`Too many auxiliary image references`); pillow-heif brings its own. portrait-mode depth maps are ignored; they were never part of the document.
 
 **one bad photo killed the whole zip.** `--keep-going` skips it, including damaged zips and damaged files inside them, finishes the pdf and exits with `2` so scripts can tell. a mistyped path or a `--zip-max-*` limit still stops the run, and `--strict` refuses to share a command with it.
 

@@ -19,6 +19,7 @@ import concurrent.futures
 import contextlib
 import csv
 import gc
+import importlib.util
 import io
 import math
 import multiprocessing
@@ -27,18 +28,21 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
 import warnings
 import zipfile
+from xml.sax.saxutils import escape as xml_escape
 
-VERSION = "1.7.0"
+VERSION = "1.8.0"
 IMAGE_FORMATS = {
     ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP",
     ".bmp": "BMP", ".tif": "TIFF", ".tiff": "TIFF",
 }
-# iPhone photos arrive as HEIC; heif-convert (libheif-examples) decodes them.
+# iPhone photos arrive as HEIC. pillow-heif decodes them, newer iPhones included;
+# without it heif-convert (libheif-examples) does, if its libheif is new enough.
 HEIF_SUFFIXES = {".heic", ".heif"}
 PAGE_SUFFIXES = set(IMAGE_FORMATS) | HEIF_SUFFIXES
 # A document candidate whose rim is more colored than this has swallowed background.
@@ -53,6 +57,10 @@ BLURRY_SHARPNESS = 30
 # A book's fold is at least this much darker than the paper next to it (0.92 = 8%).
 # Measured: 0.55 on a spread, 0.99-1.00 on table-of-contents gaps in single pages.
 GUTTER_SHADOW = 0.92
+# Bigger letters are shrunk to this height for Tesseract. On 12-24 MP phone
+# photos 10 to 14 px read alike on prose and 12 best on tables of contents;
+# smaller text is still enlarged towards 300 dpi as before.
+OCR_LETTER_PX = 12
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 
@@ -74,10 +82,10 @@ TURKISH = {
         "Eksik Python bağımlılığı: {error}.\nKurulum: sudo apt install python3-opencv python3-pil python3-reportlab\nÖzel Python ortamı kullanıyorsanız PAPER_EXORCIST_PYTHON değişkenini kontrol edin.",
     "Crop must look like X,Y,WIDTH,HEIGHT; X/Y >= 0, width/height >= 2.":
         "Kırpma X,Y,GENİŞLİK,YÜKSEKLİK biçiminde olmalı; X/Y >= 0, genişlik/yükseklik >= 2.",
-    "examples:\n  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n  paper-exorcist --mode scan -o book.pdf pages.zip\n  paper-exorcist --rotate auto -k -o all.pdf ./photos\n\nexit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n130 cancelled.\nlanguage: turkish when the locale is turkish; PAPER_EXORCIST_LANG=en or tr\ndecides instead.\nmore: man paper-exorcist":
-        "örnekler:\n  paper-exorcist foto.jpg                      tek fotoğraf, tek pdf: foto.pdf\n  paper-exorcist --mode scan -o kitap.pdf sayfalar.zip\n  paper-exorcist --rotate auto -k -o hepsi.pdf ./fotograflar\n\nçıkış kodu: 0 tamam, 1 hata, 2 tamam ama sayfa atlandı (--keep-going),\n130 iptal.\ndil: yerel ayar Türkçeyse Türkçe; PAPER_EXORCIST_LANG=en veya tr ile\nseçilebilir.\nayrıntılar: man paper-exorcist",
-    "Crop document photos, fix their perspective, add searchable text\nand bind them into one PDF.":
-        "Belge fotoğraflarını kırp, perspektiflerini düzelt, aranabilir metin\nekle ve tek PDF'te topla.",
+    "examples:\n  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n  paper-exorcist --mode scan -o book.pdf pages.zip\n  paper-exorcist --rotate auto -k -o all.pdf ./photos\n  paper-exorcist -o notes.docx pages.zip       editable text, no photos\n\nexit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n130 cancelled.\nlanguage: turkish when the locale is turkish; PAPER_EXORCIST_LANG=en or tr\ndecides instead.\nmore: man paper-exorcist":
+        "örnekler:\n  paper-exorcist foto.jpg                      tek fotoğraf, tek pdf: foto.pdf\n  paper-exorcist --mode scan -o kitap.pdf sayfalar.zip\n  paper-exorcist --rotate auto -k -o hepsi.pdf ./fotograflar\n  paper-exorcist -o notlar.docx sayfalar.zip   düzenlenebilir metin, fotoğrafsız\n\nçıkış kodu: 0 tamam, 1 hata, 2 tamam ama sayfa atlandı (--keep-going),\n130 iptal.\ndil: yerel ayar Türkçeyse Türkçe; PAPER_EXORCIST_LANG=en veya tr ile\nseçilebilir.\nayrıntılar: man paper-exorcist",
+    "Crop document photos, fix their perspective, add searchable text\nand bind them into one PDF, or retype their text into an editable DOCX.":
+        "Belge fotoğraflarını kırp, perspektiflerini düzelt, aranabilir metin\nekle ve tek PDF'te topla, ya da metinlerini düzenlenebilir bir DOCX'e dök.",
     "Photos, ZIP archives or folders, in page order":
         "Sayfa sırasıyla fotoğraflar, ZIP arşivleri veya klasörler",
     "IMAGE_ZIP_DIR":
@@ -86,14 +94,16 @@ TURKISH = {
         "SAYI",
     "DIR":
         "KLASÖR",
+    "FILE":
+        "DOSYA",
     "RATIO":
         "ORAN",
     "LANG":
         "DİL",
     "SECONDS":
         "SANİYE",
-    "Output PDF; for a single input defaults to INPUT_NAME.pdf here":
-        "Çıktı PDF yolu; tek girdide varsayılan: bu klasörde GİRDİ_ADI.pdf",
+    "Output PDF, or .docx for editable text; for a single input defaults to INPUT_NAME.pdf here":
+        "Çıktı PDF yolu, düzenlenebilir metin için .docx; tek girdide varsayılan: bu klasörde GİRDİ_ADI.pdf",
     "Look inside subfolders too":
         "Klasörlerin altına da bak",
     "Overwrite an existing PDF":
@@ -192,6 +202,8 @@ TURKISH = {
         "HEIC dönüştürme zaman aşımı.",
     "Could not convert HEIC: {error}":
         "HEIC dönüştürülemedi: {error}",
+    "Could not convert HEIC: {error}\nPhotos from newer iPhones need a newer decoder: pip install --user pillow-heif":
+        "HEIC dönüştürülemedi: {error}\nYeni iPhone fotoğrafları daha yeni bir çözücü ister: pip install --user pillow-heif",
     "The HEIC converter produced no image.":
         "HEIC dönüştürücü resim üretmedi.",
     "Warning: the HEIC holds {count} images; only the first is used.":
@@ -246,8 +258,10 @@ TURKISH = {
         "Birden fazla girdi için -o ile çıktı PDF yolu verin.",
     "Could not derive an output name; give one with -o.":
         "Çıktı adı türetilemedi; -o ile çıktı PDF yolu verin.",
-    "The output must end in .pdf.":
-        "Çıktı dosyasının uzantısı .pdf olmalı.",
+    "The output must end in .pdf or .docx.":
+        "Çıktı dosyasının uzantısı .pdf veya .docx olmalı.",
+    "A .docx is made of the recognized text, so it needs OCR: drop --no-ocr.":
+        ".docx tanınan metinden oluşur, yani OCR gerekir: --no-ocr'ı kaldırın.",
     "The output folder does not exist: {path}":
         "Çıktı klasörü mevcut değil: {path}",
     "The output cannot be a symbolic link: {path}":
@@ -256,12 +270,12 @@ TURKISH = {
         "Çıktı zaten var: {path}. Değiştirmek için --force kullanın.",
     "The output cannot be one of the inputs.":
         "Çıktı bir girdi dosyasıyla aynı olamaz.",
-    "HEIC/HEIF images need heif-convert.\nInstall: sudo apt install libheif-examples":
-        "HEIC/HEIF resimleri için heif-convert gerekli.\nKurulum: sudo apt install libheif-examples",
+    "HEIC/HEIF images need pillow-heif or heif-convert.\nInstall: pip install --user pillow-heif (reads newer iPhones too)\nor: sudo apt install libheif-examples":
+        "HEIC/HEIF resimleri için pillow-heif veya heif-convert gerekli.\nKurulum: pip install --user pillow-heif (yeni iPhone'ları da okur)\nya da: sudo apt install libheif-examples",
     "Could not process: {label}: {error}":
         "İşlenemedi: {label}: {error}",
-    "No page could be processed; no PDF was created.":
-        "Hiçbir sayfa işlenemedi; PDF oluşturulmadı.",
+    "No page could be processed; nothing was written.":
+        "Hiçbir sayfa işlenemedi; hiçbir şey yazılmadı.",
     "Output appeared while working: {path}":
         "Çıktı işlem sırasında oluşturuldu: {path}",
     "Done: {path} ({count} page)":
@@ -294,6 +308,7 @@ EPILOG = (
     "  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n"
     "  paper-exorcist --mode scan -o book.pdf pages.zip\n"
     "  paper-exorcist --rotate auto -k -o all.pdf ./photos\n"
+    "  paper-exorcist -o notes.docx pages.zip       editable text, no photos\n"
     "\n"
     "exit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n"
     "130 cancelled.\n"
@@ -373,14 +388,14 @@ def arguments():
     parser = argparse.ArgumentParser(
         prog="paper-exorcist",
         description=say("Crop document photos, fix their perspective, add searchable text\n"
-                        "and bind them into one PDF."),
+                        "and bind them into one PDF, or retype their text into an editable DOCX."),
         epilog=say(EPILOG),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("inputs", nargs="+", metavar=say("IMAGE_ZIP_DIR"),
                         help=say("Photos, ZIP archives or folders, in page order"))
-    parser.add_argument("-o", "--output", metavar="PDF",
-                        help=say("Output PDF; for a single input defaults to INPUT_NAME.pdf here"))
+    parser.add_argument("-o", "--output", metavar=say("FILE"),
+                        help=say("Output PDF, or .docx for editable text; for a single input defaults to INPUT_NAME.pdf here"))
     parser.add_argument("-r", "--recursive", action="store_true", help=say("Look inside subfolders too"))
     parser.add_argument("-f", "--force", action="store_true", help=say("Overwrite an existing PDF"))
     parser.add_argument("-j", "--jobs", type=int, default=default_jobs(), metavar=say("N"),
@@ -588,6 +603,8 @@ def read_rgb(path, label=None):
 
 
 def read_heif(path, label, args, messages):
+    if args.pillow_heif:
+        return read_heif_library(path, label, messages)
     with tempfile.TemporaryDirectory(prefix="paper-exorcist-heif-") as directory:
         try:
             result = subprocess.run([args.heif_convert, str(path), str(Path(directory) / "page.png")],
@@ -596,7 +613,11 @@ def read_heif(path, label, args, messages):
         except subprocess.TimeoutExpired as exc:
             raise ValueError(say("HEIC conversion timed out.")) from exc
         if result.returncode:
-            raise ValueError(say("Could not convert HEIC: {error}", error=(result.stderr or result.stdout).strip()))
+            # Ubuntu 22.04's libheif 1.12 refuses photos from newer iPhones
+            # ("Too many auxiliary image references"); pillow-heif brings its own.
+            raise ValueError(say("Could not convert HEIC: {error}\n"
+                                 "Photos from newer iPhones need a newer decoder: pip install --user pillow-heif",
+                                 error=(result.stderr or result.stdout).strip()))
         # heif-convert also writes auxiliary images such as page-depth.png for
         # portrait photos; only top-level images (page.png, page-N.png) are pages.
         images = sorted((p for p in Path(directory).iterdir()
@@ -606,6 +627,26 @@ def read_heif(path, label, args, messages):
         if len(images) > 1:
             messages.append(say("Warning: the HEIC holds {count} images; only the first is used.", count=len(images)))
         return read_rgb(images[0], label)
+
+
+def read_heif_library(path, label, messages):
+    import pillow_heif
+    try:
+        heif = pillow_heif.open_heif(path, convert_hdr_to_8bit=True)
+        count = len(heif)
+        # The primary image; depth maps and gain maps stay behind.
+        image = heif.to_pillow()
+        image.load()
+    except Exception as exc:
+        raise ValueError(say("Could not convert HEIC: {error}", error=str(exc) or type(exc).__name__)) from None
+    if count > 1:
+        messages.append(say("Warning: the HEIC holds {count} images; only the first is used.", count=count))
+    if min(image.size) < 2:
+        raise ValueError(say("The image must be at least 2 x 2 pixels: {label}", label=label))
+    # libheif has already turned the picture upright; the EXIF orientation is
+    # not applied a second time.
+    rgb_image = image.convert("RGB")
+    return np.frombuffer(rgb_image.tobytes(), dtype=np.uint8).reshape(rgb_image.height, rgb_image.width, 3).copy()
 
 
 def order_corners(points):
@@ -901,18 +942,56 @@ def ink_mask(gray):
     return (darkness > max(25.0, float(np.percentile(darkness, 99.5)) * 0.4)).astype(np.uint8)
 
 
-def photo_quality(rgb, megapixels):
-    """Warnings for photos OCR will struggle with: tiny letters or blur."""
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    ink = ink_mask(gray)
+def letter_height(gray, ink=None):
+    """Typical letter height in pixels, or None for a page with hardly any text."""
+    ink = ink_mask(gray) if ink is None else ink
     _, _, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
     heights, widths = stats[1:, cv2.CC_STAT_HEIGHT], stats[1:, cv2.CC_STAT_WIDTH]
     letters = ((heights >= 3) & (heights < gray.shape[0] * 0.08) & (widths < gray.shape[1] * 0.2)
                & (stats[1:, cv2.CC_STAT_AREA] >= 6))
     if letters.sum() <= 30:
+        return None
+    # Dot leaders in a table of contents are thousands of specks; counted as
+    # letters they make 45 px text look 7 px tall. Letters are at least a third
+    # of the tallest marks around them.
+    candidates = heights[letters]
+    candidates = candidates[candidates >= 0.35 * np.percentile(candidates, 95)]
+    return float(np.median(candidates))
+
+
+def erase_leaders(gray, height):
+    """Turn dot leaders into paper. Tesseract reads them as garbage letters, and
+    in a table of contents loses the page numbers behind them."""
+    block = int(2 * height) | 1
+    ink = cv2.adaptiveThreshold(gray, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, 12)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    specks = ((stats[:, cv2.CC_STAT_HEIGHT] <= 0.4 * height) & (stats[:, cv2.CC_STAT_WIDTH] <= 0.4 * height)
+              & (stats[:, cv2.CC_STAT_AREA] >= 2))
+    specks[0] = False
+    dots = specks[labels].astype(np.uint8)
+    # Specks in a row join into a long thin bar; the dots of i, ö and ü do not.
+    reach = max(3, round(0.9 * height)) | 1
+    bars = cv2.morphologyEx(dots, cv2.MORPH_CLOSE, np.ones((1, reach), np.uint8))
+    _, bar_labels, bar_stats, _ = cv2.connectedComponentsWithStats(bars, 8)
+    leaders = ((bar_stats[:, cv2.CC_STAT_WIDTH] >= 3 * height)
+               & (bar_stats[:, cv2.CC_STAT_HEIGHT] <= 0.6 * height))
+    leaders[0] = False
+    leader = (leaders[bar_labels] & (dots > 0)).astype(np.uint8)
+    if not leader.any():
+        return gray
+    cleaned = gray.copy()
+    cleaned[cv2.dilate(leader, np.ones((5, 5), np.uint8)) > 0] = 255
+    return cleaned
+
+
+def photo_quality(rgb, megapixels):
+    """Warnings for photos OCR will struggle with: tiny letters or blur."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    ink = ink_mask(gray)
+    height = letter_height(gray, ink)
+    if height is None:
         # A cover or a blank page: nothing worth judging.
         return []
-    height = float(np.median(heights[letters]))
     warnings = []
     if height < SMALL_LETTER_PX:
         if megapixels < 2:
@@ -1084,6 +1163,7 @@ def finish_page(rgb, args):
 
 def prepare_tools(args):
     args.heif_convert = shutil.which("heif-convert")
+    args.pillow_heif = importlib.util.find_spec("pillow_heif") is not None
     args.tesseract = None
     languages = set(args.ocr_lang.split("+")) if args.ocr else set()
     if args.rotate == "auto":
@@ -1128,8 +1208,15 @@ def prepare_tools(args):
 
 
 def recognize_words(image, args, effective_dpi):
-    # Upscale only the recognition input; the PDF's visible image is unchanged.
+    # Resize only the recognition input; the PDF's visible image is unchanged.
+    # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
+    # photos of a table of contents the big dot leaders broke its lines into
+    # garbage, and shrunken messenger photos run their letters together.
+    with image.convert("L") as gray:
+        height = letter_height(np.asarray(gray))
     scale = min(2.0, max(1.0, 300 / effective_dpi))
+    if height is not None and height > OCR_LETTER_PX:
+        scale = max(0.25, OCR_LETTER_PX / height)
     size = (max(2, round(image.width * scale)), max(2, round(image.height * scale)))
     if min(size) < 10:
         return []
@@ -1142,6 +1229,12 @@ def recognize_words(image, args, effective_dpi):
         recognition = image
         if args.ocr_preprocess == "scan" and args.mode not in ("scan", "bw"):
             recognition = Image.fromarray(scan_image(np.asarray(image.convert("RGB"))))
+        if height is not None:
+            with recognition.convert("L") as gray:
+                cleaned = erase_leaders(np.asarray(gray), height)
+            if recognition is not image:
+                recognition.close()
+            recognition = Image.fromarray(cleaned)
         try:
             if size == recognition.size:
                 recognition.save(path, format="PPM")
@@ -1277,6 +1370,463 @@ def draw_page(pdf, image, words, layout, source_format, args):
     pdf.showPage()
 
 
+# ---------------------------------------------------------------------------
+# Editable text: rebuild lines, paragraphs, headings, lists and tab stops from
+# the OCR words, then write them as a DOCX. Photos and drawings are left out.
+
+# A4 with 2 cm margins, in twentieths of a point (twips).
+DOCX_PAGE = (11906, 16838)
+DOCX_MARGIN = 1134
+DOCX_TEXT_WIDTH = DOCX_PAGE[0] - 2 * DOCX_MARGIN
+DOCX_FONT_PT = 11
+DOCX_LANGUAGES = {"tur": "tr-TR", "eng": "en-US", "deu": "de-DE", "fra": "fr-FR", "spa": "es-ES",
+                  "ita": "it-IT", "por": "pt-PT", "nld": "nl-NL", "rus": "ru-RU"}
+# Glyphs that start a list item, and what Tesseract reads small ones as.
+BULLETS = set("■□▪▫●○◦•◆◇►▶➢✓✔*–—-")
+BULLET_LOOKALIKES = set("mMeo)=«»>")
+ENUMERATOR = re.compile(r"(\d{1,3}(?:[.,]\d{1,3})*|[a-zçğıöşü]|[ivx]{1,5})[.)]?", re.IGNORECASE)
+PAGE_NUMBER = re.compile(r"[.,:;…·'‘’]*(\d{1,4}|[ivxlc]{1,7})", re.IGNORECASE)
+LEADER = re.compile(r"[.,:;·…_\-–]{2,}|[.…]")
+RULE_TOKEN = re.compile(r"[|=<>{}\[\]~_^`\\/]+")
+DESCENDERS = set("gjpqyşçğ,;()[]{}|/")
+XML_FORBIDDEN = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
+
+
+def leader_junk(token):
+    """Dot leaders read as letters: '....ssscessseecs', 'essmaesessenezer', 'eee'."""
+    if LEADER.fullmatch(token):
+        return True
+    letters = token.strip(".,:;…·«»")
+    if len(token) >= 10 and re.search(r"\.{3,}|…", token) and len(letters) >= 6:
+        return True
+    # No word has the same letter three times running; leaders do it constantly.
+    if len(letters) >= 8 and re.search(r"(\w)\1\1", letters):
+        return True
+    # 'ee', 'eee.': the tail of a leader. Lowercase roman numerals are page numbers.
+    if re.fullmatch(r"([a-zçğöşü])\1+\.?", token) and token[0] not in "ivxlc":
+        return True
+    return len(letters) >= 20 and max(map(letters.count, set(letters))) / len(letters) >= 0.3
+
+
+def strip_leader(token):
+    """'Doğruluğu......' -> 'Doğruluğu', '....sss' -> ''."""
+    prefix = re.split(r"\.{2,}|…", token, maxsplit=1)[0]
+    if prefix != token:
+        return "" if not prefix or leader_junk(prefix) else prefix
+    return "" if leader_junk(token) else token
+
+
+def page_skew(lines):
+    """Slope of the text lines (dy/dx), from bottoms of words without descenders."""
+    slopes = []
+    for words in lines:
+        clean = [((w["x0"] + w["x1"]) / 2, w["y1"]) for w in words
+                 if len(w["text"]) >= 2 and not DESCENDERS & set(w["text"])]
+        if len(clean) < 4:
+            continue
+        xs, ys = zip(*clean)
+        if max(xs) - min(xs) < 100:
+            continue
+        mean_x, mean_y = statistics.fmean(xs), statistics.fmean(ys)
+        spread = sum((x - mean_x) ** 2 for x in xs)
+        slopes.append(sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / spread)
+    if len(slopes) < 3:
+        return 0.0
+    slope = statistics.median(slopes)
+    return slope if abs(slope) < 0.08 else 0.0
+
+
+def snap_groups(values, tolerance):
+    """Map each value to the median of its group of near neighbors."""
+    groups = []
+    for value in sorted(values):
+        if groups and value - groups[-1][-1] <= tolerance:
+            groups[-1].append(value)
+        else:
+            groups.append([value])
+    return {value: statistics.median(group) for group in groups for value in group}
+
+
+def measure_line(line):
+    words = line["words"]
+    line["x0"] = min(w["x0"] for w in words)
+    line["x1"] = max(w["x1"] for w in words)
+    line["y0"] = min(w["y0"] for w in words)
+    line["y1"] = max(w["y1"] for w in words)
+    line["height"] = statistics.median(w["y1"] - w["y0"] for w in words)
+    line["mid"] = statistics.median((w["y0"] + w["y1"]) / 2 for w in words)
+    return line
+
+
+def text_lines(words, size):
+    """Tesseract's lines with word boxes in pixels, turned level."""
+    grouped = {}
+    for text, left, top, width, height, key in words:
+        grouped.setdefault(key, []).append({
+            "text": text, "x0": left * size[0], "y0": top * size[1],
+            "x1": (left + width) * size[0], "y1": (top + height) * size[1]})
+    skew = page_skew(list(grouped.values()))
+    for line in grouped.values():
+        for word in line:
+            # Undo the tilt of the lines and the drift of the margins together.
+            dx = skew * (word["y0"] + word["y1"]) / 2
+            dy = -skew * (word["x0"] + word["x1"]) / 2
+            word["x0"] += dx
+            word["x1"] += dx
+            word["y0"] += dy
+            word["y1"] += dy
+    lines = [measure_line({"block": key[1], "words": sorted(line, key=lambda w: w["x0"])})
+             for key, line in grouped.items()]
+    # Tesseract sometimes reads a column of section numbers, or of page numbers, as
+    # a block of its own; put each number back into the line it belongs to.
+    for line in lines:
+        if not line["words"] or len(line["words"]) > 2 or line["x1"] - line["x0"] >= 0.08 * size[0]:
+            continue
+        row = [other for other in lines if other["words"] and other["block"] != line["block"]
+               and abs(other["mid"] - line["mid"]) < 0.5 * max(other["height"], line["height"])]
+        after = [other for other in row if 0 <= other["x0"] - line["x1"] < 0.25 * size[0]]
+        before = [other for other in row if 0 <= line["x0"] - other["x1"]]
+        if after:
+            partner = min(after, key=lambda other: other["x0"] - line["x1"])
+            partner["words"][:0] = line["words"]
+        elif before:
+            partner = min(before, key=lambda other: line["x0"] - other["x1"])
+            partner["words"].extend(line["words"])
+        else:
+            continue
+        line["words"] = []
+        measure_line(partner)
+    return [line for line in lines if line["words"]]
+
+
+def page_paragraphs(words, size):
+    """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
+    if not words:
+        return []
+    lines = text_lines(words, size)
+    body = max(1.0, statistics.median(w["y1"] - w["y0"] for line in lines for w in line["words"]))
+    # A page number glued to its dot leader ('.......311', 'Doğruluğu....372')
+    # gets a box of its own at the right end, so it can become a tab stop.
+    for line in lines:
+        split = []
+        for word in line["words"]:
+            glued = re.fullmatch(r"(.*?)(?:\.{2,}|…)[.…·,\s]*(\d{1,4}|[ivxlc]{1,7})", word["text"])
+            if not glued:
+                split.append(word)
+                continue
+            title, number = glued.groups()
+            right = dict(word, text=number, x0=max(word["x0"], word["x1"] - 0.6 * body * len(number)))
+            if title:
+                split.append(dict(word, text=title, x1=word["x0"] + 0.6 * body * len(title)))
+            split.append(right)
+        line["words"] = split
+    # Noise: table rules and diagram arrows, crumbs cut by the photo's edge, big
+    # blobs read as a letter or two, and dot leaders, read as dots, as garbage or
+    # as a short word stretched across the whole gap. Without them a leader's gap
+    # shows, and the page number after it becomes a tab stop.
+    for line in lines:
+        line["words"] = [w for w in line["words"]
+                         if not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
+                         and w["x1"] - w["x0"] <= 1.5 * max(body, w["y1"] - w["y0"]) * max(2, len(w["text"]))
+                         and not (len(w["text"]) <= 3 and (w["x0"] <= 0.01 * size[0]
+                                                           or w["x1"] >= 0.99 * size[0]))
+                         and not (w["y1"] - w["y0"] > 2.5 * body and len(w["text"]) <= 2)]
+    lines = [measure_line(line) for line in lines if line["words"]]
+    if not lines:
+        return []
+    tab_gap = max(2.5 * body, 0.04 * size[0])
+
+    def core_right(line):
+        """Where a line ends without specks trailing it; page numbers count."""
+        words = line["words"]
+        end = len(words)
+        while (end > 1 and words[end - 1]["x0"] - words[end - 2]["x1"] > tab_gap
+               and not PAGE_NUMBER.fullmatch(words[end - 1]["text"])):
+            end -= 1
+        return words[end - 1]["x1"]
+
+    wide = [line for line in lines if len(line["words"]) >= 2] or lines
+    rights = sorted(core_right(line) for line in wide)
+    text_right = rights[int(0.9 * (len(rights) - 1))]
+    span = max(line["x1"] for line in wide) - min(line["x0"] for line in wide)
+    long_lines = [line for line in wide if line["x1"] - line["x0"] >= 0.5 * span] or wide
+    text_left = statistics.median(line["x0"] for line in long_lines)
+    # Specks past the right margin come from the book's edge or the next page.
+    for line in lines:
+        line["words"] = [w for w in line["words"] if w["x0"] < text_right + 1.5 * body]
+    lines = [measure_line(line) for line in lines if line["words"]]
+    text_width = max(text_right - text_left, 0.2 * size[0])
+    spaces = [b["x0"] - a["x1"] for line in lines for a, b in zip(line["words"], line["words"][1:])]
+    label_gap = max(1.8 * (statistics.median(spaces) if spaces else 0.3 * body), 0.7 * body)
+
+    def twips(x):
+        return round((x - text_left) / text_width * DOCX_TEXT_WIDTH / 20) * 20
+
+    # A bullet or a number set apart from its text is a label; the rest splits into
+    # segments at wide gaps: table columns, page numbers in a table of contents.
+    for line in lines:
+        first = line["words"][0]
+        line["label"] = None
+        if len(line["words"]) >= 2 and line["words"][1]["x0"] - first["x1"] >= label_gap and (
+                first["text"] in BULLETS | BULLET_LOOKALIKES or ENUMERATOR.fullmatch(first["text"])):
+            line["label"] = first["text"]
+        rest = line["words"][1:] if line["label"] else line["words"]
+        segments = [[rest[0]]]
+        for a, b in zip(rest, rest[1:]):
+            if b["x0"] - a["x1"] > tab_gap:
+                segments.append([])
+            segments[-1].append(b)
+        line["segments"] = segments
+        line["label_tab"] = bool(line["label"]) and rest[0]["x0"] - first["x1"] > tab_gap
+
+    # A lookalike is a bullet when the page uses it more than once, or when the
+    # next line hangs under the text rather than under it.
+    lookalikes = collections.Counter(line["label"].lower() for line in lines
+                                     if line["label"] in BULLET_LOOKALIKES)
+    for line, following in zip(lines, lines[1:] + [None]):
+        if line["label"] in BULLET_LOOKALIKES and lookalikes[line["label"].lower()] < 2:
+            hangs = (following is not None
+                     and abs(following["x0"] - line["words"][1]["x0"]) <= 0.8 * body
+                     and following["x0"] - line["x0"] > 0.8 * body)
+            if not hangs:
+                line["label"] = None
+                line["label_tab"] = False
+                line["segments"][0][:0] = line["words"][:1]
+    # The same glyph where the page's bullets stand is one too, however close its text.
+    bullet_lefts = [line["x0"] for line in lines if line["label"] in BULLETS | BULLET_LOOKALIKES]
+    bullet_glyphs = set(lookalikes) | BULLETS
+    for line in lines:
+        token = line["words"][0]["text"]
+        glyph = token.lower() in bullet_glyphs or (len(token) == 1 and not token.isalnum())
+        if (not line["label"] and len(line["words"]) >= 2 and glyph
+                and any(abs(line["x0"] - x) <= 0.8 * body for x in bullet_lefts)):
+            line["label"] = token
+            line["segments"] = [s for s in [line["segments"][0][1:]] + line["segments"][1:] if s]
+
+    # Snap every left edge to its neighbors so equal indents come out equal.
+    snap = snap_groups([line["x0"] for line in lines]
+                       + [line["words"][1]["x0"] for line in lines if line["label"]]
+                       + [s[0]["x0"] for line in lines for s in line["segments"]], 0.8 * body)
+    pitches = [b["y0"] - a["y0"] for a, b in zip(lines, lines[1:]) if 0 < b["y0"] - a["y0"] < 2.5 * body]
+    pitch = statistics.median(pitches) if pitches else 1.5 * body
+    margin_left = min(set(snap.values()), key=lambda value: abs(value - text_left))
+
+    paragraphs = []
+    previous = None
+    for position, line in enumerate(lines):
+        texts = [" ".join(filter(None, map(strip_leader, (w["text"] for w in s)))) for s in line["segments"]]
+        x0 = snap[line["x0"]]
+        # A heading is short, stops well before the right margin, and either has
+        # bigger letters with room around them (a diagram's labels are big because
+        # of their boxes) or sticks out to the left of the text.
+        above = lines[position - 1]["y1"] if position else -math.inf
+        below = lines[position + 1]["y0"] if position + 1 < len(lines) else math.inf
+        alone = above <= line["y0"] and below >= line["y1"]
+        # A list of entries sticking out together (front matter in a table of
+        # contents) is not a row of headings.
+        neighbors = [lines[i] for i in (position - 1, position + 1) if 0 <= i < len(lines)]
+        lone_left = all(abs(other["x0"] - line["x0"]) > 0.8 * body for other in neighbors)
+        letters = sum(ch.isalpha() for w in line["words"] for ch in w["text"])
+        short = (len(line["words"]) <= 8 and letters >= 3 and len(line["segments"]) == 1
+                 and not PAGE_NUMBER.fullmatch(" ".join(texts))
+                 and not re.search(r"[.,;:]$", line["words"][-1]["text"])
+                 and line["x1"] < text_right - 0.15 * text_width)
+        ratio = line["height"] / body
+        heading = 0
+        if short and alone and ratio >= 1.8 and not line["label"]:
+            heading = 1
+        elif short and not line["label"] and (
+                (alone and ratio >= 1.45) or (x0 < text_left - 1.5 * body and lone_left)):
+            heading = 2
+        # A short last segment at the right margin is a page number: right tab, dots.
+        right_tab = None
+        last = line["segments"][-1]
+        if ((len(line["segments"]) >= 2 or line["label_tab"])
+                and line["x1"] >= text_right - 1.5 * body
+                and last[-1]["x1"] - last[0]["x0"] < 0.3 * text_width):
+            number = PAGE_NUMBER.fullmatch(texts[-1].replace(" ", ""))
+            right_tab = number.group(1) if number else texts[-1]
+            texts = texts[:-1]
+            # What sits between the title and the number is leader crumbs.
+            while len(texts) > 1 and (len(re.sub(r"\W", "", texts[-1])) <= 4
+                                      or re.fullmatch(r"[a-zçğıöşü]+", texts[-1])):
+                texts.pop()
+        texts = [text for text in texts if text]
+        # Crumbs after a line of prose are specks from the margin, not a column.
+        if (len(texts) >= 2 and right_tab is None and len(texts[0].split()) >= 5
+                and len(re.sub(r"\W", "", "".join(texts[1:]))) <= 3):
+            texts = texts[:1]
+        align = None
+        if len(line["segments"]) == 1 and not heading:
+            center = (line["x0"] + line["x1"]) / 2
+            if (line["x1"] >= text_right - 1.5 * body and line["x0"] > text_left + 0.4 * text_width
+                    and len(line["words"]) <= 6):
+                align = "right"
+            elif (abs(center - (text_left + text_right) / 2) < 0.03 * text_width
+                  and line["x0"] > text_left + 0.1 * text_width):
+                align = "center"
+        label = line["label"]
+        hanging = None
+        text = "\t".join(texts)
+        tabs = [("left", twips(snap[s[0]["x0"]]), None) for s in line["segments"][1:len(texts)]]
+        if label:
+            # Numbers and letters stay; any glyph that stands for a bullet becomes one.
+            shown = label if ENUMERATOR.fullmatch(label) and label not in BULLET_LOOKALIKES else "•"
+            if texts:
+                hanging = snap[line["words"][1]["x0"]]
+            text = "\t".join([shown] + texts)
+        if right_tab is not None:
+            text = f"{text}\t{right_tab}" if text else right_tab
+            tabs.append(("right", DOCX_TEXT_WIDTH, "dot"))
+        if not text.strip():
+            continue
+        simple = not heading and not align and right_tab is None and len(texts) == 1
+        # A line that merely wraps the previous one continues its paragraph.
+        if (previous is not None and simple and previous["simple"] and not label
+                and previous["last_x1"] >= text_right - 2.5 * body
+                and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
+                and abs(x0 - previous["continuation"]) <= 0.8 * body):
+            joined = previous["text"]
+            if re.search(r"\w-$", joined) and re.match(r"[a-zçğıöşü]", text):
+                previous["text"] = joined[:-1] + text
+            elif re.search(r"\w-$", joined):
+                previous["text"] = joined + text
+            else:
+                previous["text"] = f"{joined} {text}"
+            previous["lines"] += 1
+            previous["last_x1"], previous["last_y0"] = line["x1"], line["y0"]
+            if previous["lines"] == 2 and previous["label"] is None:
+                previous["left"] = x0
+            continue
+        gap = line["y0"] - previous["last_y0"] if previous and not previous["heading"] else pitch
+        continuation = hanging if hanging is not None else x0
+        # A first line indented by a few letters wraps back to the margin.
+        if hanging is None and 0 < x0 - text_left <= 3 * body:
+            continuation = margin_left
+        previous = {
+            "text": text, "heading": heading, "align": align, "tabs": tabs, "label": label,
+            "left": continuation if hanging is not None else x0, "first": x0,
+            # Extra room above, in points, rounded to 6 so equal gaps stay equal.
+            "before": min(36, max(0, round((gap - pitch) / body * DOCX_FONT_PT / 6) * 6)),
+            "simple": simple, "lines": 1, "last_x1": line["x1"], "last_y0": line["y0"],
+            "continuation": continuation,
+        }
+        paragraphs.append(previous)
+    if paragraphs:
+        paragraphs[0]["before"] = 0
+    result = []
+    for paragraph in paragraphs:
+        left = first = 0
+        if not paragraph["heading"] and not paragraph["align"]:
+            left = max(0, twips(paragraph["left"]))
+            first = max(-left, twips(paragraph["first"]) - twips(paragraph["left"]))
+        tabs = paragraph["tabs"] + ([("left", left, None)] if paragraph["label"] else [])
+        result.append({"text": paragraph["text"], "heading": paragraph["heading"],
+                       "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
+                       "left": left, "first": first, "before": paragraph["before"],
+                       "tabs": sorted(tabs, key=lambda tab: tab[1])})
+    return result
+
+
+def docx_paragraph(paragraph, page_break=False):
+    properties = []
+    if paragraph["heading"]:
+        properties.append(f'<w:pStyle w:val="Heading{paragraph["heading"]}"/>')
+    if page_break:
+        properties.append("<w:pageBreakBefore/>")
+    if paragraph["tabs"]:
+        stops = "".join(f'<w:tab w:val="{kind}"' + (f' w:leader="{leader}"' if leader else "")
+                        + f' w:pos="{position}"/>' for kind, position, leader in paragraph["tabs"])
+        properties.append(f"<w:tabs>{stops}</w:tabs>")
+    if paragraph["before"]:
+        properties.append(f'<w:spacing w:before="{paragraph["before"] * 20}"/>')
+    if paragraph["left"] or paragraph["first"]:
+        first = paragraph["first"]
+        extra = f' w:hanging="{-first}"' if first < 0 else f' w:firstLine="{first}"' if first else ""
+        properties.append(f'<w:ind w:left="{paragraph["left"]}"{extra}/>')
+    if paragraph["align"]:
+        properties.append(f'<w:jc w:val="{paragraph["align"]}"/>')
+    run = []
+    for index, piece in enumerate(XML_FORBIDDEN.sub("", paragraph["text"]).split("\t")):
+        if index:
+            run.append("<w:tab/>")
+        if piece:
+            run.append(f'<w:t xml:space="preserve">{xml_escape(piece)}</w:t>')
+    return f"<w:p><w:pPr>{''.join(properties)}</w:pPr><w:r>{''.join(run)}</w:r></w:p>"
+
+
+def docx_bytes(pages, title, ocr_lang):
+    """A minimal Word document: one page per photo, Normal text and three heading levels."""
+    namespace = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    body = []
+    for index, paragraphs in enumerate(pages):
+        # Each photo starts a page; a photo without text still gets its empty page.
+        paragraphs = paragraphs or [{"text": "", "heading": 0, "align": None, "left": 0,
+                                     "first": 0, "before": 0, "tabs": []}]
+        body.extend(docx_paragraph(paragraph, page_break=index > 0 and number == 0)
+                    for number, paragraph in enumerate(paragraphs))
+    document = (f"{head}<w:document {namespace}><w:body>{''.join(body)}"
+                f'<w:sectPr><w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
+                f'<w:pgMar w:top="{DOCX_MARGIN}" w:right="{DOCX_MARGIN}" w:bottom="{DOCX_MARGIN}"'
+                f' w:left="{DOCX_MARGIN}" w:header="709" w:footer="709" w:gutter="0"/>'
+                "</w:sectPr></w:body></w:document>")
+    language = DOCX_LANGUAGES.get(ocr_lang.split("+")[0])
+    styles = (f"{head}<w:styles {namespace}><w:docDefaults><w:rPrDefault><w:rPr>"
+              '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>'
+              f'<w:sz w:val="{2 * DOCX_FONT_PT}"/>'
+              + (f'<w:lang w:val="{language}"/>' if language else "")
+              + '</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'
+              '<w:spacing w:after="0" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>'
+              '</w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal">'
+              '<w:name w:val="Normal"/><w:qFormat/></w:style>'
+              + "".join(f'<w:style w:type="paragraph" w:styleId="Heading{level}">'
+                        f'<w:name w:val="heading {level}"/><w:basedOn w:val="Normal"/>'
+                        '<w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/>'
+                        f'<w:spacing w:before="{before}" w:after="{after}"/>'
+                        f'<w:outlineLvl w:val="{level - 1}"/></w:pPr>'
+                        f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>'
+                        for level, size, before, after in ((1, 36, 240, 120), (2, 28, 240, 80),
+                                                           (3, 24, 160, 60)))
+              + "</w:styles>")
+    package = "http://schemas.openxmlformats.org/package/2006"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    wordml = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    parts = {
+        "[Content_Types].xml":
+            f'{head}<Types xmlns="{package}/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            f'<Override PartName="/word/document.xml" ContentType="{wordml}.document.main+xml"/>'
+            f'<Override PartName="/word/styles.xml" ContentType="{wordml}.styles+xml"/>'
+            '<Override PartName="/docProps/core.xml"'
+            ' ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>',
+        "_rels/.rels":
+            f'{head}<Relationships xmlns="{package}/relationships">'
+            f'<Relationship Id="rId1" Type="{office}/officeDocument" Target="word/document.xml"/>'
+            f'<Relationship Id="rId2" Type="{package}/relationships/metadata/core-properties"'
+            ' Target="docProps/core.xml"/></Relationships>',
+        "word/_rels/document.xml.rels":
+            f'{head}<Relationships xmlns="{package}/relationships">'
+            f'<Relationship Id="rId1" Type="{office}/styles" Target="styles.xml"/></Relationships>',
+        "word/document.xml": document,
+        "word/styles.xml": styles,
+        "docProps/core.xml":
+            f'{head}<cp:coreProperties xmlns:cp="{package}/metadata/core-properties"'
+            ' xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            f"<dc:title>{xml_escape(XML_FORBIDDEN.sub('', title))}</dc:title>"
+            f"<dc:creator>paper-exorcist {VERSION}</dc:creator></cp:coreProperties>",
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in parts.items():
+            # A fixed date: the same photos give the same file.
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, data.encode("utf-8"))
+    return buffer.getvalue()
+
+
 def worker_init():
     # Each worker handles one page; nested thread pools only oversubscribe.
     cv2.setNumThreads(1)
@@ -1329,11 +1879,13 @@ def default_output(inputs):
     return f"{name}.pdf"
 
 
-def create_pdf(args):
+def create_output(args):
     files = collect_inputs(args.inputs, args.recursive)
     output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
-    if output.suffix.lower() != ".pdf":
-        raise ValueError(say("The output must end in .pdf."))
+    if output.suffix.lower() not in (".pdf", ".docx"):
+        raise ValueError(say("The output must end in .pdf or .docx."))
+    if output.suffix.lower() == ".docx" and not args.ocr:
+        raise ValueError(say("A .docx is made of the recognized text, so it needs OCR: drop --no-ocr."))
     if not output.parent.is_dir():
         raise ValueError(say("The output folder does not exist: {path}", path=output.parent))
     if output.is_symlink():
@@ -1350,15 +1902,19 @@ def create_pdf(args):
     args.skipped = []
     with tempfile.TemporaryDirectory(prefix="paper-exorcist-zip-") as directory:
         pages = expand_archives(files, Path(directory), args)
-        if args.heif_convert is None and any(p.suffix.lower() in HEIF_SUFFIXES for p, _ in pages):
-            raise ValueError(say("HEIC/HEIF images need heif-convert.\n"
-                                 "Install: sudo apt install libheif-examples"))
-        return write_pdf(pages, output, args)
+        if not args.pillow_heif and args.heif_convert is None and any(
+                p.suffix.lower() in HEIF_SUFFIXES for p, _ in pages):
+            raise ValueError(say("HEIC/HEIF images need pillow-heif or heif-convert.\n"
+                                 "Install: pip install --user pillow-heif (reads newer iPhones too)\n"
+                                 "or: sudo apt install libheif-examples"))
+        return write_output(pages, output, args)
 
 
-def write_pdf(pages, output, args):
-    # Build alongside the destination, then publish only the finished PDF.
-    fd, temporary = tempfile.mkstemp(prefix=".paper-exorcist-", suffix=".pdf", dir=output.parent)
+def write_output(pages, output, args):
+    # Build alongside the destination, then publish only the finished file.
+    docx = output.suffix.lower() == ".docx"
+    fd, temporary = tempfile.mkstemp(prefix=".paper-exorcist-", suffix=output.suffix.lower(),
+                                     dir=output.parent)
     os.close(fd)
     # mkstemp creates 0600; give the result the permissions a normal file would get.
     umask = os.umask(0)
@@ -1368,9 +1924,12 @@ def write_pdf(pages, output, args):
         os.chmod(temporary, 0o666 & ~umask)
     drawn = doubtful = 0
     try:
-        pdf = canvas.Canvas(temporary, pagesize=A4, pageCompression=1)
-        pdf.setTitle(output.stem)
-        pdf.setCreator(f"paper-exorcist {VERSION}")
+        if docx:
+            texts = []
+        else:
+            pdf = canvas.Canvas(temporary, pagesize=A4, pageCompression=1)
+            pdf.setTitle(output.stem)
+            pdf.setCreator(f"paper-exorcist {VERSION}")
         total = len(pages)
         # closing() stops the worker pool promptly when a page aborts the run.
         with contextlib.closing(rendered_pages(pages, args)) as results:
@@ -1387,14 +1946,20 @@ def write_pdf(pages, output, args):
                     print(f"    {message}", file=sys.stderr)
                 for image, words, layout in sheets:
                     with image:
-                        draw_page(pdf, image, words, layout, source_format, args)
+                        if docx:
+                            texts.append(page_paragraphs(words, image.size))
+                        else:
+                            draw_page(pdf, image, words, layout, source_format, args)
                     drawn += 1
                 doubtful += suspicious
                 # ReportLab's readers sit in reference cycles, each holding a page's raw pixels.
                 gc.collect()
         if not drawn:
-            raise ValueError(say("No page could be processed; no PDF was created."))
-        pdf.save()
+            raise ValueError(say("No page could be processed; nothing was written."))
+        if docx:
+            Path(temporary).write_bytes(docx_bytes(texts, output.stem, args.ocr_lang))
+        else:
+            pdf.save()
         if args.force:
             os.replace(temporary, output)
         else:
@@ -1439,7 +2004,7 @@ def main():
     try:
         load_dependencies()
         prepare_tools(args)
-        return create_pdf(args)
+        return create_output(args)
     except KeyboardInterrupt:
         print(say("\nCancelled."), file=sys.stderr)
         return 130

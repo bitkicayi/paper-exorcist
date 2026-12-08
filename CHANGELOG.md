@@ -2,6 +2,16 @@
 
 the rectangle's medical history.
 
+## 1.8.0
+
+- `-o notes.docx` retypes the photos into an editable word document instead of a pdf: paragraphs with their wrapped lines joined and hyphenated words glued back, headings (word's own, so they show up in the navigation pane), bulleted lists with hanging indents, and tables of contents with dot leaders and right-aligned page numbers. indents snap to each other, so what was crooked in the photo comes out straight. one page per photo.
+- garbage tesseract reads from dot leaders is thrown away; every real word stays. on the book photos that started this, 99.8% of the recognized words made it into the document, and what didn't was leader soup.
+- photos and drawings are left out for now. a docx needs ocr, so `--no-ocr` refuses it.
+- the `-o` placeholder is now `FILE`, since it isn't always a pdf.
+- ocr on big photos got better. tesseract stumbles on letters 40 px tall, so large text is now shrunk to about 12 px before reading (small text is still enlarged as before), and dot leaders are erased from the copy it reads. on 12 mp photos of a table of contents, the titles went from garbage to readable and most page numbers came back.
+- fixed: the small-text warning counted the dots of a table of contents as letters and called 45 px text 7 px, with a blur warning on top.
+- heic from newer iphones works: when the `pillow-heif` python package is installed it decodes them, since ubuntu 22.04's heif-convert refuses them with `Too many auxiliary image references`. without it, that error now says what to install.
+
 ## 1.7.0
 
 - photos that will cost words now say so: letters only a few pixels tall (with the megapixels, and a hint that messaging apps shrink photos) and blur each get a warning, and a count at the end. the right-click notification repeats it. thresholds come from real phone photos, not vibes.
