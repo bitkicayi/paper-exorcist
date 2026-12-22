@@ -1018,6 +1018,27 @@ def scan_image(rgb):
     return np.clip((normalized.astype(np.float32) - black) * 255 / (248 - black), 0, 255).astype(np.uint8)
 
 
+def even_ink(rgb, letter):
+    """Gray page for reading: white paper, and ink equally dark everywhere. Where a page
+    curves out of focus or into glare its letters fade, and readers skip them."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    scale = min(1.0, 20 / letter)
+    small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter *= scale
+    size = int(3 * letter) | 1
+    paper = cv2.morphologyEx(small, cv2.MORPH_CLOSE, np.ones((size, size), np.uint8))
+    paper = np.maximum(cv2.GaussianBlur(paper, (size, size), 0).astype(np.float32), 1)
+    # The darkest spot around each place, averaged over the places that have ink.
+    ink = cv2.erode(np.minimum(small / paper, 1), np.ones((int(1.5 * letter) | 1, size)))
+    inked = (ink < 0.88).astype(np.float32)
+    around = (int(6 * letter) | 1,) * 2
+    share = cv2.GaussianBlur(inked, around, 0)
+    ink = np.where(share < 0.02, 0.4, cv2.GaussianBlur(ink * inked, around, 0) / np.maximum(share, 0.001))
+    paper, ink = (cv2.resize(layer.astype(np.float32), gray.shape[::-1], interpolation=cv2.INTER_LINEAR)
+                  for layer in (paper, np.clip(ink, 0.1, 0.7)))
+    return np.clip((gray / paper - ink) / (0.94 - ink) * 255, 0, 255).astype(np.uint8)
+
+
 def detect_rotation(rgb, args):
     """Ask Tesseract OSD how far the page must turn clockwise to stand upright."""
     gray = scan_image(rgb)
@@ -1270,6 +1291,25 @@ def flatten_page(rgb):
         return rgb, 0.0
     source = np.stack([np.interp(rows, level[:, column], rows) for column in range(len(columns))], axis=1)
     return remap_rows(rgb, source / scale), strength
+
+
+def without_end_marks(gray, height, words):
+    """Drop the solid triangle or square that closes a proof at the right margin: it is
+    read as a 4, an A or a quote."""
+    kept = []
+    for i, word in enumerate(words):
+        text, left, top, width, tall, line = word
+        last = i + 1 == len(words) or words[i + 1][5] != line
+        if last and len(text) <= 2 and (not i or words[i - 1][5] != line or (
+                left - words[i - 1][1] - words[i - 1][3]) * gray.shape[1] > 2.5 * height):
+            x, y = int(left * gray.shape[1]), int(top * gray.shape[0])
+            piece = gray[y:y + max(1, int(tall * gray.shape[0])), x:x + max(1, int(width * gray.shape[1]))]
+            ink = np.pad((piece < 150).astype(np.uint8), 1)
+            # No letter has strokes this wide for its size.
+            if min(piece.shape) >= 5 and cv2.distanceTransform(ink, cv2.DIST_L2, 5).max() > 0.2 * max(piece.shape):
+                continue
+        kept.append(word)
+    return kept
 
 
 def solid_bullets(gray, height, words):
@@ -1532,9 +1572,9 @@ def prepare_tools(args):
     pdfmetrics.registerFont(TTFont(args.ocr_font, str(font_path)))
 
 
-def run_tesseract(path, args, psm, dpi):
+def run_tesseract(path, args, psm, dpi, language=None):
     """The words Tesseract reads: (text, left, top, width, height, line, confidence)."""
-    command = [args.tesseract, str(path), "stdout", "-l", args.ocr_lang, "--psm", str(psm),
+    command = [args.tesseract, str(path), "stdout", "-l", language or args.ocr_lang, "--psm", str(psm),
                "--dpi", str(max(70, min(2400, round(dpi)))), "-c", "tessedit_create_tsv=1"]
     try:
         result = subprocess.run(command, capture_output=True, text=True,
@@ -1565,17 +1605,18 @@ def run_tesseract(path, args, psm, dpi):
         yield text, left, top, width, height, line, confidence
 
 
-def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5):
+def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
-    step, margin = round(3.5 * letter), round(2 * letter)
+    tallest = max(y1 - y0 for _, y0, _, y1 in patches)
+    step, margin = round(max(3.5 * letter, tallest + 0.4 * letter)), round(2 * letter)
     sheet = np.full((step * len(patches) + 2 * margin, max(p[2] - p[0] for p in patches) + 2 * margin), 255, np.uint8)
     for i, (x0, y0, x1, y1) in enumerate(patches):
         sheet[margin + i * step:margin + i * step + y1 - y0, margin:margin + x1 - x0] = pixels[y0:y1, x0:x1]
     path = Path(directory) / "pieces.pnm"
     sheet = cv2.resize(sheet, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
     Image.fromarray(sheet).save(path, format="PPM")
-    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi):
+    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language):
         x, y, width, height = (side / zoom for side in box)
         i = int((y + height / 2 - margin + 0.5 * letter) // step)
         if 0 <= i < len(patches):
@@ -1627,6 +1668,58 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
             continue
         found.append((text, x / columns, y / rows, width / columns, height / rows, (OVERLOOKED, str(i), "0", "0")))
     return found
+
+
+def turkish_lines(pixels, letter, words, args, dpi, directory):
+    """Given two languages, Tesseract reads some Turkish lines as English and drops every
+    accent: 'cokca kullanilir'. On a page in Turkish, such lines are read once more."""
+    if not {"tur"} < set(args.ocr_lang.split("+")):
+        return words
+
+    def accents(text):
+        return sum(ch in "çğışöüÇĞİŞÖÜ" for ch in text)
+
+    text = "".join(word[0] for word in words)
+    # One letter in eight, in Turkish.
+    if len(text) < 200 or accents(text) < 0.05 * len(text):
+        return words
+    lines = {}
+    for word in words:
+        lines.setdefault(word[5], []).append(word)
+    rows, columns = pixels.shape
+    pad = max(2, round(0.5 * letter))
+    patches, numbers = [], []
+    for number, line in lines.items():
+        # Word by word: a few of them in English are enough to lose their accents.
+        for part in (line[i:i + 3] for i in range(max(1, len(line) - 2))):
+            plain = "".join(word[0] for word in part)
+            if sum(ch.isalpha() for ch in plain) >= 9 and not accents(plain):
+                box = (max(0, int(min(w[1] for w in line) * columns) - pad), max(0, int(min(w[2] for w in line) * rows) - pad),
+                       min(columns, int(max(w[1] + w[3] for w in line) * columns) + pad),
+                       min(rows, int(max(w[2] + w[4] for w in line) * rows) + pad))
+                if box[3] - box[1] < 5 * letter:
+                    patches.append(box)
+                    numbers.append(number)
+                break
+    if not patches:
+        return words
+    again = {}
+    for i, text, x, y, width, height, confidence in read_patches(patches, pixels, letter, args, dpi, directory, 1.0, "tur"):
+        if confidence < 70:
+            continue
+        again.setdefault(i, []).append((text, x / columns, y / rows, width / columns, height / rows))
+    fresh = {}
+    for i, found in again.items():
+        for word in lines[numbers[i]]:
+            # Only the accents are news; everything else was read in its surroundings.
+            for text, x, _, width, _ in found:
+                if (min(x + width, word[1] + word[3]) - max(x, word[1]) > 0.8 * max(width, word[3])
+                        and accents(text) > accents(word[0]) and len(text) == len(word[0])
+                        and all(a == b or a in "çğışöüÇĞİŞÖÜ" and (b.isascii() or word[0][0].islower())
+                                for a, b in zip(text, word[0]))):
+                    # 'bélge' is a misread bölge, but Bézout is Bézout.
+                    fresh[id(word)] = (text, *word[1:])
+    return [fresh.get(id(word), word) for word in words]
 
 
 def reading_view(rgb):
@@ -2128,7 +2221,8 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         # Clean shadows before upscaling, just as --mode scan does for the image.
         recognition = image
         if args.ocr_preprocess == "scan" and args.mode not in ("scan", "bw"):
-            recognition = Image.fromarray(scan_image(np.asarray(image.convert("RGB"))))
+            rgb = np.asarray(image.convert("RGB"))
+            recognition = Image.fromarray(even_ink(rgb, height) if height else scan_image(rgb))
         if height is not None:
             # Leaders are looked for at reading size: at 38 px a dot is a soft
             # blot that melts into its neighbors and the paper's grain.
@@ -2138,11 +2232,11 @@ def recognize_words(image, args, effective_dpi, formulas=()):
                     pixels = np.asarray(gray.resize(size, getattr(Image, "Resampling", Image).LANCZOS))
                 letters = height * scale
                 pixels = erase_rim(erase_leaders(pixels, letters), letters)
-            if any(alone for _, alone, _, _ in formulas):
+            if formulas:
                 # Fractions and sums on lines of their own only confuse the page layout.
                 pixels = pixels.copy()
                 for (x0, y0, x1, y1), alone, _, _ in formulas:
-                    if alone:
+                    if alone or (y1 - y0) * size[1] > 4 * letters:
                         pixels[int(y0 * size[1]):math.ceil(y1 * size[1]),
                                int(x0 * size[0]):math.ceil(x1 * size[0])] = 255
             if recognition is not image:
@@ -2170,12 +2264,15 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             # Smudges and wood grain come back as a letter or two that Tesseract itself
             # doubts. A real word among them gets a second look below.
             crumb = sure < 45 and DOUBTFUL_CRUMB.fullmatch(text) and text not in BULLETS
+            # No word starts right behind a closing quote: 12"den is 12'den.
+            text = re.sub(r"(?<=[\d)])[\"”](?=[a-zçğıöşü]{2})", "’", text)
             (doubted if crumb else words).append((text, left / size[0], top / size[1], (right - left) / size[0],
                                                   (bottom - top) / size[1], line))
         if pixels is not None:
-            words = solid_bullets(pixels, letters, words)
+            words = turkish_lines(pixels, letters, words, args, effective_dpi * scale, directory)
+            words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
             again = overlooked_words(pixels, letters, words, args, effective_dpi * scale, directory)
-            words += again + [word for word in doubted if len(word[0]) > 2 and not any(
+            words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
     if formulas:
         letters = letters or 0.012 * size[1]
@@ -2413,12 +2510,25 @@ def text_lines(words, size, styles=()):
             measure_line(partner)
             line["words"] = []
     lines = [line for line in lines if line["words"]]
+    # 'EXAMPLE 12' in the margin, read as a column of its own: it opens the line beside it.
+    long_lines = [line for line in lines if line["x1"] - line["x0"] > 0.4 * size[0]]
+    margin = statistics.median(line["x0"] for line in long_lines) if len(long_lines) >= 4 else 0
+    for line in lines:
+        if len(line["words"]) <= 3 and line["x1"] < margin:
+            row = [other for other in lines if other["words"] and other["block"] != line["block"]
+                   and abs(other["x0"] - margin) < 1.5 * line["height"]
+                   and abs(other["mid"] - line["mid"]) < 0.5 * max(other["height"], line["height"])]
+            if row and re.search(r"\d$", line["words"][-1]["text"]):
+                row[0]["words"][:0] = line["words"]
+                measure_line(row[0])
+                line["words"] = []
+    lines = [line for line in lines if line["words"]]
     # Tesseract sometimes reads a column of section numbers, or of page numbers, as
     # a block of its own; put each number back into the line it belongs to.
     for line in lines:
         if not line["words"] or len(line["words"]) > 2 or line["x1"] - line["x0"] >= 0.08 * size[0]:
             continue
-        row = [other for other in lines if other["words"] and other["block"] != line["block"]
+        row = [other for other in lines if other["words"] and other is not line and other["block"] != line["block"]
                and abs(other["mid"] - line["mid"]) < 0.5 * max(other["height"], line["height"])]
         after = [other for other in row if 0 <= other["x0"] - line["x1"] < 0.25 * size[0]]
         before = [other for other in row if 0 <= line["x0"] - other["x1"]]
@@ -2851,6 +2961,18 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         # A first line indented by a few letters wraps back to the margin.
         if hanging is None and 0 < x0 - text_left <= 3 * body:
             continuation = margin_left
+        # 'EXAMPLE 12 Show that...': the label sticks out, the next line does not.
+        elif hanging is None and not heading and x0 < text_left - 1.5 * body and any(
+                abs(word["x0"] - text_left) < body for word in line["words"][1:]):
+            continuation = margin_left
+        if (heading and previous and previous["heading"] == heading and abs(x0 - previous["left"]) <= 0.8 * body
+                and 0 < line["y0"] - previous["last_y0"] < 1.7 * line["height"] and previous["lines"] == 1
+                and previous["last_x1"] > line["x0"] + 0.4 * text_width):
+            # A heading that takes two lines.
+            previous["text"] += " " + text
+            previous["words"] += line["words"]
+            previous["lines"], previous["last_y0"] = 2, line["y0"]
+            continue
         previous = {
             "text": text, "heading": heading, "align": align, "tabs": tabs, "label": label,
             "left": continuation if hanging is not None else x0, "first": x0,
@@ -3133,7 +3255,7 @@ def docx_bytes(pages, title, ocr_lang):
 # neural networks are optional files; `make install-formulas` fetches them.
 FORMULA_FILES = ("finder.onnx", "encoder.onnx", "decoder.onnx", "tokenizer.json")
 # The finder sees the page with its long side this many pixels long.
-FORMULA_PAGE_PX = 1024
+FORMULA_PAGE_PX = (1024, 1536)
 FORMULA_SCORE = 0.25
 FORMULA_MAX_TOKENS = 300
 # Readings less certain than this are dropped, or marked for a human to check.
@@ -3143,6 +3265,7 @@ FORMULA_DOUBT = 0.8
 # the place in the page's list of formulas.
 FORMULA_MARK = 0xE000
 FORMULA_MARKS = re.compile("([\ue000-\uf8ff])")
+TURKISH_ENDING = re.compile(r"(?:n?[ıiuü]n|y[ıiuü]|[dt][ıiuü]r|[dt][ae]n|ye|n[dt][ae]n?)[.,;:)]*")
 
 LATEX_SYMBOLS = dict(pair.split(":", 1) for pair in (
     "alpha:α beta:β gamma:γ delta:δ epsilon:ϵ varepsilon:ε zeta:ζ eta:η theta:θ vartheta:ϑ iota:ι kappa:κ "
@@ -3175,7 +3298,7 @@ LATEX_ACCENTS = {"hat": "\u0302", "widehat": "\u0302", "tilde": "\u0303", "widet
 LATEX_IGNORED = set("displaystyle textstyle scriptstyle scriptscriptstyle limits nolimits left. right. big Big bigg "
                     "Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr bigm Bigm hline nonumber notag boldmath rm it "
                     "bf sf tt cal normalsize small large Large , ! : ; > / hfill allowbreak protect strut null "
-                    "relax thinspace negthinspace".split())
+                    "relax thinspace negthinspace mathbin mathrel mathord mathopen mathclose mathpunct".split())
 LATEX_FONTS = {"mathrm": "p", "textrm": "p", "text": "p", "textnormal": "p", "mbox": "p", "hbox": "p", "mathsf": "p",
                "textsf": "p", "mathtt": "p", "texttt": "p", "operatorname": "p", "operatorname*": "p", "mathop": "p",
                "mathbf": "b", "textbf": "b", "boldsymbol": "bi", "bm": "bi", "pmb": "bi", "mathit": "i",
@@ -3194,12 +3317,16 @@ LATEX_NEGATED = {"=": "≠", "∈": "∉", "≡": "≢", "⊂": "⊄", "⊆": "�
 # Where the body of a sum ends when nothing brackets it.
 LATEX_RELATIONS = set("=<>≤≥≠≡≈∼≃≅∝≪≫∈∉⊂⊆⊃⊇→⇒⇔⟹⟺↔,;+−")
 
+# These want something on both sides.
+LATEX_BINARY = LATEX_RELATIONS - set(",;−") | set("∩∪∧∨×⋅·∣∖⊕")
+
 
 class LatexToWord:
     """LaTeX, as the reader writes it, to Office Math markup. Raises ValueError on
     anything unknown, so that a formula is never silently mangled."""
 
     def __init__(self, latex, doubtful=False):
+        latex = re.sub(r"` ?`", "“", re.sub(r"' ?'|\"", "”", latex))
         self.tokens = re.findall(r"\\[A-Za-z]+\*?|\\.|\S", latex)
         self.place = 0
         self.unmatched = set()
@@ -3229,6 +3356,12 @@ class LatexToWord:
         style = ("" if not style else "<m:rPr><m:nor/></m:rPr>" if style == "p"
                  else f'<m:rPr><m:sty m:val="{style}"/></m:rPr>')
         return f'<m:r>{style}{self.run_format}<m:t xml:space="preserve">{xml_escape(text)}</m:t></m:r>'
+
+    def sign(self, symbol):
+        """One character. '=' at the start or the end of a line has nothing on one side,
+        where LibreOffice insists on operands: there it is text."""
+        edge = self.place == 1 or self.place == len(self.tokens)
+        return self.run("∣" if symbol == "|" else symbol, "p" if edge and symbol in LATEX_BINARY else None)
 
     def row(self, stops):
         """Everything up to one of the stops, which is left in place."""
@@ -3401,7 +3534,7 @@ class LatexToWord:
         if token in ")]":
             return self.run(token, "p"), None
         if not token.startswith("\\"):
-            return self.run({"-": "−", "*": "∗", "'": "′", "~": " ", "|": "∣"}.get(token, token)), None
+            return self.sign({"-": "−", "*": "∗", "'": "′", "~": " "}.get(token, token)), None
         return self.command(token[1:], stops)
 
     def command(self, name, stops):
@@ -3420,7 +3553,7 @@ class LatexToWord:
         if name == "}" or LATEX_SYMBOLS.get(name) in LATEX_CLOSERS.values():
             return self.run(LATEX_SYMBOLS.get(name, name), "p"), None
         if name in LATEX_SYMBOLS:
-            return self.run(LATEX_SYMBOLS[name]), None
+            return self.sign(LATEX_SYMBOLS[name]), None
         if name in LATEX_NARY:
             return LATEX_NARY[name], "nary"
         if name in LATEX_LIMITS:
@@ -3563,21 +3696,116 @@ def load_formula_models(directory, threads):
 def find_formulas(rgb, finder):
     """Boxes of formulas in pixels: (x0, y0, x1, y1, stands alone on its line)."""
     h, w = rgb.shape[:2]
-    scale = FORMULA_PAGE_PX / max(h, w)
-    size = round(w * scale), round(h * scale)
-    canvas_h, canvas_w = (math.ceil(side / 32) * 32 for side in size[::-1])
-    board = np.full((canvas_h, canvas_w, 3), 114, np.uint8)
-    board[:size[1], :size[0]] = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
-    found = finder.run(None, {"images": board.transpose(2, 0, 1)[None].astype(np.float32) / 255})[0][0].T
-    scores = found[:, 4:].max(axis=1)
-    found, scores = found[scores >= FORMULA_SCORE], scores[scores >= FORMULA_SCORE]
-    boxes = [[x - bw / 2, y - bh / 2, bw, bh] for x, y, bw, bh in found[:, :4].tolist()]
-    kept = np.array(cv2.dnn.NMSBoxes(boxes, scores.tolist(), FORMULA_SCORE, 0.45), dtype=int).ravel()
+    found = []
+    # Small letters show at the larger size, wide formulas hold together at the smaller.
+    for side in FORMULA_PAGE_PX:
+        scale = side / max(h, w)
+        size = round(w * scale), round(h * scale)
+        canvas_h, canvas_w = (math.ceil(length / 32) * 32 for length in size[::-1])
+        board = np.full((canvas_h, canvas_w, 3), 114, np.uint8)
+        board[:size[1], :size[0]] = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+        rows = finder.run(None, {"images": board.transpose(2, 0, 1)[None].astype(np.float32) / 255})[0][0].T
+        for x, y, bw, bh, inline, alone in rows[rows[:, 4:].max(axis=1) >= FORMULA_SCORE].tolist():
+            found.append((max(0, (x - bw / 2) / scale), max(0, (y - bh / 2) / scale), min(w, (x + bw / 2) / scale),
+                          min(h, (y + bh / 2) / scale), alone > inline, max(alone, inline)))
+
+    def area(box):
+        return (box[2] - box[0]) * (box[3] - box[1])
+
+    def shared(a, b):
+        return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+    kept = []
+    for box in sorted(found, key=lambda box: -box[5]):
+        if all(shared(box, other) < 0.45 * (area(box) + area(other) - shared(box, other)) for other in kept):
+            kept.append(box)
+    # 'x and y' found once as a whole and once in pieces: the pieces win when they
+    # fill most of it, for the word between them is not part of any formula.
     result = []
-    for index in kept:
-        x, y, bw, bh = (side / scale for side in boxes[index])
-        result.append((max(0, x), max(0, y), min(w, x + bw), min(h, y + bh), bool(found[index, 5] > found[index, 4])))
+    while kept:
+        box = kept.pop(kept.index(max(kept, key=area)))
+        pieces = [other for other in kept if shared(box, other) > 0.7 * area(other)]
+        filled = sum(piece[2] - piece[0] for piece in pieces) / (box[2] - box[0])
+        if pieces and (len(pieces) > 1 and filled >= 0.7 or box[5] < 0.5 * max(piece[5] for piece in pieces)
+                       # A block of formulas, and the same block with the remarks beside it.
+                       or any(piece[5] > 1.25 * box[5] and area(piece) > 0.35 * area(box) for piece in pieces)):
+            continue
+        kept = [other for other in kept if other not in pieces]
+        result.append(box[:5])
     return sorted(result, key=lambda box: (box[1], box[0]))
+
+
+def fit_formulas(boxes, page, letter):
+    """Make the boxes end where the formulas do. `page` is the gray page from even_ink.
+    Returns the boxes, the glyphs as rows of (x0, y0, x1, y1), and the page at `scale`
+    with the number of the glyph in each pixel."""
+    scale = min(1.0, 20 / letter)
+    small = cv2.resize(page, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats((small < 150).astype(np.uint8), connectivity=8)
+    glyphs = np.column_stack([stats[:, :2], stats[:, :2] + stats[:, 2:4]]) / scale
+    middle_x, middle_y = (glyphs[:, 0] + glyphs[:, 2]) / 2, (glyphs[:, 1] + glyphs[:, 3]) / 2
+    # The first one is the paper.
+    middle_x[0] = middle_y[0] = -1
+    wide, tall = glyphs[:, 2] - glyphs[:, 0], glyphs[:, 3] - glyphs[:, 1]
+    rows = []
+    for x0, y0, x1, y1, alone in boxes:
+        level = (middle_y > y0) & (middle_y < y1)
+        # Steps of a proof, one above the other, with a remark beside each: every step
+        # belongs on the line of its remark.
+        beside = np.sort(middle_y[level & (tall > 0.5 * letter) & (tall < 1.7 * letter)
+                                  & (middle_x > x1 + 0.5 * letter) & (middle_x < x1 + 20 * letter)])
+        groups = np.split(beside, np.flatnonzero(np.diff(beside) > 0.7 * letter) + 1)
+        lines = [float(np.median(group)) for group in groups if len(group) >= 3]
+        if not alone or len(lines) < 2:
+            rows.append((x0, y0, x1, y1, alone))
+            continue
+        inside = level & (middle_x > x0) & (middle_x < x1)
+        used = np.zeros(int(y1) + 2, bool)
+        for top, bottom in glyphs[inside][:, [1, 3]]:
+            used[int(top):int(bottom) + 1] = True
+        cuts = [y0]
+        for above, below in zip(lines, lines[1:]):
+            # The first gap under a line: a bar over a letter belongs to the next one.
+            gap = np.flatnonzero(~used[int(above + 0.5 * letter):int(below)])
+            cuts.append(above + 0.5 * letter + gap[0] + 1 if len(gap) else (above + below) / 2)
+        for top, bottom in zip(cuts, cuts[1:] + [y1]):
+            part = glyphs[inside & (middle_y > top) & (middle_y < bottom)]
+            if len(part):
+                air = 0.15 * letter
+                rows.append((part[:, 0].min() - air, max(top, part[:, 1].min() - air),
+                             part[:, 2].max() + air, min(bottom, part[:, 3].max() + air), False))
+    result = []
+    for x0, y0, x1, y1, alone in rows:
+        level = (middle_y > y0) & (middle_y < y1)
+        # A bracket cut in half, or a bar just above, is part of it.
+        cut = level & (wide < 0.6 * letter) & (tall > 1.1 * letter) & (tall < 3 * letter) & (
+            np.minimum(glyphs[:, 2], x1) - np.maximum(glyphs[:, 0], x0) > 0.2 * wide)
+        bar = ((middle_x > x0) & (middle_x < x1) & (wide > 0.4 * letter) & (tall < 0.3 * letter)
+               & (middle_y <= y0) & (middle_y > y0 - 0.3 * letter))
+        if cut.any():
+            x0, x1 = min(x0, glyphs[cut, 0].min() - 1), max(x1, glyphs[cut, 2].max() + 1)
+        if bar.any():
+            y0 = glyphs[bar, 1].min() - 1
+            level = (middle_y > y0) & (middle_y < y1)
+        inside = np.flatnonzero(level & (middle_x > x0) & (middle_x < x1))
+        if len(inside):
+            # The apostrophe of an ending that follows, as in x'in, is not a prime.
+            clear = inside[np.maximum(tall, wide)[inside] > 0.2 * letter]
+            last = max(clear if len(clear) else inside, key=lambda number: glyphs[number, 2])
+            after = level & (glyphs[:, 0] > middle_x[last]) & (middle_x > x1)
+            marks = inside[(tall[inside] < 0.65 * letter) & (tall[inside] > 0.2 * letter) & (wide[inside] < 0.42 * letter)
+                           & (glyphs[inside, 3] < 0.4 * y0 + 0.6 * y1) & (glyphs[inside, 0] > glyphs[last, 0] - 0.4 * letter)]
+            # Two of them close a quotation.
+            if len(marks) == 1 and marks[0] == last and after.any() and (
+                    glyphs[after, 0].min() - glyphs[last, 2] < 0.6 * letter):
+                x1 = glyphs[last, 0] - 1
+            # Three dots before it say 'therefore'.
+            before = np.flatnonzero(level & (middle_x > x0 - 3 * letter) & (middle_x < x0))
+            if len(before) == 3 and (np.maximum(tall, wide)[before] < 0.4 * letter).all():
+                x0 = glyphs[before, 0].min() - 1
+        result.append((x0, y0, x1, y1, alone))
+    glyphs[0] = 0
+    return result, glyphs, labels, scale
 
 
 def read_formulas(crops, encoder, decoder, vocabulary):
@@ -3603,12 +3831,23 @@ def read_formulas(crops, encoder, decoder, vocabulary):
                 # The reader forgets the backslash of these two.
                 latex = "".join(" \\" + piece if piece in ("pmod", "bmod") and not before.endswith("\\") else piece
                                 for before, piece in zip([""] + pieces, pieces))
+                # Nothing starts with an ellipsis: these three dots are a triangle.
+                latex = re.sub(r"^\s*\\ddots(?![A-Za-z])", r"\\therefore", latex)
                 # Crumbs of the neighboring word look like a leading dot.
                 latex = re.sub(r"^\s*(?:\\(?:cdot|quad|qquad|[,:;! ])(?![A-Za-z])\s*)+", "", latex)
                 # A small fraction misread as scripts: nothing else has a bar down there.
                 latex = re.sub(r"_ \{ \\overline \{ ((?:[^{}]|\{[^{}]*\})*)\} \} \^ \{ ([^{}]*)\}",
                                r"\\frac { \2} { \1}", latex)
-                results[running[row]] = latex.strip(), math.exp(-doubt[row] / (len(pieces) + 1))
+                # A capital U between two sets joins them, and a lone raised letter is just small.
+                latex = re.sub(r"(?<=[A-Z] )U(?= [A-Z])", r"\\cup", latex)
+                latex = re.sub(r"^\s*(?:\{ \} )?\^ \{ ([^{}]*)\}\s*$", r"\1", latex)
+                # A curly bracket in braces of its own would never find its other half.
+                latex = re.sub(r"(?<![_^] )\{ (\\[{}]) \}", r"\1", latex)
+                # A closing quote after a power is not in the power.
+                latex = re.sub(r'\s*("|\\prime \\prime) \}\s*$', ' } "', latex)
+                latex = re.sub(r"^\s*\\boldsymbol \{ ([A-Za-z]) \}\s*$", r"\1", latex)
+                sure = 0.0 if "newcommand" in latex else math.exp(-doubt[row] / (len(pieces) + 1))
+                results[running[row]] = latex.strip(), sure
             tokens = np.hstack([tokens, following[:, None]])
             going = following != 2
             if not going.any():
@@ -3620,6 +3859,38 @@ def read_formulas(crops, encoder, decoder, vocabulary):
 FORMULA_MODELS = None
 
 
+def whole_formula(box, latex, glyphs, middles, letter):
+    """The box without the words at its ends, and with the bracket it lacks."""
+    x0, y0, x1, y1, alone = box
+    tall, wide = glyphs[:, 3] - glyphs[:, 1], glyphs[:, 2] - glyphs[:, 0]
+    level = (middles[:, 1] > y0) & (middles[:, 1] < y1)
+    inside = level & (middles[:, 0] > x0) & (middles[:, 0] < x1)
+    # 'p(E)'yi': the ending of the word is text.
+    if re.search(r"\\(?:mathrm|operatorname|mathit|text|dim|sin)\b *(?:\{ [a-z](?: [a-z])+ \})?[ .,;:]*$", latex):
+        mark = inside & (tall < 0.65 * letter) & (wide < 0.42 * letter) & (tall > 0.2 * letter) & (
+            glyphs[:, 3] < 0.4 * y0 + 0.6 * y1) & (glyphs[:, 0] > x1 - 5 * letter)
+        for spot in np.flatnonzero(mark)[np.argsort(-glyphs[mark, 0])]:
+            # Unlike the top of a small fraction it has nothing below it.
+            if not (inside & (glyphs[:, 1] > glyphs[spot, 3]) & (glyphs[:, 2] > glyphs[spot, 0])
+                    & (glyphs[:, 0] < glyphs[spot, 2])).any():
+                x1 = glyphs[spot, 0] - 1
+                break
+    word = re.match(r"\\(?:mathrm|operatorname|text) \{ ([a-z](?: [a-z])+) \}", latex)
+    if word and word[1].replace(" ", "") not in LATEX_FUNCTIONS:
+        first = glyphs[inside & (middles[:, 0] < x0 + letter * len(word[1]))]
+        first = first[np.argsort(first[:, 0])]
+        gaps = first[1:, 0] - np.maximum.accumulate(first[:, 2])[:-1]
+        if len(gaps) and gaps.max() > 0.2 * letter:
+            x0 = first[gaps.argmax() + 1, 0] - 1
+    missing = latex.count("(") - latex.count(")")
+    if missing:
+        bracket = level & (tall > 1.1 * letter) & (wide < 0.7 * letter) & (
+            np.abs(glyphs[:, 2] - x0) < 0.45 * letter if missing < 0 else np.abs(glyphs[:, 0] - x1) < 0.45 * letter)
+        if bracket.any():
+            x0, x1 = min(x0, glyphs[bracket, 0].min() - 1), max(x1, glyphs[bracket, 2].max() + 1)
+    return x0, y0, x1, y1, alone
+
+
 def page_formulas(rgb, args):
     """Formulas on the page: (box in page fractions, stands alone, LaTeX, confidence)."""
     global FORMULA_MODELS
@@ -3629,18 +3900,80 @@ def page_formulas(rgb, args):
     h, w = rgb.shape[:2]
     boxes = find_formulas(rgb, FORMULA_MODELS[0])
     body = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)) if boxes else None
-    crops = []
-    for x0, y0, x1, y1, _ in boxes:
+    clear = None
+    if body:
+        clear = even_ink(rgb, body)
+        boxes, glyphs, labels, scale = fit_formulas(boxes, clear, body)
+        clear = np.dstack([clear] * 3)
+        middles = (glyphs[:, :2] + glyphs[:, 2:]) / 2
+
+    def cut_out(page, box, soften=False):
+        x0, y0, x1, y1 = box[:4]
         pad = max(3, round(0.12 * min(y1 - y0, x1 - x0)))
-        crops.append(rgb[max(0, int(y0) - pad):int(y1) + pad + 1, max(0, int(x0) - pad):int(x1) + pad + 1])
+        left, top = max(0, int(x0) - pad), max(0, int(y0) - pad)
+        crop = page[top:int(y1) + pad + 1, left:int(x1) + pad + 1]
+        if not body:
+            return crop
+        # Crumbs of the neighbors turn into dots, hats and primes.
+        tall, wide = crop.shape[:2]
+        part = labels[int(top * scale):int((top + tall) * scale) + 1, int(left * scale):int((left + wide) * scale) + 1]
+        numbers = np.unique(part)
+        strange = numbers[~((middles[numbers] > (x0, y0)) & (middles[numbers] < (x1, y1))).all(axis=1) & (numbers > 0)]
+        paper = np.percentile(crop, 80, axis=(0, 1))
+        if len(strange):
+            crumbs = cv2.dilate(np.isin(part, strange).astype(np.uint8), np.ones((7, 7), np.uint8))
+            # Up to the blur of its own letters, not of theirs.
+            crumbs[np.isin(cv2.dilate(np.where(np.isin(part, strange), 0, part).astype(np.float32), np.ones((3, 3))), 0, invert=True)] = 0
+            crumbs = cv2.resize(crumbs, None, fx=1 / scale, fy=1 / scale, interpolation=cv2.INTER_NEAREST)[:tall, :wide]
+            crop = crop.copy()
+            crop[:crumbs.shape[0], :crumbs.shape[1]][crumbs > 0] = paper
+        # A single letter blown up to fill the whole picture looks like anything but itself.
+        # Smaller, the grain of the paper and of pale print is gone, but so are the
+        # differences between the smallest letters.
+        shrink = min(1.0, 28 / body) if soften or x1 - x0 < 1.3 * body else 1.0
+        crop = cv2.resize(crop, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+        side, above = (max(0, math.ceil((least * body - length) * shrink / 2)) for least, length in ((3, wide), (1.8, tall)))
+        return cv2.copyMakeBorder(crop, above, above, side, side, cv2.BORDER_CONSTANT, value=paper.tolist())
+
+    def read(page, numbers, soften=False):
+        """Read these boxes, and believe no reading that would not fit into its box."""
+        answers = read_formulas([cut_out(page, boxes[i], soften) for i in numbers], *FORMULA_MODELS[1:])
+        for i, (latex, confidence) in zip(numbers, answers):
+            signs = len(re.findall(r"\\[A-Za-z]+|[^\s{}^_\\]", re.sub(
+                r"\\(?:[,!:; ]|(?:math|text|operator)(?!circled)[a-z]+|begin \{[^}]*\}|end \{[^}]*\}|left|right|bf|it|rm|big+[lr]?)", " ", latex)))
+            rows = 2 if re.search(r"frac|matrix|array|aligned|stack|atop|set|sum|prod|int|lim|\^.*_|_.*\^", latex) else 1
+            fits = not body or signs * 0.25 * body <= rows * (boxes[i][2] - boxes[i][0] + 0.5 * body)
+            yield latex, confidence if fits else 0.0
+
+    readings = list(read(rgb, range(len(boxes))))
+    if body:
+        again = []
+        for i, (latex, confidence) in enumerate(readings):
+            box = whole_formula(boxes[i], latex, glyphs, middles, body)
+            # Faded letters read better with their ink restored, clear ones as they are.
+            if confidence < 0.9 or box != boxes[i]:
+                again.append((i, box != boxes[i]))
+                boxes[i] = box
+        for (i, mended), reading in zip(again, read(clear, [i for i, _ in again])):
+            if mended or reading[1] > readings[i][1]:
+                readings[i] = reading
+        again = [i for i, (_, confidence) in enumerate(readings) if confidence < 0.85]
+        for i, reading in zip(again, read(clear, again, True)):
+            readings[i] = max(readings[i], reading, key=lambda reading: reading[1])
     found = []
-    for (x0, y0, x1, y1, alone), (latex, confidence) in zip(boxes, read_formulas(crops, *FORMULA_MODELS[1:])):
+    for (x0, y0, x1, y1, alone), (latex, confidence) in zip(boxes, readings):
         plain = re.sub(r"\\(math|text)[a-z]+|\\[,!:; ]|[{}\s]", "", latex)
         plain = plain.strip(".,;:~")
         # 'xi' or '12' is a word or a number, and a block of words (an address, a
         # caption) is no formula either: OCR reads those better.
         written = sum(map(len, re.findall("[A-Za-z]{4,}", re.sub(r"\\[a-z]+|[~.]", " ", plain))))
         prose = written >= 20 and written >= 0.5 * len(re.sub(r"\\[a-z]+", "", plain))
+        # 'Çözüm:' in italics: letters and nothing else.
+        tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", re.sub(r"\\[,!:; ]|~", " ", latex))
+        prose = prose or (sum(bool(re.match(r"[A-Za-z]|\\(?:var)?sigma", token)) for token in tokens) >= 4 and not any(
+            re.fullmatch(r"[^A-Za-z.,:;\\]", token) or token.startswith("\\") and not re.match(
+                r"\\(?:(?:var)?sigma|c|O|[A-Za-z]*(?:math|text)[a-z]*|operatorname|bf|it|rm|(?:dd?)ot|hat|tilde|breve)$", token)
+            for token in tokens))
         # A single big letter is the initial that opens a chapter.
         tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
         letter = ((alone or body and y1 - y0 > 2.2 * body) and re.fullmatch("[A-Za-z]", (tokens or [""])[-1])
@@ -3655,18 +3988,20 @@ def place_formulas(words, formulas, letter):
     """Swap the words Tesseract made of each formula for a mark that stands for it.
     `letter` is the letter size in page fractions (width, height)."""
     words = [(FORMULA_MARKS.sub("", word[0]), *word[1:]) for word in words]
-    for number, ((x0, y0, x1, y1), alone, _, _) in enumerate(formulas):
+    for number, ((x0, y0, x1, y1), alone, latex, _) in enumerate(formulas):
         mark = chr(FORMULA_MARK + number)
+        end = re.sub(r"[\s{}]", "", latex)[-1:]
         middle = (y0 + y1) / 2
         kept, before, after = [], "", ""
+        tall = y1 - y0 > 2.2 * letter[1]
         start, stop = x0, x1
         row = []
         for word in words:
             text, left, top, width, height, line = word
             shared = min(x1, left + width) - max(x0, left)
             # A tall formula swallows whatever was read inside it, sums' bounds too.
-            level = top <= middle <= top + height or (alone and y0 <= top + height / 2 <= y1)
-            if level and not alone:
+            level = top <= middle <= top + height or ((alone or tall) and y0 <= top + height / 2 <= y1)
+            if top <= middle <= top + height and not alone:
                 row.append(word)
             if not level or shared <= 0.05 * width or not text:
                 kept.append(word)
@@ -3679,8 +4014,17 @@ def place_formulas(words, formulas, letter):
             centers = [left + width * (sum(shares[:i]) + share / 2) / sum(shares) for i, share in enumerate(shares)]
             head = "".join(ch for ch, center in zip(text, centers) if center < x0)
             tail = "".join(ch for ch, center in zip(text, centers) if center > x1)
-            if shared >= 0.7 * width:
+            ending = re.search(r"['’‘`´][a-zçğıöşü]{1,8}\W*$", text)
+            if ending and centers[ending.start()] > x1 - 0.5 * letter[0]:
+                # x'in: the ending is no formula, however little of it there is.
+                head, tail = re.sub(r"[^(\[“\"]", "", head), ending.group()
+            elif shared >= 0.7 * width:
                 head, tail = re.sub(r"[^(\[“\"]", "", head), re.sub(r"[^)\].,;:!?”\"]", "", tail)
+                if not tail and text[-1] in ",.;" and text[-1] != end and not tall and left + width > x1 - letter[0]:
+                    tail = text[-1]
+            elif len(text) >= 5 and not head and len(tail) >= 0.6 * len(text) and text.rstrip(".,;:").isalpha():
+                # A whole word that the box only touches; or the last letter glued to it.
+                tail = text[1:] if text[0] == end else text
             before, after = before + head, after + tail
             start, stop = min(start, left) if head else start, max(stop, left + width) if tail else stop
         if row:
@@ -3691,16 +4035,42 @@ def place_formulas(words, formulas, letter):
             top, height, line = middle - letter[1] / 2, letter[1], ("formula", str(number), "0", "0")
         # 'Hern' was 'Her n', but in n'nin the ending stays attached.
         before += " " if re.search(r"\w$", before) else ""
+        if after[:1] == end and end in ",.;:":
+            after = after[1:]
         after = (" " if re.match(r"\w", after) else "") + after
         word = (before + mark + after, start, top, stop - start, height, line)
         place = next((i for i, other in enumerate(kept) if other[5] == line), None)
         if place is None:
-            # A line of its own goes before the first line that starts below it.
-            place = next((i for i, other in enumerate(kept) if other[2] > middle and other[1] < x1 + 0.3), len(kept))
-            while 0 < place < len(kept) and kept[place - 1][5] == kept[place][5]:
-                place -= 1
+            # A line of its own goes after the nearest line above it, or before the one below.
+            rows = [(other[2] + other[4] / 2 - middle, i) for i, other in enumerate(kept)]
+            column = [(gap, i) for gap, i in rows if kept[i][1] < x1 + 0.3 and kept[i][1] + kept[i][3] > x0] or rows
+            above = max(((gap, i) for gap, i in column if gap < 0), default=None)
+            below = min(((gap, i) for gap, i in column if gap >= 0), default=None)
+            if above:
+                place = max(i for i, other in enumerate(kept) if other[5] == kept[above[1]][5]) + 1
+            elif below:
+                place = min(i for i, other in enumerate(kept) if other[5] == kept[below[1]][5])
+            else:
+                place = len(kept)
         kept.insert(place, word)
         words = kept
+    for i, word in enumerate(words):
+        mark = FORMULA_MARKS.search(word[0])
+        right = word[1] + word[3]
+        behind = [(other[1], k) for k, other in enumerate(words) if other[5] == word[5] and other[0] and other[1] > word[1] and k != i]
+        if not mark or not behind:
+            continue
+        left, following = min(behind)
+        text, _, top, width, *rest = words[following]
+        close = left - right < letter[0]
+        last = re.sub(r"[\s{}]", "", formulas[ord(mark.group()) - FORMULA_MARK][2])[-1:]
+        # The last letter of the formula again, stuck to the next word: 'x in B Band'.
+        if close and re.fullmatch(r"[A-Z][a-zçğıöşü]{2,}\W*", text) and text[0] == last:
+            words[following] = (text[1:], left, top, width, *rest)
+        # An ending whose apostrophe got lost. Those that are words as well stay apart.
+        elif close and word[0].endswith(mark.group()) and TURKISH_ENDING.fullmatch(text):
+            words[following] = ("", left, top, width, *rest)
+            words[i] = (word[0] + "’" + text, word[1], word[2], left + width - word[1], *word[4:])
     return [word for word in words if word[0]]
 
 

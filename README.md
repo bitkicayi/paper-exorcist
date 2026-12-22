@@ -136,7 +136,9 @@ make install-formulas      # optional, about 250 mb
 
 after that, formulas in a `.docx` become real word equations: fractions, sums, roots, matrices, quantifiers, in the middle of a sentence or on a line of their own. click one and edit it. nothing leaves your computer.
 
-two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, about half a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
+two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, a bit under a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
+
+on three photographed pages of a discrete math book it got 129 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect a bit less from yours. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
 
 the ones it isn't sure about are marked yellow. **it can also be wrong with great confidence**, so check the formulas against the photo before you hand in homework. `--no-formulas` turns it off.
 

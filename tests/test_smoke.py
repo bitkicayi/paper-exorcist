@@ -418,7 +418,7 @@ class PaperExorcistTest(unittest.TestCase):
                     self.name = os.path.basename(path)
                 def run(self, _, inputs):
                     if self.name == "finder.onnx":
-                        scale = 1024 / 1754
+                        scale = max(inputs["images"].shape) / 1754
                         boxes = [(620, 560, 300, 90, 0, 0.9), (270, 171, 52, 40, 0.9, 0)]
                         return [np.array([[side * scale for side in b[:4]] + list(b[4:]) for b in boxes]).T[None]]
                     if self.name == "encoder.onnx":
@@ -456,6 +456,60 @@ class PaperExorcistTest(unittest.TestCase):
         # A PDF shows the photo itself; it needs no equations.
         result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", self.work / "math.pdf", page, env=env)
         self.assertNotIn("Formüller", result.stderr)
+
+    def test_formulas_take_their_place_in_the_text(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        np, cv2 = engine["np"], engine["cv2"]
+        # Three steps in one box with a remark beside each, and x'in with its apostrophe.
+        page = np.full((700, 1000), 255, np.uint8)
+        for y in (100, 170, 240):
+            for x in [*range(100, 300, 40), *range(500, 800, 40)]:
+                cv2.rectangle(page, (x, y), (x + 20, y + 20), 0, -1)
+        cv2.rectangle(page, (180, 160), (260, 162), 0, -1)
+        for box in ((100, 400, 120, 420), (125, 388, 130, 397), (136, 400, 156, 420)):
+            cv2.rectangle(page, box[:2], box[2:], 0, -1)
+        boxes, *_ = engine["fit_formulas"]([(90, 90, 290, 270, True), (95, 380, 133, 425, False)], page, 20)
+        self.assertEqual(len(boxes), 4)
+        self.assertFalse(any(alone for *_, alone in boxes))
+        self.assertLess(boxes[0][3], 158)
+        # The bar over the second step belongs to the second step.
+        self.assertLess(boxes[1][1], 161)
+        self.assertLess(boxes[3][2], 126)
+
+        def words(line, top, *texts):
+            return [(text, 0.2 + 0.1 * i, top, 0.09, 0.02, ("1", str(line), "1", "1")) for i, text in enumerate(texts)]
+
+        def placed(found, *formulas):
+            marked = engine["place_formulas"](found, [(box, False, latex, 1.0) for box, latex in formulas], (0.01, 0.015))
+            lines = [word[5] for word in marked]
+            marked.sort(key=lambda word: (lines.index(word[5]), word[1]))
+            return [word[0].replace("\ue000", "#") for word in marked]
+
+        self.assertEqual(placed(words(1, 0.1, "burada", "E", "nin", "olur"), ((0.3, 0.1, 0.395, 0.12), "E")),
+                         ["burada", "#’nin", "olur"])
+        self.assertEqual(placed(words(1, 0.1, "ise", "A", "Bveya"), ((0.3, 0.1, 0.395, 0.12), r"A \cap B")),
+                         ["ise", "#", "veya"])
+        # On a line of its own: after the text above it, whatever the order of the columns.
+        margin = [("EXAMPLE", 0.02, 0.5, 0.08, 0.02, ("1", "1", "1", "1"))]
+        self.assertEqual(placed(margin + words(2, 0.1, "above") + words(3, 0.6, "below"), ((0.3, 0.3, 0.5, 0.33), "x")),
+                         ["EXAMPLE", "above", "#", "below"])
+
+    def test_faded_print_is_read_like_the_rest(self):
+        image = make_page(["The quick brown fox jumps over", "the lazy dog and keeps running", "until the evening comes again"])
+        # Towards the right the ink pales until hardly any of it is left.
+        width, height = image.size
+        ink = Image.linear_gradient("L").rotate(90).resize((width, height))
+        faded = Image.composite(image.convert("L"), Image.new("L", image.size, 255), ink.point(lambda v: 40 + v * 215 // 255))
+        page = self.work / "faded.png"
+        faded.save(page)
+        output = self.work / "faded.docx"
+        self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page)
+        with zipfile.ZipFile(output) as archive:
+            text = "".join(ElementTree.fromstring(archive.read("word/document.xml")).itertext())
+        for word in ("jumps", "over", "running", "again"):
+            self.assertIn(word, text)
 
     def test_drawings_and_photographs_reach_the_docx(self):
         page = make_figure_page(self.work / "figures.png")
