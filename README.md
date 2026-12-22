@@ -122,7 +122,8 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 give `-o` a name ending in `.docx` and you get the text instead of the picture: paragraphs, headings, bulleted lists and tables of contents, typed out straight as if somebody had retyped the page in word. the photo was crooked; the document isn't. running heads and page numbers move into word's own header and footer, so they stop interrupting the sentences.
 
 - lines that only wrap become one paragraph again, `yön-` and `lendirmiştir` become one word, and justified prose comes back justified.
-- bigger letters with room around them, or a line sticking out to the left, become headings: real word headings, so the navigation pane lists them.
+- bigger letters with room around them, a line sticking out to the left, or a short line in bold from end to end, become headings: real word headings, so the navigation pane lists them.
+- **bold** and *italic* words stay bold and italic. tesseract has no opinion on that, so the slant and the thickness of the strokes are measured on the photo; blur that fattens the letters is taken into account. words of one or two letters are too short to measure and go along with their neighbors.
 - bullets come back as bullets with a hanging indent, even when tesseract read the tiny `■` as an `m`.
 - a table of contents keeps its dot leaders and right-aligned page numbers as a tab stop, and the garbage tesseract reads from the dots (`....ssscessseec`) goes in the bin.
 - indents are snapped to each other, so things that were meant to line up do. each photo starts a new page.
@@ -153,7 +154,7 @@ it needs at least two columns with a rule between them. tables held together by 
 
 ### what stays behind
 
-bold and italics. and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
+fonts, colors and letter sizes (apart from headings). and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
 
 ## when the exorcism fails
 

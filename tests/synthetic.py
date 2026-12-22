@@ -1,7 +1,7 @@
 """Fake phone photos of paper, so the repository needs no binary fixtures."""
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
@@ -82,6 +82,30 @@ def make_table_page(path):
     rule(150, 1100, 1090, 1100)
     for x in (150, 400, 1090):
         rule(x, 700, x, 1100)
+    page.save(path)
+    return path
+
+
+def make_styled_page(path):
+    """Prose with bold and slanted words; segments are (style, text)."""
+    prose = [[("", "The quick brown fox jumps over the lazy dog and keeps")], [("", "running until the evening comes and the hills turn dark.")]]
+    lines = prose + [[]] + [[("b", "Counting without fingers")]] + [[]] + prose + [
+        [("", "Readers of the "), ("i", "Handbook of Patient Counting"), ("", " know that every")],
+        [("", "number has a "), ("b", "successor"), ("", " and that very few of them have")],
+        [("", "ever seen the last one, however long they stay awake.")]] + [[]] + prose
+    page = Image.new("RGB", (1240, 1000), "white")
+    for i, line in enumerate(lines):
+        left = 90
+        for style, text in line:
+            font = ImageFont.truetype(FONT.replace(".ttf", "-Bold.ttf") if style == "b" else FONT, 34)
+            width = round(ImageDraw.Draw(page).textlength(text, font=font))
+            piece = Image.new("RGB", (width + 24, 60), "white")
+            ImageDraw.Draw(piece).text((8, 8), text, fill="black", font=font)
+            if style == "i":
+                # Slanted by hand: the oblique fonts are not installed everywhere.
+                piece = piece.transform(piece.size, Image.AFFINE, (1, 0.22, -8, 0, 1, 0), Image.BICUBIC, fillcolor="white")
+            page.paste(ImageChops.darker(page.crop((left, 80 + i * 56, left + piece.width, 140 + i * 56)), piece), (left, 80 + i * 56))
+            left += width
     page.save(path)
     return path
 

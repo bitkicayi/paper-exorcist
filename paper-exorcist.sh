@@ -21,6 +21,7 @@ import csv
 import gc
 import importlib.util
 import io
+import itertools
 import json
 import math
 import multiprocessing
@@ -57,6 +58,8 @@ DOUBTFUL_CRUMB = re.compile(r"[^\w]*[A-Za-zÀ-ɏ]{0,2}[^\w]*")
 FIGURE_CAPTION = re.compile(r"(şekil|şema|figure|fig|tablo|table|çizelge|abbildung|abb|figura|рис)\b\.?", re.IGNORECASE)
 # The long side of a figure's picture in a .docx, at most.
 FIGURE_MOST_PX = 1600
+# Slant and stroke width are measured on letters this tall.
+STYLE_LETTER_PX = 30
 # Marks the lines of words that a second look found; Tesseract's own start with a number.
 OVERLOOKED = "overlooked"
 # The edge of a page: this many pixels in, paper is this much brighter or differently
@@ -493,7 +496,7 @@ def arguments():
                         help=say("Leave drawings and photographs out of a .docx"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
                         help=say("Show the version and exit"))
-    parser.set_defaults(tables=False)
+    parser.set_defaults(docx=False)
     args = parser.parse_args()
     if not math.isfinite(args.min_area) or not 0.01 <= args.min_area < 0.95:
         parser.error(say("--min-area must be between 0.01 and 0.95 (0.95 excluded)."))
@@ -2039,6 +2042,70 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     return found
 
 
+def word_styles(rgb, view, words, tables=()):
+    """For each word "", "b", "i" or "bi", from the slant and the weight of its strokes.
+
+    Tesseract does not tell. Slanted letters stand straight once the word is sheared
+    back: then its columns are sharpest. Bold ones have more ink for the same outline.
+    The lines in the cells of `tables` get theirs as line["style"].
+    """
+    scale = min(1.0, view[3] * STYLE_LETTER_PX / view[2])
+    gray = scan_image(cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    high, wide = view[1].shape
+    cells = [line for table in tables for row in table["rows"] for cell in row for line, _ in cell["lines"]]
+    words = list(words) + [(line["text"], line["x0"] / wide, line["y0"] / high, (line["x1"] - line["x0"]) / wide,
+                            (line["y1"] - line["y0"]) / high, ("cell", number)) for number, line in enumerate(cells)]
+    rows, columns = gray.shape
+    shears = np.arange(-0.10, 0.51, 0.025)
+    measured = []
+    for text, x, y, width, height, _ in words:
+        x0, x1 = max(0, int(x * columns) - 2), min(columns, int((x + width) * columns) + 3)
+        y0, y1 = max(0, int(y * rows) - 2), min(rows, int((y + height) * rows) + 3)
+        piece = 255 - gray[y0:y1, x0:x1].astype(np.float32)
+        if min(piece.shape) < 6 or FORMULA_MARKS.search(text):
+            measured.append((0.0, 0.0, 0.0))
+            continue
+        piece[piece < 60] = 0
+        tall = piece.shape[0]
+        piece = cv2.copyMakeBorder(piece, 2, 2, tall // 2, tall // 2, cv2.BORDER_CONSTANT, value=0)
+        sharp = []
+        for shear in shears:
+            turn = np.float32([[1, shear, -shear * piece.shape[0] / 2], [0, 1, 0]])
+            profile = cv2.warpAffine(piece, turn, piece.shape[::-1]).sum(axis=0)
+            sharp.append(float(np.square(np.diff(profile)).sum()))
+        edges = np.hypot(cv2.Sobel(piece, cv2.CV_32F, 1, 0, scale=0.125), cv2.Sobel(piece, cv2.CV_32F, 0, 1, scale=0.125))
+        steep = np.percentile(edges[edges > 4], 95) if (edges > 4).any() else 1.0
+        blur = float(np.percentile(piece[piece > 0], 90) / steep) if piece.any() else 0.0
+        measured.append((float(shears[int(np.argmax(sharp))]), float(piece.sum() / max(1.0, edges.sum())), blur))
+    letters = [sum(ch.isalnum() for ch in word[0]) for word in words]
+    whole = [i for i, count in enumerate(letters) if count >= 4 and measured[i][1]]
+    if len(whole) < 20:
+        return [""] * (len(words) - len(cells))
+    usual = statistics.median(measured[i][1] for i in whole)
+    sharpness = statistics.median(measured[i][2] for i in whole)
+    slanted = [slant for slant, _, _ in measured]
+    # Out of focus every stroke looks thicker, and its edge wider with it.
+    heavy = [weight / max(0.7 * usual, usual + 0.35 * (blur - sharpness)) for _, weight, blur in measured]
+    sure = {"b": [count >= 3 and ratio >= 1.16 for count, ratio in zip(letters, heavy)],
+            # v, y and 7 lean further than italics do.
+            "i": [sum(ch.isalpha() for ch in word[0]) >= 4 and 0.13 <= slant <= 0.33 for word, slant in zip(words, slanted)]}
+    leaning = {"b": [ratio >= (1.1 if count >= 4 else 1.2) for count, ratio in zip(letters, heavy)],
+               "i": [0.13 <= slant <= 0.33 for slant in slanted]}
+    styles = [""] * len(words)
+    for kind in "bi":
+        marked = sure[kind]
+        # Too short to tell by themselves: like the words beside them.
+        for alone in (True, False):
+            beside = [(i > 0 and words[i - 1][5] == word[5] and marked[i - 1],
+                       i + 1 < len(words) and words[i + 1][5] == word[5] and marked[i + 1]) for i, word in enumerate(words)]
+            marked = [known or (any(sides) and leaning[kind][i] if alone else all(sides) and letters[i] < 4)
+                      for i, (known, sides) in enumerate(zip(marked, beside))]
+        styles = [style + kind * known for style, known in zip(styles, marked)]
+    for line, style in zip(cells, styles[len(words) - len(cells):]):
+        line["style"] = style
+    return styles[:len(words) - len(cells)]
+
+
 def recognize_words(image, args, effective_dpi, formulas=()):
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
@@ -2171,6 +2238,7 @@ def render_page(index, path, label, args):
             formulas = [()] * len(images)
             figures = [()] * len(images)
             tables = [()] * len(images)
+            styles = [()] * len(images)
             if args.ocr:
                 if args.formulas:
                     formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
@@ -2180,14 +2248,14 @@ def render_page(index, path, label, args):
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
-                if args.tables or args.figures:
+                if args.docx:
                     colors = [np.asarray(image.convert("RGB")) for image in images]
                     views = [reading_view(rgb) for rgb in colors]
-                if args.tables:
                     tables = [find_tables(view, found, equations, args, layout[2] * view[3]) if view else ()
                               for view, found, equations, layout in zip(views, words, formulas, layouts)]
                     if any(tables):
                         messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
+                    styles = [word_styles(rgb, *page) if page[0] else () for rgb, *page in zip(colors, views, words, tables)]
                 if args.figures:
                     figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
                     if any(figures):
@@ -2206,7 +2274,7 @@ def render_page(index, path, label, args):
         # OpenCV/Pillow errors may not survive pickling back to the parent.
         raise ValueError(str(exc) or type(exc).__name__) from None
     source_format = "JPEG" if path.suffix.lower() in HEIF_SUFFIXES else IMAGE_FORMATS[path.suffix.lower()]
-    return list(zip(images, words, layouts, formulas, figures, tables)), source_format, messages, doubtful
+    return list(zip(images, words, layouts, formulas, figures, tables, styles)), source_format, messages, doubtful
 
 
 def draw_page(pdf, image, words, layout, source_format, args):
@@ -2316,12 +2384,12 @@ def measure_line(line):
     return line
 
 
-def text_lines(words, size):
+def text_lines(words, size, styles=()):
     """Tesseract's lines with word boxes in pixels, turned level."""
     grouped = {}
-    for text, left, top, width, height, key in words:
+    for (text, left, top, width, height, key), style in itertools.zip_longest(words, styles, fillvalue=""):
         grouped.setdefault(key, []).append({
-            "text": text, "x0": left * size[0], "y0": top * size[1],
+            "text": text, "style": style, "x0": left * size[0], "y0": top * size[1],
             "x1": (left + width) * size[0], "y1": (top + height) * size[1]})
     skew = page_skew(list(grouped.values()))
     for line in grouped.values():
@@ -2369,7 +2437,7 @@ def text_lines(words, size):
 
 def take_running_heads(lines, size, body, pitch):
     """Remove the running head and the page number from a page's lines and return them
-    as (zone, text, align): they belong in Word's header and footer, not in the text."""
+    as (zone, text, align, words): they belong in Word's header and footer, not in the text."""
     taken = []
     for zone in ("header", "footer"):
         if len(lines) < 3:
@@ -2398,9 +2466,29 @@ def take_running_heads(lines, size, body, pitch):
             continue
         middle = (found[0]["x0"] + found[-1]["x1"]) / 2 / size[0]
         taken.append((zone, " ".join(word["text"] for word in found),
-                      "left" if middle < 0.4 else "right" if middle > 0.6 else "center"))
+                      "left" if middle < 0.4 else "right" if middle > 0.6 else "center", found))
         lines[:] = [line for line in lines if line is not first and line not in beside]
     return taken
+
+
+def style_spans(text, words):
+    """Where in a paragraph's text its bold and italic words ended up: (start, end, style)."""
+    spans, place = [], 0
+    for word in words:
+        token = strip_leader(word["text"])
+        # Close by, or not at all: a mended or dropped word must not drag the rest along.
+        found = next((text.find(part, place, place + len(part) + 30) for part in (token, token[:-1])
+                      if part and (part == token or token.endswith("-"))
+                      and text.find(part, place, place + len(part) + 30) >= 0), None)
+        if found is None:
+            continue
+        end = found + len(token if text.startswith(token, found) else token[:-1])
+        if word["style"]:
+            if spans and spans[-1][2] == word["style"] and not text[spans[-1][1]:found].strip(" "):
+                found = spans.pop()[0]
+            spans.append((found, end, word["style"]))
+        place = end
+    return spans
 
 
 def picture_paragraphs(figures, size, text_left, text_right, words):
@@ -2446,14 +2534,17 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
         for row in table["rows"]:
             cells = []
             for cell in row:
-                texts = []
+                texts, spans = [], []
                 for line, wraps in cell["lines"]:
                     if texts and wraps:
                         cut = re.search(r"\w-$", texts[-1]) and re.match(r"[a-zçğıöşü]", line["text"])
                         texts[-1] = texts[-1][:-1] + line["text"] if cut else f"{texts[-1]} {line['text']}"
                     elif line["text"]:
                         texts.append(line["text"])
-                cells.append(dict(cell, texts=texts, align=None))
+                        spans.append([])
+                    if line["text"] and line.get("style"):
+                        spans[-1].append((len(texts[-1]) - len(line["text"]), len(texts[-1]), line["style"]))
+                cells.append(dict(cell, texts=texts, styles=spans, align=None))
             rows.append(cells)
         # Columns line up at one side or in the middle; a header may differ from them.
         for column in range(len(widths)):
@@ -2490,12 +2581,13 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
     return result
 
 
-def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
+def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
     every_word = words
     # The labels of a figure are in its picture, the words of a table in its cells.
     inside = {i for figure in figures for i in figure[2]} | {i for table in tables for i in table["words"]}
     words = [word for i, word in enumerate(words or ()) if i not in inside]
+    styles = [style for i, style in enumerate(styles) if i not in inside]
 
     def blocks(text_left, text_right):
         return sorted(picture_paragraphs(figures, size, text_left, text_right, every_word)
@@ -2503,7 +2595,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
 
     if not words:
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
-    lines = text_lines(words, size)
+    lines = text_lines(words, size, styles)
     body = max(1.0, statistics.median(w["y1"] - w["y0"] for line in lines for w in line["words"]))
     # A page number glued to its dot leader ('.......311', 'Doğruluğu....372')
     # gets a box of its own at the right end, so it can become a tab stop.
@@ -2626,6 +2718,14 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
             line["label"] = token
             line["segments"] = [s for s in [line["segments"][0][1:]] + line["segments"][1:] if s]
 
+    # The numbers of a bold row in a table of contents are too short to have been noticed.
+    for line in lines:
+        titles = [word for word in line["words"] if sum(ch.isalpha() for ch in word["text"]) >= 3]
+        if titles and all("b" in word["style"] for word in titles):
+            for word in line["words"]:
+                if re.fullmatch(r"[\d.]+", word["text"]) and "b" not in word["style"]:
+                    word["style"] = "b" + word["style"]
+
     # Snap every left edge to its neighbors so equal indents come out equal.
     snap = snap_groups([line["x0"] for line in lines]
                        + [line["words"][1]["x0"] for line in lines if line["label"]]
@@ -2670,6 +2770,11 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
         elif short and not line["label"] and (
                 (alone and ratio >= 1.45) or (x0 < text_left - 1.5 * body and lone_left)):
             heading = 2
+        elif (short and not line["label"] and not FIGURE_CAPTION.match(line["words"][0]["text"])
+              and all("b" in word["style"] for word in line["words"])
+              and not any(all("b" in word["style"] for word in other["words"]) for other in neighbors)):
+            # Bold from end to end between lines that are not.
+            heading = 3
         # A short last segment at the right margin is a page number: right tab, dots.
         right_tab = None
         last = line["segments"][-1]
@@ -2735,6 +2840,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
                 previous["text"] = joined + text
             else:
                 previous["text"] = f"{joined} {text}"
+            previous["words"] += line["words"]
             previous["lines"] += 1
             previous["last_x1"], previous["last_y0"], previous["right"] = line["x1"], line["y0"], line["right"]
             if previous["lines"] == 2 and previous["label"] is None:
@@ -2752,6 +2858,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
             "before": min(36, max(0, round((gap - pitch) / body * DOCX_FONT_PT / 6) * 6)),
             "simple": simple, "lines": 1, "last_x1": line["x1"], "last_y0": line["y0"],
             "continuation": continuation, "top": line["y0"], "right": line["right"],
+            "words": line["words"][1:] if label and shown == "•" else list(line["words"]),
         }
         paragraphs.append(previous)
     if paragraphs:
@@ -2768,6 +2875,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
                        "left": left, "first": first, "before": paragraph["before"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
     mend_section_numbers(result)
+    for paragraph, source in zip(result, paragraphs):
+        paragraph["styles"] = style_spans(paragraph["text"], source["words"])
     tops = [paragraph["top"] for paragraph in paragraphs]
     for top, paragraph in blocks(text_left, text_right)[::-1]:
         # Before the first paragraph below its top; text beside a picture follows it.
@@ -2777,9 +2886,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
             result[place]["before"] = 6 if "table" in paragraph else min(6, result[place]["before"])
         result.insert(place, paragraph)
         tops.insert(place, top)
-    for zone, text, align in running:
+    for zone, text, align, found in running:
         result.append({"text": text, "heading": 0, "formulas": formulas, "align": align, "left": 0,
-                       "first": 0, "before": 0, "tabs": [], "zone": zone})
+                       "first": 0, "before": 0, "tabs": [], "zone": zone, "styles": style_spans(text, found)})
     return result
 
 
@@ -2841,9 +2950,9 @@ def docx_table(paragraph, page_break=False, section=""):
                               for edge in ("top", "left", "bottom", "right"))
             merge = "<w:vMerge/>" if cell["merged"] else '<w:vMerge w:val="restart"/>' if below and below["merged"] else ""
             width = sum(table["widths"][cell["column"]:cell["column"] + cell["span"]])
-            content = "".join(docx_paragraph({"text": text, "heading": 0, "formulas": paragraph["formulas"], "tabs": [],
+            content = "".join(docx_paragraph({"text": text, "styles": spans, "heading": 0, "formulas": paragraph["formulas"], "tabs": [],
                                               "align": cell["align"], "left": 0, "first": 0, "before": 0})
-                              for text in cell["texts"])
+                              for text, spans in zip(cell["texts"], cell["styles"]))
             row.append(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>'
                        + (f'<w:gridSpan w:val="{cell["span"]}"/>' if cell["span"] > 1 else "")
                        + f'{merge}<w:tcBorders>{borders}</w:tcBorders></w:tcPr>{content or "<w:p/>"}</w:tc>')
@@ -2890,7 +2999,10 @@ def docx_paragraph(paragraph, page_break=False, section=""):
             f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext {extent}/></a:xfrm>'
             '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
             '</wp:inline></w:drawing></w:r>')
-    for piece in re.split("([\t\ue000-\uf8ff])", XML_FORBIDDEN.sub("", paragraph["text"])):
+    cuts = {cut for start, end, _ in paragraph.get("styles", ()) for cut in (start, end)}
+    end = 0
+    for piece in re.split("([\t\ue000-\uf8ff])", paragraph["text"]):
+        start, end = end, end + len(piece)
         if piece == "\t":
             runs.append("<w:r><w:tab/></w:r>")
         elif FORMULA_MARKS.fullmatch(piece) and ord(piece) - FORMULA_MARK < len(paragraph["formulas"]):
@@ -2901,7 +3013,14 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 equation = f'<m:oMathPara><m:oMathParaPr><m:jc m:val="{side}"/></m:oMathParaPr>{equation}</m:oMathPara>'
             runs.append(equation)
         elif piece:
-            runs.append(f'<w:r><w:t xml:space="preserve">{xml_escape(piece)}</w:t></w:r>')
+            stops = sorted({start, end} | {cut for cut in cuts if start < cut < end})
+            for left, right in zip(stops, stops[1:]):
+                style = next((style for low, high, style in paragraph.get("styles", ()) if low <= left < high), "")
+                # A heading is bold as it is.
+                marks = "".join(f"<w:{kind}/>" for kind in style if kind != "b" or not paragraph["heading"])
+                words = xml_escape(XML_FORBIDDEN.sub("", paragraph["text"][left:right]))
+                runs.append("<w:r>" + (f"<w:rPr>{marks}</w:rPr>" if marks else "")
+                            + f'<w:t xml:space="preserve">{words}</w:t></w:r>')
     properties.append(section)
     return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
@@ -3659,8 +3778,8 @@ def create_output(args):
     files = collect_inputs(args.inputs, args.recursive)
     output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
     args.formulas = formula_directory(args, output)
-    args.tables = output.suffix.lower() == ".docx"
-    args.figures = args.figures and args.tables
+    args.docx = output.suffix.lower() == ".docx"
+    args.figures = args.figures and args.docx
     if output.suffix.lower() not in (".pdf", ".docx"):
         raise ValueError(say("The output must end in .pdf or .docx."))
     if output.suffix.lower() == ".docx" and not args.ocr:
@@ -3723,10 +3842,10 @@ def write_output(pages, output, args):
                 print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
                 for message in messages[1:]:
                     print(f"    {message}", file=sys.stderr)
-                for image, words, layout, formulas, figures, tables in sheets:
+                for image, words, layout, formulas, figures, tables, styles in sheets:
                     with image:
                         if docx:
-                            texts.append(page_paragraphs(words, image.size, formulas, figures, tables))
+                            texts.append(page_paragraphs(words, image.size, formulas, figures, tables, styles))
                         else:
                             draw_page(pdf, image, words, layout, source_format, args)
                     drawn += 1

@@ -21,7 +21,8 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
-                       make_overflowing_photo, make_page, make_photo, make_spread_photo, make_table_page)
+                       make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
+                       make_table_page)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
@@ -528,6 +529,37 @@ class PaperExorcistTest(unittest.TestCase):
         children = list(body)
         for table in tables:
             self.assertEqual(children[children.index(table) + 1].tag, f"{WORD}p")
+
+    def test_bold_and_italic_words_keep_their_looks(self):
+        page = make_styled_page(self.work / "styled.png")
+        output = self.work / "styled.docx"
+        self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page)
+        with zipfile.ZipFile(output) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+        looks = {"b": [], "i": []}
+        for run in document.iter(f"{WORD}r"):
+            for kind, found in looks.items():
+                if run.find(f"{WORD}rPr/{WORD}{kind}") is not None:
+                    found.append("".join(run.itertext()))
+        self.assertEqual(looks, {"b": ["successor"], "i": ["Handbook of Patient Counting"]})
+        # A short line that is bold from end to end is a heading.
+        headings = ["".join(p.itertext()) for p in document.iter(f"{WORD}p") if p.find(f"{WORD}pPr/{WORD}pStyle") is not None]
+        self.assertEqual(headings, ["Counting without fingers"])
+
+    def test_styles_find_their_words_in_the_finished_text(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def styled(text, *words):
+            spans = engine["style_spans"](text, [{"text": word, "style": style} for word, style in words])
+            return [(text[start:end], style) for start, end, style in spans]
+
+        # Hyphens go when lines are joined, and neighbors of one style melt together.
+        self.assertEqual(styled("a well known fact", ("a", ""), ("well", "b"), ("kno-", "b"), ("wn", "b"), ("fact", "")),
+                         [("well known", "b")])
+        # A word that was dropped or mended does not take its style elsewhere.
+        self.assertEqual(styled("6.3\tSets and more", ("63", "b"), ("Sets", "i"), ("and", ""), ("more", "b")),
+                         [("Sets", "i"), ("more", "b")])
 
     def test_latex_becomes_office_math_or_stays_readable(self):
         engine = {"__name__": "engine"}
