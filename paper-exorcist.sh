@@ -60,7 +60,18 @@ GUTTER_SHADOW = 0.92
 # Bigger letters are shrunk to this height for Tesseract. On 12-24 MP phone
 # photos 10 to 14 px read alike on prose and 12 best on tables of contents;
 # smaller text is still enlarged towards 300 dpi as before.
-OCR_LETTER_PX = 12
+OCR_LETTER_PX = 15
+# A leader dot is this much darker than the paper around it (0-255) and at
+# most this many letter heights tall.
+LEADER_CONTRAST = 25
+LEADER_HEIGHT = 0.5
+# Curved book pages are straightened when a line strays from straight by more
+# than this many letter heights; flatter pages are left exactly as they were.
+FLATTEN_LEAST_BEND = 0.3
+# Lines are traced on a copy with letters this tall.
+FLATTEN_LETTER_PX = 14
+# Bend of one line (powers of x) and how it changes down the page (powers of y).
+FLATTEN_DEGREE = (4, 3)
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 
@@ -296,6 +307,10 @@ TURKISH = {
         "Uyarı: yazı küçük (harfler yaklaşık {height:.0f} px): OCR kelime kaçıracak. Sayfaya yaklaşın.",
     "Warning: the photo looks blurry: OCR will miss words. Hold still and let the camera focus.":
         "Uyarı: fotoğraf bulanık görünüyor: OCR kelime kaçıracak. Kıpırdamayın, kameranın odaklanmasını bekleyin.",
+    "Leave curved book pages curved":
+        "Kavisli kitap sayfalarını düzleştirme",
+    "Curved lines straightened (up to {bend:.1f} letter heights).":
+        "Kavisli satırlar düzleştirildi (en çok {bend:.1f} harf boyu).",
     "Warning: no gutter found for --split; kept as one page.":
         "Uyarı: --split için cilt boşluğu bulunamadı; tek sayfa olarak bırakıldı.",
     "split at the gutter":
@@ -410,6 +425,8 @@ def arguments():
     parser.add_argument("--strict", action="store_true", help=say("Stop without a PDF when no document is found"))
     parser.add_argument("--split", action="store_true",
                         help=say("Cut two-page book spreads at the gutter into two pages"))
+    parser.add_argument("--no-dewarp", dest="dewarp", action="store_false",
+                        help=say("Leave curved book pages curved"))
     parser.add_argument("--min-area", type=float, default=0.15, metavar=say("RATIO"),
                         help=say("Smallest share of the image a document must cover (default: 0.15)"))
     parser.add_argument("--mode", choices=("color", "gray", "bw", "scan"), default="color",
@@ -959,14 +976,13 @@ def letter_height(gray, ink=None):
     return float(np.median(candidates))
 
 
-def erase_leaders(gray, height):
-    """Turn dot leaders into paper. Tesseract reads them as garbage letters, and
-    in a table of contents loses the page numbers behind them."""
+def leader_dots(gray, height):
+    """Dot leaders: which bar each speck belongs to (0: none), and the speck mask."""
     block = int(2 * height) | 1
-    ink = cv2.adaptiveThreshold(gray, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, 12)
+    ink = cv2.adaptiveThreshold(gray, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, LEADER_CONTRAST)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
-    specks = ((stats[:, cv2.CC_STAT_HEIGHT] <= 0.4 * height) & (stats[:, cv2.CC_STAT_WIDTH] <= 0.4 * height)
-              & (stats[:, cv2.CC_STAT_AREA] >= 2))
+    # Any width: in a slightly soft photo neighboring dots melt into dashes.
+    specks = (stats[:, cv2.CC_STAT_HEIGHT] <= LEADER_HEIGHT * height) & (stats[:, cv2.CC_STAT_AREA] >= 2)
     specks[0] = False
     dots = specks[labels].astype(np.uint8)
     # Specks in a row join into a long thin bar; the dots of i, ö and ü do not.
@@ -974,14 +990,199 @@ def erase_leaders(gray, height):
     bars = cv2.morphologyEx(dots, cv2.MORPH_CLOSE, np.ones((1, reach), np.uint8))
     _, bar_labels, bar_stats, _ = cv2.connectedComponentsWithStats(bars, 8)
     leaders = ((bar_stats[:, cv2.CC_STAT_WIDTH] >= 3 * height)
-               & (bar_stats[:, cv2.CC_STAT_HEIGHT] <= 0.6 * height))
+               & (bar_stats[:, cv2.CC_STAT_HEIGHT] <= 0.6 * height + 0.15 * bar_stats[:, cv2.CC_STAT_WIDTH]))
     leaders[0] = False
-    leader = (leaders[bar_labels] & (dots > 0)).astype(np.uint8)
+    return np.where(leaders[bar_labels] & (dots > 0), bar_labels, 0)
+
+
+def erase_leaders(gray, height):
+    """Turn dot leaders into paper. Tesseract reads them as garbage letters, and
+    in a table of contents loses the page numbers behind them."""
+    leader = (leader_dots(gray, height) > 0).astype(np.uint8)
     if not leader.any():
         return gray
     cleaned = gray.copy()
-    cleaned[cv2.dilate(leader, np.ones((5, 5), np.uint8)) > 0] = 255
+    halo = max(1, round(0.12 * height)) * 2 + 1
+    cleaned[cv2.dilate(leader, np.ones((halo, halo), np.uint8)) > 0] = 255
     return cleaned
+
+
+def text_baselines(gray, height):
+    """Chains of letters that sit on one line: a list of (x, bottom) point arrays."""
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink_mask(gray), 8)
+    x, y, w, h = (stats[1:, column].astype(np.float64) for column in range(4))
+    letters = (h >= 0.55 * height) & (h <= 2.6 * height) & (w <= 12 * height) & (w >= 0.1 * height)
+    x, y, w, h = x[letters], y[letters], w[letters], h[letters]
+    order = np.argsort(x)
+    x, y, w, h = x[order], y[order], w[order], h[order]
+    right, bottom = x + w, y + h
+    following = np.full(len(x), -1)
+    previous = {}
+    for index in range(len(x)):
+        # The nearest letter to the right that shares at least half its height.
+        start = index + 1
+        stop = np.searchsorted(x, right[index] + 2.5 * height, side="right")
+        if start >= stop:
+            continue
+        near = slice(start, stop)
+        overlap = np.minimum(bottom[index], bottom[near]) - np.maximum(y[index], y[near])
+        gap = x[near] - right[index]
+        fits = (overlap >= 0.5 * np.minimum(h[index], h[near])) & (gap >= -0.5 * height)
+        if not fits.any():
+            continue
+        best = start + int(np.argmin(np.where(fits, np.abs(gap), np.inf)))
+        rival = previous.get(best)
+        if rival is not None:
+            if abs(x[best] - right[rival]) <= abs(x[best] - right[index]):
+                continue
+            following[rival] = -1
+        previous[best], following[index] = index, best
+    lines = []
+    for index in range(len(x)):
+        if index in previous:
+            continue
+        chain = [index]
+        while following[chain[-1]] >= 0:
+            chain.append(following[chain[-1]])
+        chain = np.array(chain)
+        if len(chain) >= 8 and right[chain[-1]] - x[chain[0]] >= 10 * height:
+            lines.append((x[chain] + w[chain] / 2, bottom[chain]))
+    # A dot leader is a ruler somebody already drew along the line.
+    dots = leader_dots(gray, height)
+    rows, columns = np.nonzero(dots)
+    bars = dots[rows, columns]
+    for bar in np.unique(bars):
+        chosen = bars == bar
+        start, stop = columns[chosen].argmin(), columns[chosen].argmax()
+        # It runs from a title to a page number; rows of specks with no letter at
+        # either end are the weave of a tablecloth.
+        beside = [((np.abs(edge - bar_x) <= 2 * height) & (np.abs(bottom - bar_y) <= 0.6 * height)).any()
+                  for edge, bar_x, bar_y in ((right, columns[chosen][start], rows[chosen][start]),
+                                             (x, columns[chosen][stop], rows[chosen][stop]))]
+        if not any(beside):
+            continue
+        places = (columns[chosen] // max(1.0, height / 2)).astype(np.int64)
+        counts = np.bincount(places)
+        used = counts > 0
+        if used.sum() >= 8:
+            lines.append((np.bincount(places, columns[chosen])[used] / counts[used],
+                          np.bincount(places, rows[chosen])[used] / counts[used]))
+    return lines
+
+
+def fit_bend(lines, height):
+    """One smooth surface for all lines: how far each point of the page sank or
+    rose from where its line crosses the middle column. None without enough text."""
+    xs, ys = np.concatenate([line[0] for line in lines]), np.concatenate([line[1] for line in lines])
+    owner = np.repeat(np.arange(len(lines)), [len(line[0]) for line in lines])
+    box = xs.min(), xs.max(), ys.min(), ys.max()
+    powers = [(p, q) for p in range(1, FLATTEN_DEGREE[0] + 1) for q in range(FLATTEN_DEGREE[1] + 1)]
+
+    def terms(x, y):
+        u = (2 * np.clip(x, box[0], box[1]) - box[0] - box[1]) / max(1.0, box[1] - box[0])
+        v = (2 * np.clip(y, box[2], box[3]) - box[2] - box[3]) / max(1.0, box[3] - box[2])
+        return np.stack([u ** p * v ** q for p, q in powers], axis=-1)
+
+    matrix = terms(xs, ys)
+    weights = np.ones(len(xs))
+    for _ in range(12):
+        # Every line has its own unknown level; removing each line's weighted
+        # mean leaves only the shared bend to solve for.
+        total = np.bincount(owner, weights)
+        level = np.bincount(owner, weights * ys) / total
+        means = np.stack([np.bincount(owner, weights * column) / total for column in matrix.T], axis=1)
+        a, b = matrix - means[owner], ys - level[owner]
+        normal = a.T @ (a * weights[:, None]) + np.eye(len(powers)) * 1e-3 * len(xs)
+        bend = np.linalg.solve(normal, a.T @ (b * weights))
+        error = b - a @ bend
+        # Descenders and commas hang below the baseline: trust them less.
+        weights = 1 / np.maximum(1.0, (error / (0.12 * height)) ** 2)
+    return (lambda x, y: terms(x, y) @ bend), box
+
+
+def remap_rows(rgb, source):
+    """Move pixels up and down: `source` is a coarse grid of the rows to read from."""
+    tall, wide = rgb.shape[:2]
+    rows, columns = np.linspace(0, len(source) - 1, tall), np.linspace(0, source.shape[1] - 1, wide)
+    left = np.minimum(columns.astype(int), source.shape[1] - 2)
+    part = (columns - left).astype(np.float32)
+    flat = np.empty_like(rgb)
+    # In strips, because full-size maps of a 24 MP photo take 200 MB per worker.
+    for start in range(0, tall, 256):
+        strip = rows[start:start + 256]
+        top = np.minimum(strip.astype(int), len(source) - 2)
+        share = (strip - top)[:, None]
+        coarse = (source[top] * (1 - share) + source[top + 1] * share).astype(np.float32)
+        map_y = coarse[:, left] * (1 - part) + coarse[:, left + 1] * part
+        map_x = np.broadcast_to(np.arange(wide, dtype=np.float32), map_y.shape)
+        first = max(0, int(map_y.min()) - 3)
+        last = min(tall, int(map_y.max()) + 5)
+        flat[start:start + len(strip)] = cv2.remap(rgb[first:last], map_x.copy(), map_y - first,
+                                                  cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    return flat
+
+
+def flatten_page(rgb):
+    """Straighten the curved text lines of a book page. Returns the page and the
+    largest bend removed in letter heights, or the untouched page and 0."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    height = letter_height(gray)
+    if height is None:
+        return rgb, 0.0
+    scale = min(1.0, FLATTEN_LETTER_PX / height)
+    if scale < 1:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        height *= scale
+    lines = text_baselines(gray, height)
+    if len(lines) < 5:
+        return rgb, 0.0
+    tall, wide = gray.shape
+    bend, box = fit_bend(lines, height)
+    # Sample the surface on a coarse grid; it is far smoother than the letters.
+    columns = np.linspace(0, wide - 1, 65)
+    rows = np.linspace(0, tall - 1, 129)
+    grid_x, grid_y = np.meshgrid(columns, rows)
+    sunk = bend(grid_x, grid_y)
+    level = grid_y - sunk
+    inside = ((grid_x >= box[0]) & (grid_x <= box[1]) & (grid_y >= box[2]) & (grid_y <= box[3]))
+    # A straight tilt is no bend; Tesseract and the DOCX handle that already.
+    tilt = np.polyfit(grid_x[inside], sunk[inside], 1)
+    strength = float(np.abs(sunk - np.polyval(tilt, grid_x))[inside].max()) / height
+    if strength < FLATTEN_LEAST_BEND or np.diff(level, axis=0).min() <= 0.3 * (rows[1] - rows[0]):
+        return rgb, 0.0
+    source = np.stack([np.interp(rows, level[:, column], rows) for column in range(len(columns))], axis=1)
+    return remap_rows(rgb, source / scale), strength
+
+
+def solid_bullets(gray, height, words):
+    """Filled squares and dots that open a list item. Tesseract takes a column of
+    them for a picture and drops it, or reads each as an 'm'."""
+    if not words:
+        return words
+    _, ink = cv2.threshold(gray, 110, 1, cv2.THRESH_BINARY_INV)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    wide, tall = stats[:, cv2.CC_STAT_WIDTH], stats[:, cv2.CC_STAT_HEIGHT]
+    solid = ((np.minimum(wide, tall) >= 0.4 * height) & (np.maximum(wide, tall) <= 1.3 * height)
+             & (np.maximum(wide, tall) <= 1.3 * np.minimum(wide, tall))
+             & (stats[:, cv2.CC_STAT_AREA] >= 0.75 * wide * tall))
+    solid[0] = False
+    h, w = gray.shape
+    for left, top, width, tall in stats[solid][:, :4] / (w, h, w, h):
+        right, middle, letter = left + width, top + tall / 2, height / w
+        # Words on this row, by the gap between the glyph and the word.
+        row = [word for word in words if word[2] <= middle <= word[2] + word[4]]
+        covering = [word for word in row if word[1] < right and word[1] + word[3] > left]
+        if any(len(word[0]) > 2 for word in covering):
+            continue
+        after = [word for word in row if 0.3 * letter <= word[1] - right <= 4 * letter]
+        before = [word for word in row if word not in covering and 0 <= left - word[1] - word[3] <= 3 * letter]
+        if not after or before:
+            continue
+        line = min(after, key=lambda word: word[1])[5]
+        words = [word for word in words if word not in covering]
+        place = next(index for index, word in enumerate(words) if word[5] == line)
+        words.insert(place, ("■", float(left), float(top), float(width), float(tall), line))
+    return words
 
 
 def photo_quality(rgb, megapixels):
@@ -1134,6 +1335,12 @@ def process_page(index, path, label, args, messages):
         else:
             halves = [rgb[:, :gutter].copy(), rgb[:, gutter:].copy()]
             status += "; " + say("split at the gutter")
+    if args.dewarp:
+        flattened = [flatten_page(half) for half in halves]
+        halves = [half for half, _ in flattened]
+        strongest = max(strength for _, strength in flattened)
+        if strongest:
+            messages.append(say("Curved lines straightened (up to {bend:.1f} letter heights).", bend=strongest))
     images = [finish_page(half, args) for half in halves]
     if args.debug_dir:
         messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, images, args)))
@@ -1214,6 +1421,7 @@ def recognize_words(image, args, effective_dpi):
     # garbage, and shrunken messenger photos run their letters together.
     with image.convert("L") as gray:
         height = letter_height(np.asarray(gray))
+    pixels, letters = None, None
     scale = min(2.0, max(1.0, 300 / effective_dpi))
     if height is not None and height > OCR_LETTER_PX:
         scale = max(0.25, OCR_LETTER_PX / height)
@@ -1230,11 +1438,17 @@ def recognize_words(image, args, effective_dpi):
         if args.ocr_preprocess == "scan" and args.mode not in ("scan", "bw"):
             recognition = Image.fromarray(scan_image(np.asarray(image.convert("RGB"))))
         if height is not None:
+            # Leaders are looked for at reading size: at 38 px a dot is a soft
+            # blot that melts into its neighbors and the paper's grain.
             with recognition.convert("L") as gray:
-                cleaned = erase_leaders(np.asarray(gray), height)
+                pixels = np.asarray(gray)
+                if size != recognition.size:
+                    pixels = np.asarray(gray.resize(size, getattr(Image, "Resampling", Image).LANCZOS))
+                letters = height * scale
+                pixels = erase_leaders(pixels, letters)
             if recognition is not image:
                 recognition.close()
-            recognition = Image.fromarray(cleaned)
+            recognition = Image.fromarray(pixels)
         try:
             if size == recognition.size:
                 recognition.save(path, format="PPM")
@@ -1281,6 +1495,8 @@ def recognize_words(image, args, effective_dpi):
         line = tuple(row[key] for key in ("page_num", "block_num", "par_num", "line_num"))
         words.append((text, left / size[0], top / size[1],
                       (right - left) / size[0], (bottom - top) / size[1], line))
+    if pixels is not None:
+        words = solid_bullets(pixels, letters, words)
     return words
 
 
@@ -1725,7 +1941,37 @@ def page_paragraphs(words, size):
                        "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
                        "left": left, "first": first, "before": paragraph["before"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
+    mend_section_numbers(result)
     return result
+
+
+def mend_section_numbers(paragraphs):
+    """Tesseract drops the tiny dot of '6.3' in a table of contents. Put it back
+    where the neighbors vouch for it: between 6.2 and 6.4, '63' can only be 6.3."""
+    if sum(any(tab[2] == "dot" for tab in paragraph["tabs"]) for paragraph in paragraphs) < 3:
+        return
+    rows = [(paragraph, re.match(r"(\d{1,2}\.\d{1,2}|\d{2,4})(?=\t)", paragraph["text"]))
+            for paragraph in paragraphs]
+    rows = [[paragraph, match.group(1), None] for paragraph, match in rows if match]
+    for row in rows:
+        if "." in row[1]:
+            row[2] = tuple(int(part) for part in row[1].split("."))
+    # Down the page from a number that kept its dot, then up.
+    for direction in (1, -1):
+        known = None
+        for row in rows[::direction]:
+            if row[2] is None and known is not None:
+                for cut in range(1, len(row[1])):
+                    chapter, section = int(row[1][:cut]), int(row[1][cut:])
+                    step = (section - known[1]) * direction
+                    if row[1][cut] != "0" and (
+                            (chapter == known[0] and 1 <= step <= 3)
+                            or (direction == 1 and chapter == known[0] + 1 and 1 <= section <= 3)
+                            or (direction == -1 and chapter == known[0] - 1 and known[1] == 1)):
+                        row[2] = (chapter, section)
+                        row[0]["text"] = f"{chapter}.{section}" + row[0]["text"][len(row[1]):]
+                        break
+            known = row[2] or known
 
 
 def docx_paragraph(paragraph, page_break=False):

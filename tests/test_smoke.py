@@ -14,8 +14,12 @@ import unittest
 from xml.etree import ElementTree
 import zipfile
 
+import numpy as np
+from PIL import Image
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import make_document_photo, make_lit_desk_photo, make_photo, make_spread_photo  # noqa: E402
+from synthetic import (make_curved_photo, make_document_photo, make_lit_desk_photo, make_page,  # noqa: E402
+                       make_photo, make_spread_photo)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
@@ -239,6 +243,31 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertNotIn("ghost", texts[1])
         self.assertIn("haunted rectangle", texts[2])
         self.assertIn("0001-spread-page-2.jpg", [p.name for p in debug.iterdir()])
+
+    def test_curved_pages_are_straightened_and_flat_ones_left_alone(self):
+        lines = [f"Line {number} of the haunted book bends down into the spine" for number in range(10, 38)]
+        photo = make_curved_photo(self.work / "curved.png", lines)
+        result = self.run_script("--ocr-lang", "eng", "--debug-dir", self.work / "flat", "--no-auto-crop",
+                                 "-o", self.work / "flat.pdf", photo)
+        self.assertIn("Kavisli satırlar düzleştirildi", result.stderr)
+        text = " ".join(page_text(self.work / "flat.pdf").split())
+        self.assertGreaterEqual(sum(line in text for line in lines), 26)
+
+        def tilt_of_last_line(name):
+            page = np.asarray(Image.open(self.work / name / "0001-curved-page.jpg").convert("L")) < 128
+            bottom = page[1450:]
+            ends = [np.flatnonzero(bottom[:, part].any(axis=1))[-1] for part in (slice(90, 400), slice(850, 1240))]
+            return abs(int(ends[1]) - int(ends[0]))
+
+        self.assertLessEqual(tilt_of_last_line("flat"), 12)
+        result = self.run_script("--no-dewarp", "--no-ocr", "--debug-dir", self.work / "bent", "--no-auto-crop",
+                                 "-o", self.work / "bent.pdf", photo)
+        self.assertNotIn("düzleştirildi", result.stderr)
+        self.assertGreater(tilt_of_last_line("bent"), 20)
+        flat = self.work / "flat.png"
+        make_page(lines).save(flat)
+        result = self.run_script("--no-ocr", "--no-auto-crop", "-o", self.work / "same.pdf", flat)
+        self.assertNotIn("düzleştirildi", result.stderr)
 
     def test_docx_rebuilds_headings_paragraphs_lists_and_contents(self):
         photo = make_document_photo(self.work / "page.png")

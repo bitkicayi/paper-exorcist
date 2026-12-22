@@ -3,7 +3,7 @@
 i wanted a pdf. my phone offered a haunted rectangle.
 
 so i put python inside a bash script and told the shadows to find a job.
-it crops document photos, corrects perspective, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text, or retypes the page into a word document you can edit.
+it crops document photos, corrects perspective, flattens curved book pages, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text, or retypes the page into a word document you can edit.
 it comes with a man page, tab completion and two languages, because even exorcists need documentation.
 
 ![a tilted, shadowed photo of a page next to the clean pdf page it became](docs/demo.jpg)
@@ -137,6 +137,8 @@ photos and drawings stay behind for now, and the docx is only as good as the ocr
 
 **`--split` left a spread in one piece.** it cuts where the binding casts a shadow, so a book scanned perfectly flat has no fold to find. it says so in a warning instead of guessing, because a table of contents also has a quiet column and nobody wants it cut in half. crop each page with `--crop` instead.
 
+**the book refused to lie flat.** it doesn't have to anymore: lines that bend towards the spine are straightened, picture and all, and the log says by how much. it needs at least five lines of text to know which way is straight. if a drawing on such a page comes out stretched, `--no-dewarp` lets the page keep its curves.
+
 **the page came out sideways.** add `--rotate auto`. pages with very little text keep their orientation, because guessing is how hauntings start. `--rotate 90` when you know better.
 
 **ocr wrote "Satir" instead of "Satır".** tesseract is still learning turkish. aren't we all. use `--ocr-lang tur` for turkish-only pages; blur, handwriting and tiny text stay hard.
@@ -145,7 +147,7 @@ photos and drawings stay behind for now, and the docx is only as good as the ocr
 
 **one bad photo killed the whole zip.** `--keep-going` skips it, including damaged zips and damaged files inside them, finishes the pdf and exits with `2` so scripts can tell. a mistyped path or a `--zip-max-*` limit still stops the run, and `--strict` refuses to share a command with it.
 
-**half the words are missing.** the photo is the usual suspect, and the log will say so: tiny letters and blur each get a warning, and a count at the end. whatsapp shrinks photos to about 0.8 megapixels; send them as a document instead. keep the whole page in frame, the hand out of it, the book as flat as it allows, and the purple gaming light off. ocr reads letters, not vibes.
+**half the words are missing.** the photo is the usual suspect, and the log will say so: tiny letters and blur each get a warning, and a count at the end. whatsapp shrinks photos to about 0.8 megapixels; send them as a document instead. keep the whole page in frame, the hand out of it, and the purple gaming light off. ocr reads letters, not vibes.
 
 **tab does nothing, or `man` says no manual entry.** open a new terminal first. tab needs the `bash-completion` package (ubuntu has it unless someone removed it) and the default `make install`; with another `PREFIX`, point `XDG_DATA_DIRS` at it. `man` finds the page through `~/.local/bin` being in your `PATH`.
 

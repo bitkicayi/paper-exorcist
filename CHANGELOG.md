@@ -4,11 +4,14 @@ the rectangle's medical history.
 
 ## 1.8.0
 
+- curved book pages lie down. the lines of text (and the dot leaders, which are rulers somebody already drew) are traced, one smooth surface is fitted through all of them, and the page is unrolled along it, picture included. on four hand-transcribed photos of a real book, the words that reached the docx in the right order went from 65% to 97%, together with the ocr fixes below. flat pages are left exactly as they were, and `--no-dewarp` leaves everything curved.
+- square bullets are found by looking at the picture, because tesseract takes a column of `■` for a drawing and drops it.
+- a table of contents gets its lost dots back: `63` between 6.2 and 6.4 becomes `6.3`. only when the neighbors agree.
 - `-o notes.docx` retypes the photos into an editable word document instead of a pdf: paragraphs with their wrapped lines joined and hyphenated words glued back, headings (word's own, so they show up in the navigation pane), bulleted lists with hanging indents, and tables of contents with dot leaders and right-aligned page numbers. indents snap to each other, so what was crooked in the photo comes out straight. one page per photo.
 - garbage tesseract reads from dot leaders is thrown away; every real word stays. on the book photos that started this, 99.8% of the recognized words made it into the document, and what didn't was leader soup.
 - photos and drawings are left out for now. a docx needs ocr, so `--no-ocr` refuses it.
 - the `-o` placeholder is now `FILE`, since it isn't always a pdf.
-- ocr on big photos got better. tesseract stumbles on letters 40 px tall, so large text is now shrunk to about 12 px before reading (small text is still enlarged as before), and dot leaders are erased from the copy it reads. on 12 mp photos of a table of contents, the titles went from garbage to readable and most page numbers came back.
+- ocr on big photos got better. tesseract stumbles on letters 40 px tall, so large text is now shrunk to about 15 px before reading (small text is still enlarged as before), and dot leaders are erased from the copy it reads, even when a soft photo melted the dots together. on 12 mp photos of a table of contents, the titles went from garbage to readable and most page numbers came back.
 - fixed: the small-text warning counted the dots of a table of contents as letters and called 45 px text 7 px, with a blur warning on top.
 - heic from newer iphones works: when the `pillow-heif` python package is installed it decodes them, since ubuntu 22.04's heif-convert refuses them with `Too many auxiliary image references`. without it, that error now says what to install.
 

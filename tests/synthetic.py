@@ -69,6 +69,18 @@ def make_photo(path, lines, rotate=0, quality=90):
     return path
 
 
+def make_curved_photo(path, lines, bend=70):
+    """A book page arching towards its spine: the lines sag at the right end,
+    more so at the bottom of the page."""
+    page = np.asarray(make_page(lines))
+    h, w = page.shape[:2]
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    sag = bend * (x / w) ** 3 * (0.4 + 0.6 * y / h)
+    curved = cv2.remap(page, x, y - sag, cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT, borderValue=(255,) * 3)
+    Image.fromarray(curved).save(path)
+    return path
+
+
 def make_document_photo(path):
     """A page with what a text export must rebuild: a heading, a justified paragraph
     with an indented first line and a hyphenated word, a bulleted list and a table

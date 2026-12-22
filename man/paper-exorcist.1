@@ -107,6 +107,12 @@ A photo without such a fold, a single page for instance, stays whole with a
 warning, so a zip mixing spreads and single pages is fine.
 Two\-column pages photographed in a shadow could be mistaken for a spread.
 .TP
+.B \-\-no\-dewarp
+Leave curved book pages curved.
+By default the lines of text are traced, and a page whose lines bend towards
+the spine is straightened, picture included; flat pages are not touched.
+Try this option if a drawing on a curved page comes out stretched.
+.TP
 .BI \-\-min\-area " RATIO"
 Smallest share of the image a page must cover to count as one, 0.01 up to
 (not including) 0.95.
