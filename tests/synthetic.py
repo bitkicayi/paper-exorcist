@@ -45,6 +45,47 @@ def make_figure_page(path):
     return path
 
 
+def make_table_page(path):
+    """A table with a title across it, rows without rules, and one with wrapped and merged cells."""
+    page = make_page(["The tables below hold what was counted last year by hand,", "and nobody has checked any of the numbers since."])
+    draw = ImageDraw.Draw(page)
+    font = ImageFont.truetype(FONT, 30)
+
+    def write(x, y, text):
+        draw.text((x, y), text, fill="black", font=font)
+
+    def rule(*ends):
+        draw.line(ends, fill="black", width=3)
+
+    write(320, 258, "TABLE 1 Harbor traffic")
+    rows = [("Port", "Ships", "Cranes"), ("Bergen", "4811", "12"), ("Cadiz", "9.5", "7"), ("Genoa", "307", "25"),
+            ("Izmir", "6240", "31")]
+    for i, row in enumerate(rows):
+        for right, word in zip((None, 780, 980), row):
+            write(320 if right is None else right - 20 - draw.textlength(word, font=font), 310 + i * 48 + 12 * (i > 0), word)
+    for y in (250, 302, 356, 560):
+        rule(300, y, 980, y)
+    for x in (300, 980):
+        rule(x, 250, x, 560)
+    for x in (560, 780):
+        rule(x, 302, x, 560)
+
+    cells = [("Kind", "What it means"), ("Fruit", "Whatever grows on trees and falls down"), ("", "Also berries"),
+             ("Stone", "Everything else")]
+    for i, (kind, meaning) in enumerate(cells):
+        top = 700 + 100 * i
+        write(170, top + 12, kind)
+        write(420, top + 8, meaning)
+        if i == 1:
+            write(420, top + 50, "when nobody is looking")
+        rule(400 if i == 2 else 150, top, 1090, top)
+    rule(150, 1100, 1090, 1100)
+    for x in (150, 400, 1090):
+        rule(x, 700, x, 1100)
+    page.save(path)
+    return path
+
+
 def make_lit_desk_photo(path, lines, desk=(255, 100, 255), quality=90):
     """A page with a strip of desk right above it, as bright as the paper.
 

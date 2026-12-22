@@ -33,6 +33,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import warnings
 import zipfile
 from xml.sax.saxutils import escape as xml_escape
@@ -325,6 +326,8 @@ TURKISH = {
         ".docx içindeki formülleri denkleme çevirme, OCR'ın okuduğu gibi bırak",
     "Leave drawings and photographs out of a .docx":
         ".docx dosyasına çizimleri ve fotoğrafları koyma",
+    "Tables: {count} rebuilt":
+        "Tablolar: {count} tanesi yeniden kuruldu",
     "Figures: {count} placed in the document":
         "Şekiller: {count} tanesi belgeye yerleştirildi",
     "Formulas: {count} turned into equations":
@@ -490,6 +493,7 @@ def arguments():
                         help=say("Leave drawings and photographs out of a .docx"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
                         help=say("Show the version and exit"))
+    parser.set_defaults(tables=False)
     args = parser.parse_args()
     if not math.isfinite(args.min_area) or not 0.01 <= args.min_area < 0.95:
         parser.error(say("--min-area must be between 0.01 and 0.95 (0.95 excluded)."))
@@ -1558,6 +1562,24 @@ def run_tesseract(path, args, psm, dpi):
         yield text, left, top, width, height, line, confidence
 
 
+def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5):
+    """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
+    # All of them on one sheet, a line each, so that Tesseract starts only once.
+    step, margin = round(3.5 * letter), round(2 * letter)
+    sheet = np.full((step * len(patches) + 2 * margin, max(p[2] - p[0] for p in patches) + 2 * margin), 255, np.uint8)
+    for i, (x0, y0, x1, y1) in enumerate(patches):
+        sheet[margin + i * step:margin + i * step + y1 - y0, margin:margin + x1 - x0] = pixels[y0:y1, x0:x1]
+    path = Path(directory) / "pieces.pnm"
+    sheet = cv2.resize(sheet, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
+    Image.fromarray(sheet).save(path, format="PPM")
+    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi):
+        x, y, width, height = (side / zoom for side in box)
+        i = int((y + height / 2 - margin + 0.5 * letter) // step)
+        if 0 <= i < len(patches):
+            yield (i, text, max(0, x - margin + patches[i][0]), max(0, y - margin - i * step + patches[i][1]),
+                   width, height, confidence)
+
+
 def overlooked_words(pixels, letter, words, args, dpi, directory):
     """Read what Tesseract skipped. In a table of contents it drops whole columns of
     page numbers and lone chapter digits that it reads well when shown by themselves."""
@@ -1592,43 +1614,315 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
     if not patches:
         return []
     patches = patches[:300]
-    # All of them on one sheet, a line each, so that Tesseract starts only once.
-    step, margin = round(3.5 * letter), round(2 * letter)
-    sheet = np.full((step * len(patches) + 2 * margin, max(p[2] - p[0] for p in patches) + 2 * margin), 255, np.uint8)
-    for i, (x0, y0, x1, y1) in enumerate(patches):
-        sheet[margin + i * step:margin + i * step + y1 - y0, margin:margin + x1 - x0] = pixels[y0:y1, x0:x1]
-    path = Path(directory) / "overlooked.pnm"
-    sheet = cv2.resize(sheet, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-    Image.fromarray(sheet).save(path, format="PPM")
     found = []
-    for text, *box, _, confidence in run_tesseract(path, args, 6, 1.5 * dpi):
-        x, y, width, height = (side / 1.5 for side in box)
-        i = int((y + height / 2 - margin + 0.5 * letter) // step)
+    for i, text, x, y, width, height, confidence in read_patches(patches, pixels, letter, args, dpi, directory):
         # Alone on its line, a narrow stroke is the number 1. Any other lone letter is
         # far more often a bullet, a pointing hand or a smudge.
         text = "1" if text in ("l", "I", "|") else text
-        if (confidence < (50 if text.rstrip(".,)").isdigit() else 60) or height > 2.2 * letter or not 0 <= i < len(patches)
+        if (confidence < (50 if text.rstrip(".,)").isdigit() else 60) or height > 2.2 * letter
                 or not re.search(r"\d|\w{3}|\w\)", text)):
             continue
-        x0, y0, _, _ = patches[i]
-        found.append((text, max(0, x - margin + x0) / columns, max(0, y - margin - i * step + y0) / rows,
-                      width / columns, height / rows, (OVERLOOKED, str(i), "0", "0")))
+        found.append((text, x / columns, y / rows, width / columns, height / rows, (OVERLOOKED, str(i), "0", "0")))
     return found
 
 
-def find_figures(rgb, words, formulas=()):
+def reading_view(rgb):
+    """The page with letters about OCR_LETTER_PX tall: (colors, cleaned gray, letter height, scale)."""
+    height = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    if height is None:
+        return None
+    scale = min(1.0, OCR_LETTER_PX / height)
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter = height * scale
+    return small, erase_rim(erase_leaders(scan_image(small), letter), letter), letter, scale
+
+
+def ruled_lines(ink, letter, upright):
+    """Straight rules as [position at 0, slope, start, end], broken ones joined."""
+    if upright:
+        ink = ink.T
+    # A rule may climb a little; made thicker, it still holds long level runs.
+    thick = cv2.dilate(ink, np.ones((3, 1), np.uint8))
+    runs = cv2.morphologyEx(thick, cv2.MORPH_OPEN, np.ones((1, round((2.5 if upright else 4) * letter)), np.uint8))
+    runs = cv2.dilate(runs, np.ones((3, 3), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(runs, 8)
+    pieces = []
+    for i in range(1, count):
+        x, y, wide, tall, _ = stats[i]
+        if tall > 0.6 * letter + 0.04 * wide:
+            continue
+        ys, xs = np.nonzero(labels[y:y + tall, x:x + wide] == i)
+        slope, offset = np.polyfit(xs + x, ys + y, 1) if wide > 6 * letter else (0.0, float(ys.mean() + y))
+        pieces.append([float(offset), float(slope), int(x), int(x + wide)])
+    lines = []
+    for piece in sorted(pieces, key=lambda piece: piece[2]):
+        for line in lines:
+            joint = (line[3] + piece[2]) / 2
+            # Over a short break only: a drawing further down may happen to line up.
+            if piece[2] - line[3] < 3 * letter and abs(
+                    line[0] + line[1] * joint - piece[0] - piece[1] * joint) < 0.5 * letter:
+                # Keep the fit of the longer one.
+                if piece[3] - piece[2] > line[3] - line[2]:
+                    line[:2] = piece[:2]
+                line[3] = max(line[3], piece[3])
+                break
+        else:
+            lines.append(piece)
+    return lines
+
+
+def find_tables(view, words, formulas, args, dpi):
+    """Ruled tables: {"box" in page fractions, "columns" widths, "rows" of cells, "words" inside}.
+
+    The rules give the columns and the bands; where a band holds several rows
+    without rules between them, the lines of text tell them apart.
+    """
+    _, clean, letter, _ = view
+    rows, columns = clean.shape
+    ink = (clean < 190).astype(np.uint8)
+    across, down = ruled_lines(ink, letter, False), ruled_lines(ink, letter, True)
+    if len(across) < 2 or not down:
+        return []
+    drawing = np.zeros((rows, columns), np.uint8)
+    for lines, upright in ((across, False), (down, True)):
+        for offset, slope, start, end in lines:
+            ends = [(start, round(offset + slope * start)), (end, round(offset + slope * end))]
+            cv2.line(drawing, *(point[::-1] if upright else point for point in ends), 1, 3)
+    reach = max(3, round(0.8 * letter)) | 1
+    _, groups = cv2.connectedComponents(cv2.dilate(drawing, np.ones((reach, reach), np.uint8)), connectivity=8)
+
+    def group_of(line, upright):
+        middle = (line[2] + line[3]) // 2
+        place = int(np.clip(round(line[0] + line[1] * middle), 0, (columns if upright else rows) - 1))
+        return groups[(middle, place) if upright else (place, middle)]
+
+    # Without its rules, the page is text only.
+    bare = np.where(clean > 215, 255, clean).astype(np.uint8)
+    bare[cv2.dilate(drawing, np.ones((5, 5), np.uint8)) > 0] = 255
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((bare < 170).astype(np.uint8), 8)
+    # What shines through from the back of the sheet has no really dark spot.
+    darkest = np.full(count, 255, np.uint8)
+    np.minimum.at(darkest, labels.ravel(), bare.ravel())
+    marks = [(x, y, wide, tall, x + wide / 2, y + tall / 2)
+             for (x, y, wide, tall, area), dark in zip(stats[1:].tolist(), darkest[1:].tolist()) if area >= 4 and dark < 125]
+    found = []
+    for group in range(1, groups.max() + 1):
+        table = table_grid([line for line in across if group_of(line, False) == group],
+                           [line for line in down if group_of(line, True) == group], marks, letter)
+        if table:
+            found.append(table)
+    if found:
+        read_cells(found, bare, letter, words, formulas, args, dpi)
+    for table in found:
+        x0, y0, x1, y1 = table["box"]
+        table["words"] = [i for i, (_, x, y, w, h, _) in enumerate(words)
+                          if x0 <= (x + w / 2) * columns <= x1 and y0 <= (y + h / 2) * rows <= y1]
+        table["box"] = x0 / columns, y0 / rows, x1 / columns, y1 / rows
+    return found
+
+
+def table_grid(across, down, marks, letter):
+    """The cells of one ruled table, or None when the rules are a frame or a drawing."""
+    if len(across) < 2 or not down or len(across) + len(down) < 4:
+        return None
+    x0, x1 = min(line[2] for line in across), max(line[3] for line in across)
+    y0, y1 = min(line[2] for line in down), max(line[3] for line in down)
+    middle_x, middle_y = (x0 + x1) / 2, (y0 + y1) / 2
+
+    def borders(lines, middle, low, high):
+        lines = sorted(lines, key=lambda line: line[0] + line[1] * middle)
+        merged = []
+        for line in lines:
+            place = line[0] + line[1] * middle
+            if merged and place - (merged[-1][0][0] + merged[-1][0][1] * middle) < 0.9 * letter:
+                merged[-1].append(line)
+            else:
+                merged.append([line])
+        # Open sides: the rules across end where the table does.
+        if merged[0][0][0] + merged[0][0][1] * middle - low > 1.5 * letter:
+            merged.insert(0, [[low, 0.0, 0, 0]])
+        if high - merged[-1][0][0] - merged[-1][0][1] * middle > 1.5 * letter:
+            merged.append([[high, 0.0, 0, 0]])
+        return merged
+
+    ys, xs = borders(across, middle_x, y0, y1), borders(down, middle_y, x0, x1)
+    if len(xs) < 3:
+        return None
+
+    def at(border, where):
+        return border[0][0] + border[0][1] * where
+
+    def drawn(border, start, end):
+        """How much of this stretch the rule runs along."""
+        return sum(max(0, min(end, line[3]) - max(start, line[2])) for line in border) / max(1, end - start)
+
+    top, bottom, left, right = at(ys[0], middle_x), at(ys[-1], middle_x), at(xs[0], middle_y), at(xs[-1], middle_y)
+    inside = [mark for mark in marks if left - letter < mark[4] < right + letter and top < mark[5] < bottom]
+    glyphs = [mark for mark in inside if 0.5 * letter <= mark[3] <= 2.2 * letter]
+    big = [mark for mark in inside if mark[3] > 2.2 * letter or mark[2] > 12 * letter]
+    if len(glyphs) < 4 or len(big) > 0.05 * len(glyphs):
+        return None
+    bands, width = len(ys) - 1, len(xs) - 1
+    # What stands in each cell of the rules' grid, line by line.
+    held = {}
+    for mark in inside:
+        band = next((i for i in range(bands) if at(ys[i], mark[4]) <= mark[5] < at(ys[i + 1], mark[4])), None)
+        column = next((i for i in range(width) if at(xs[i], mark[5]) <= mark[4] < at(xs[i + 1], mark[5])), None)
+        if band is not None and column is not None:
+            held.setdefault((band, column), []).append(mark)
+    grid, above_single = [], False
+    for band in range(bands):
+        # A cell spans the columns no rule separates.
+        cells = []
+        start, end = at(ys[band], middle_x), at(ys[band + 1], middle_x)
+        for column in range(width):
+            if column and drawn(xs[column], start, end) < 0.3:
+                cells[-1]["span"] += 1
+            else:
+                cells.append({"column": column, "span": 1})
+        lines = {}
+        for number, cell in enumerate(cells):
+            cell["x0"] = at(xs[cell["column"]], (start + end) / 2)
+            cell["x1"] = at(xs[cell["column"] + cell["span"]], (start + end) / 2)
+            glyphs_here = [m for c in range(cell["column"], cell["column"] + cell["span"]) for m in held.get((band, c), ())]
+            texts = []
+            # Letters make the lines; dots, commas and accents join the nearest one.
+            tall = [mark for mark in glyphs_here if mark[3] >= 0.65 * letter]
+            for mark in sorted(tall or [mark for mark in glyphs_here if mark[2] >= 0.4 * letter], key=lambda mark: mark[5]):
+                if texts and mark[5] - statistics.median(m[5] for m in texts[-1]["marks"]) < 0.7 * letter:
+                    texts[-1]["marks"].append(mark)
+                else:
+                    texts.append({"marks": [mark]})
+            for text in texts:
+                text["mid"] = statistics.median(mark[5] for mark in text["marks"])
+            for mark in glyphs_here if tall else ():
+                if mark[3] < 0.65 * letter:
+                    nearest = min(texts, key=lambda text: abs(text["mid"] - mark[5]))
+                    if abs(nearest["mid"] - mark[5]) < 1.2 * letter:
+                        nearest["marks"].append(mark)
+            for text in texts:
+                text["x0"], text["x1"] = min(m[0] for m in text["marks"]), max(m[0] + m[2] for m in text["marks"])
+                text["y0"], text["y1"] = min(m[1] for m in text["marks"]), max(m[1] + m[3] for m in text["marks"])
+                gaps = sorted(text["marks"])
+                text["first"] = next((b[0] for a, b in zip(gaps, gaps[1:])
+                                      if b[0] - a[0] - a[2] > 0.45 * letter), text["x1"]) - text["x0"]
+                lines.setdefault(number, []).append(text)
+        # The same line of text across the cells.
+        levels = []
+        for number, texts in lines.items():
+            for text in texts:
+                level = next((level for level in levels if abs(level["mid"] - text["mid"]) < 0.7 * letter), None)
+                if level is None:
+                    levels.append(level := {"mid": text["mid"], "texts": {}})
+                level["texts"].setdefault(number, []).append(text)
+        levels.sort(key=lambda level: level["mid"])
+        # A line starts a new row unless all of it only wraps the line above.
+        entries = []
+        split = len(levels) > 2 or bands <= 2
+        for i, level in enumerate(levels):
+            wraps = i > 0 and all(
+                number in levels[i - 1]["texts"]
+                and levels[i - 1]["texts"][number][-1]["x1"] + 0.5 * letter + texts[0]["first"] > cells[number]["x1"] - 0.8 * letter
+                for number, texts in level["texts"].items())
+            if entries and (wraps or not split):
+                entries[-1].append((level, wraps))
+            else:
+                entries.append([(level, False)])
+        above = grid[-1] if grid else []
+        single = len(entries) <= 1
+        for i, entry in enumerate(entries or [[]]):
+            grid.append([{
+                "span": cell["span"], "column": cell["column"], "x0": cell["x0"], "x1": cell["x1"],
+                "lines": [(text, wraps) for level, wraps in entry for text in level["texts"].get(number, ())],
+                "top": i == 0 and drawn(ys[band], cell["x0"], cell["x1"]) > 0.6,
+                "bottom": i == max(0, len(entries) - 1) and drawn(ys[band + 1], cell["x0"], cell["x1"]) > 0.6,
+                "left": drawn(xs[cell["column"]], start, end) > 0.6,
+                "right": drawn(xs[cell["column"] + cell["span"]], start, end) > 0.6,
+                "merged": False,
+            } for number, cell in enumerate(cells)])
+        # Where the rule above stops short of a cell, it goes on from the one above.
+        gaps = [drawn(ys[band], cell["x0"], cell["x1"]) < 0.2 for cell in cells]
+        if band and single and above_single and not all(gaps):
+            for cell, gap in zip(grid[-1], gaps):
+                upper = next((other for other in above if (other["column"], other["span"]) == (cell["column"], cell["span"])), None)
+                if gap and upper:
+                    cell["merged"] = True
+                    first = upper.get("first", upper)
+                    cell["first"] = first
+                    first["lines"] += cell["lines"]
+                    cell["lines"] = []
+        above_single = single
+    cells = [cell for row in grid for cell in row if not cell["merged"]]
+    filled = [cell for cell in cells if cell["lines"]]
+    if len(grid) < 2 or len(filled) < 0.4 * len(cells) or len({cell["column"] for cell in filled}) < 2:
+        return None
+    return {"box": (left, top, right, bottom), "rows": grid,
+            "columns": [at(b, middle_y) - at(a, middle_y) for a, b in zip(xs, xs[1:])], "letter": letter}
+
+
+def read_cells(tables, bare, letter, words, formulas, args, dpi):
+    """Read every line of every cell by itself: without its rules and neighbors
+    Tesseract makes fewer mistakes, and it no longer skips lone letters."""
+
+    def spelled(text):
+        """The formulas in it as plain letters, commands and all."""
+        def letters(mark):
+            number = ord(mark.group()) - FORMULA_MARK
+            latex = formulas[number][2] if number < len(formulas) else ""
+            return re.sub(r"\\(?:math|text)[a-z]*|\\[a-z]*style|\\(?:rm|bf|it|sf|tt)\b|[\s{}~]", "", latex).lstrip("_^")
+        return FORMULA_MARKS.sub(letters, text)
+
+    def bald(text):
+        return "".join(ch for ch in unicodedata.normalize("NFD", text.replace("ı", "i")) if not unicodedata.combining(ch))
+
+    rows, columns = bare.shape
+    lines = [line for table in tables for row in table["rows"] for cell in row for line, _ in cell["lines"]]
+    pad = max(2, round(0.4 * letter))
+    patches = [(max(0, line["x0"] - pad), max(0, line["y0"] - pad), min(columns, line["x1"] + pad), min(rows, line["y1"] + pad))
+               for line in lines]
+    again = [[] for _ in lines]
+    with tempfile.TemporaryDirectory(prefix="paper-exorcist-ocr-") as directory:
+        for i, text, *_, confidence in read_patches(patches, bare, letter, args, dpi, directory, zoom=2):
+            again[i].append((text, confidence))
+    # What the whole page gave, each word to the line nearest to it.
+    before = [[] for _ in lines]
+    for word in words:
+        x, y = (word[1] + word[3] / 2) * columns, (word[2] + word[4] / 2) * rows
+        near = [(abs((y0 + y1) / 2 - y), i) for i, (x0, y0, x1, y1) in enumerate(patches) if x0 <= x <= x1 and y0 <= y <= y1]
+        if near:
+            before[min(near)[1]].append(word)
+    for line, reading, known in zip(lines, again, before):
+        known = " ".join(word[0] for word in sorted(known, key=lambda word: word[1]))
+        plain = spelled(known)
+        text = " ".join(text for text, _ in reading)
+        sure = min((confidence for _, confidence in reading), default=0)
+        letters = sum(ch.isalpha() for ch in plain)
+        if FORMULA_MARKS.search(known) and re.search(r"[^\w\s.,()-]", plain):
+            line["text"] = known  # a formula worth the name
+        elif bald(plain) == bald(text):
+            line["text"] = max(plain, text, key=lambda text: len(unicodedata.normalize("NFD", text)) + text.count("ı"))
+        elif letters >= 6 and letters >= 0.6 * len(plain) and len(plain) >= 0.7 * len(text):
+            line["text"] = plain  # words read well among other words; numbers do better alone
+        elif sure >= 75 or (sure >= 30 and not plain):
+            line["text"] = text
+        else:
+            line["text"] = plain
+        # Alone in its cell, a Y looks like a yen to Tesseract.
+        line["text"] = {"¥": "Y", "|": "1"}.get(line["text"], line["text"])
+    # A row of smudges.
+    for table in tables:
+        table["rows"] = [row for i, row in enumerate(table["rows"])
+                         if any(cell["merged"] or cell["top"] or cell["bottom"] or any(line["text"] for line, _ in cell["lines"])
+                                for cell in row)]
+
+
+def find_figures(view, rgb, words, formulas=(), tables=()):
     """Drawings and photographs on a page: (box in page fractions, picture file, labels).
 
     Whatever is too big to be a letter and is neither a rule nor a table starts a
     figure; the marks and short labels close to it belong to it as well.
     """
-    height = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
-    if height is None:
-        return []
-    # Everything at one size, letters OCR_LETTER_PX tall.
-    scale = min(1.0, OCR_LETTER_PX / height)
-    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    letter = height * scale
+    small, clean, letter, scale = view
     rows, columns = small.shape[:2]
     gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
 
@@ -1651,8 +1945,11 @@ def find_figures(rgb, words, formulas=()):
     pictures[0] = False
     photos = pictures[labels]
 
-    clean = erase_rim(erase_leaders(scan_image(small), letter), letter)
     ink = ((clean < 170) | photos).astype(np.uint8)
+    for table in tables:
+        x0, y0, x1, y1 = table["box"]
+        air = round(0.5 * letter)
+        ink[max(0, round(y0 * rows) - air):round(y1 * rows) + air, max(0, round(x0 * columns) - air):round(x1 * columns) + air] = 0
     boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
     # A word is a label unless it stands in a row of others: that is a sentence.
     lines = {}
@@ -1715,8 +2012,7 @@ def find_figures(rgb, words, formulas=()):
                 or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
                 or covered[start].mean() > 0.6
                 # A frame around sentences is a definition in a box, not a drawing.
-                or prose[y0:y1, x0:x1].mean() > 0.25
-                or is_table(start[y0:y1, x0:x1].astype(np.uint8), letter)):
+                or prose[y0:y1, x0:x1].mean() > 0.25):
             continue
         labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
                          if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
@@ -1741,21 +2037,6 @@ def find_figures(rgb, words, formulas=()):
                 picture.quantize(32).save(file, "PNG", optimize=True)
         found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
     return found
-
-
-def is_table(lines, letter):
-    """A grid of rules; its text is worth more than its picture."""
-    lines = cv2.dilate(lines, np.ones((3, 3), np.uint8))
-    count = 0
-    for kernel in ((1, max(3, lines.shape[1] // 3)), (max(3, lines.shape[0] // 3), 1)):
-        rules = cv2.morphologyEx(lines, cv2.MORPH_OPEN, np.ones(kernel, np.uint8))
-        rules = cv2.dilate(rules, np.ones((3, 3), np.uint8))
-        number, _, stats, _ = cv2.connectedComponentsWithStats(rules, 8)
-        thin = stats[1:, cv2.CC_STAT_HEIGHT if kernel[0] == 1 else cv2.CC_STAT_WIDTH] < 1.5 * letter
-        if thin.sum() < 2:
-            return False
-        count += int(thin.sum())
-    return count >= 5
 
 
 def recognize_words(image, args, effective_dpi, formulas=()):
@@ -1889,6 +2170,7 @@ def render_page(index, path, label, args):
             words = [None] * len(images)
             formulas = [()] * len(images)
             figures = [()] * len(images)
+            tables = [()] * len(images)
             if args.ocr:
                 if args.formulas:
                     formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
@@ -1898,9 +2180,16 @@ def render_page(index, path, label, args):
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
+                if args.tables or args.figures:
+                    colors = [np.asarray(image.convert("RGB")) for image in images]
+                    views = [reading_view(rgb) for rgb in colors]
+                if args.tables:
+                    tables = [find_tables(view, found, equations, args, layout[2] * view[3]) if view else ()
+                              for view, found, equations, layout in zip(views, words, formulas, layouts)]
+                    if any(tables):
+                        messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
                 if args.figures:
-                    figures = [find_figures(np.asarray(image.convert("RGB")), found, equations)
-                               for image, found, equations in zip(images, words, formulas)]
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 read = [confidence for found in formulas for *_, confidence in found]
@@ -1917,7 +2206,7 @@ def render_page(index, path, label, args):
         # OpenCV/Pillow errors may not survive pickling back to the parent.
         raise ValueError(str(exc) or type(exc).__name__) from None
     source_format = "JPEG" if path.suffix.lower() in HEIF_SUFFIXES else IMAGE_FORMATS[path.suffix.lower()]
-    return list(zip(images, words, layouts, formulas, figures)), source_format, messages, doubtful
+    return list(zip(images, words, layouts, formulas, figures, tables)), source_format, messages, doubtful
 
 
 def draw_page(pdf, image, words, layout, source_format, args):
@@ -2144,14 +2433,76 @@ def picture_paragraphs(figures, size, text_left, text_right, words):
     return result
 
 
-def page_paragraphs(words, size, formulas=(), figures=()):
+def table_paragraphs(tables, size, text_left, text_right, formulas):
+    """Tables for docx_table, as (top in pixels, paragraph)."""
+    unit = DOCX_TEXT_WIDTH / max(1.0, text_right - text_left)
+    result = []
+    for table in tables:
+        letter = table["letter"]
+        x0, y0, x1, _ = (side * full for side, full in zip(table["box"], (size[0], size[1]) * 2))
+        scale = (x1 - x0) * unit / sum(table["columns"])
+        widths = [width * scale for width in table["columns"]]
+        rows = []
+        for row in table["rows"]:
+            cells = []
+            for cell in row:
+                texts = []
+                for line, wraps in cell["lines"]:
+                    if texts and wraps:
+                        cut = re.search(r"\w-$", texts[-1]) and re.match(r"[a-zçğıöşü]", line["text"])
+                        texts[-1] = texts[-1][:-1] + line["text"] if cut else f"{texts[-1]} {line['text']}"
+                    elif line["text"]:
+                        texts.append(line["text"])
+                cells.append(dict(cell, texts=texts, align=None))
+            rows.append(cells)
+        # Columns line up at one side or in the middle; a header may differ from them.
+        for column in range(len(widths)):
+            stack = [cell for cells in rows for cell in cells
+                     if cell["column"] == column and cell["span"] == 1 and cell["lines"]]
+            for group in (stack[:1], stack[1:]) if len(stack) > 2 else (stack,):
+                sides = [(min(line["x0"] for line, _ in cell["lines"]) - cell["x0"],
+                          cell["x1"] - max(line["x1"] for line, _ in cell["lines"])) for cell in group]
+                if not sides:
+                    continue
+                lefts, rights = zip(*sides)
+                middles = sum(abs(left - right) <= max(2 * letter, 0.35 * (left + right)) for left, right in sides)
+                if middles >= 0.8 * len(sides) and max(lefts) > 1.5 * letter:
+                    align = "center"
+                elif max(rights) - min(rights) <= 0.8 * letter < max(lefts) - min(lefts) or (
+                        len(sides) == 1 and rights[0] < 1.5 * letter and lefts[0] > 3 * letter):
+                    align = "right"
+                else:
+                    align = None
+                for cell in group:
+                    cell["align"] = align
+            # Room for the longest line, so that it does not wrap where it did not before.
+            longest = max((len(text) for cell in stack for text in cell["texts"]
+                           if not any(wraps for _, wraps in cell["lines"])), default=0)
+            widths[column] = max(widths[column], longest * 10 * DOCX_FONT_PT + 260)
+        shrink = min(1.0, DOCX_TEXT_WIDTH / sum(widths))
+        widths = [round(width * shrink) for width in widths]
+        room = DOCX_TEXT_WIDTH - sum(widths)
+        centered = abs((x0 + x1) / 2 - (text_left + text_right) / 2) < 0.04 * (text_right - text_left)
+        result.append((y0, {
+            "text": "", "heading": 0, "formulas": formulas, "align": "center" if centered else None, "first": 0,
+            "left": min(max(0, room), max(0, round((x0 - text_left) * unit))), "before": 6, "tabs": [],
+            "table": {"rows": rows, "widths": widths}}))
+    return result
+
+
+def page_paragraphs(words, size, formulas=(), figures=(), tables=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
     every_word = words
-    # The labels of a figure are in its picture.
-    labels = {i for _, _, inside in figures for i in inside}
-    words = [word for i, word in enumerate(words or ()) if i not in labels]
+    # The labels of a figure are in its picture, the words of a table in its cells.
+    inside = {i for figure in figures for i in figure[2]} | {i for table in tables for i in table["words"]}
+    words = [word for i, word in enumerate(words or ()) if i not in inside]
+
+    def blocks(text_left, text_right):
+        return sorted(picture_paragraphs(figures, size, text_left, text_right, every_word)
+                      + table_paragraphs(tables, size, text_left, text_right, formulas), key=lambda block: block[0])
+
     if not words:
-        return [paragraph for _, paragraph in picture_paragraphs(figures, size, 0.1 * size[0], 0.9 * size[0], every_word)]
+        return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
     lines = text_lines(words, size)
     body = max(1.0, statistics.median(w["y1"] - w["y0"] for line in lines for w in line["words"]))
     # A page number glued to its dot leader ('.......311', 'Doğruluğu....372')
@@ -2182,7 +2533,7 @@ def page_paragraphs(words, size, formulas=(), figures=()):
                          and not (w["y1"] - w["y0"] > 2.5 * body and len(w["text"]) <= 2)]
     lines = [measure_line(line) for line in lines if line["words"]]
     if not lines:
-        return []
+        return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
     rows = sorted(line["mid"] for line in lines)
     steps = [b - a for a, b in zip(rows, rows[1:]) if 0.7 * body < b - a < 2.5 * body]
     running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body)
@@ -2202,6 +2553,9 @@ def page_paragraphs(words, size, formulas=(), figures=()):
     text_right = rights[int(0.9 * (len(rights) - 1))]
     span = max(line["x1"] for line in wide) - min(line["x0"] for line in wide)
     long_lines = [line for line in wide if line["x1"] - line["x0"] >= 0.5 * span] or wide
+    # The text beside a picture has a margin of its own.
+    long_lines = [line for line in long_lines
+                  if not any(box[1] * size[1] < line["mid"] < box[3] * size[1] for box, *_ in figures)] or long_lines
     text_left = statistics.median(line["x0"] for line in long_lines)
     # Specks past the right margin come from the book's edge or the next page.
     # A line that simply runs on that far is a long line on a page of short ones.
@@ -2415,12 +2769,12 @@ def page_paragraphs(words, size, formulas=(), figures=()):
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
     mend_section_numbers(result)
     tops = [paragraph["top"] for paragraph in paragraphs]
-    for top, paragraph in picture_paragraphs(figures, size, text_left, text_right, every_word)[::-1]:
+    for top, paragraph in blocks(text_left, text_right)[::-1]:
         # Before the first paragraph below its top; text beside a picture follows it.
         place = next((i for i, other in enumerate(tops) if other > top - 0.7 * body), len(tops))
         if place < len(result) and not result[place]["heading"]:
             # The room above it was the picture.
-            result[place]["before"] = min(6, result[place]["before"])
+            result[place]["before"] = 6 if "table" in paragraph else min(6, result[place]["before"])
         result.insert(place, paragraph)
         tops.insert(place, top)
     for zone, text, align in running:
@@ -2473,7 +2827,37 @@ def mend_section_numbers(paragraphs):
             row[0]["text"] = "{}.{}".format(*row[2]) + row[0]["text"][len(row[1]):]
 
 
+def docx_table(paragraph, page_break=False, section=""):
+    table, side = paragraph["table"], paragraph["align"]
+    # Word wants a paragraph between two tables and at the end; a hairline will do.
+    hairline = '<w:p><w:pPr>{}<w:spacing w:before="{}" w:line="20" w:lineRule="exact"/>{}</w:pPr></w:p>'
+    rows = []
+    for number, cells in enumerate(table["rows"]):
+        row = []
+        for cell in cells:
+            below = next((other for other in table["rows"][number + 1] if other["column"] == cell["column"]),
+                         None) if number + 1 < len(table["rows"]) else None
+            borders = "".join(f'<w:{edge} w:val="{"single" if cell[edge] else "nil"}" w:sz="4" w:space="0" w:color="auto"/>'
+                              for edge in ("top", "left", "bottom", "right"))
+            merge = "<w:vMerge/>" if cell["merged"] else '<w:vMerge w:val="restart"/>' if below and below["merged"] else ""
+            width = sum(table["widths"][cell["column"]:cell["column"] + cell["span"]])
+            content = "".join(docx_paragraph({"text": text, "heading": 0, "formulas": paragraph["formulas"], "tabs": [],
+                                              "align": cell["align"], "left": 0, "first": 0, "before": 0})
+                              for text in cell["texts"])
+            row.append(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>'
+                       + (f'<w:gridSpan w:val="{cell["span"]}"/>' if cell["span"] > 1 else "")
+                       + f'{merge}<w:tcBorders>{borders}</w:tcBorders></w:tcPr>{content or "<w:p/>"}</w:tc>')
+        rows.append(f'<w:tr><w:trPr><w:cantSplit/></w:trPr>{"".join(row)}</w:tr>')
+    grid = "".join(f'<w:gridCol w:w="{width}"/>' for width in table["widths"])
+    place = '<w:jc w:val="center"/>' if side == "center" else f'<w:tblInd w:w="{paragraph["left"]}" w:type="dxa"/>'
+    return (hairline.format("<w:pageBreakBefore/>" if page_break else "", 20 * paragraph["before"], "")
+            + f'<w:tbl><w:tblPr><w:tblW w:w="{sum(table["widths"])}" w:type="dxa"/>{place}<w:tblLayout w:type="fixed"/>'
+            f'</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(rows)}</w:tbl>' + hairline.format("", 0, section))
+
+
 def docx_paragraph(paragraph, page_break=False, section=""):
+    if "table" in paragraph:
+        return docx_table(paragraph, page_break, section)
     properties = []
     if paragraph["heading"]:
         properties.append(f'<w:pStyle w:val="Heading{paragraph["heading"]}"/>')
@@ -3275,7 +3659,8 @@ def create_output(args):
     files = collect_inputs(args.inputs, args.recursive)
     output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
     args.formulas = formula_directory(args, output)
-    args.figures = args.figures and output.suffix.lower() == ".docx"
+    args.tables = output.suffix.lower() == ".docx"
+    args.figures = args.figures and args.tables
     if output.suffix.lower() not in (".pdf", ".docx"):
         raise ValueError(say("The output must end in .pdf or .docx."))
     if output.suffix.lower() == ".docx" and not args.ocr:
@@ -3338,10 +3723,10 @@ def write_output(pages, output, args):
                 print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
                 for message in messages[1:]:
                     print(f"    {message}", file=sys.stderr)
-                for image, words, layout, formulas, figures in sheets:
+                for image, words, layout, formulas, figures, tables in sheets:
                     with image:
                         if docx:
-                            texts.append(page_paragraphs(words, image.size, formulas, figures))
+                            texts.append(page_paragraphs(words, image.size, formulas, figures, tables))
                         else:
                             draw_page(pdf, image, words, layout, source_format, args)
                     drawn += 1

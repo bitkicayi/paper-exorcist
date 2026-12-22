@@ -143,11 +143,17 @@ the ones it isn't sure about are marked yellow. **it can also be wrong with grea
 
 graphs, trees, venn diagrams, plots and the portrait of a bearded mathematician are cut out of the page and put back between the same paragraphs. drawings land on white paper, photographs keep their shades, and two figures side by side stay side by side. labels inside a drawing stay in the picture; the caption under it is text.
 
-ruled tables and definitions in a box are text, not pictures. a figure the page edge cuts through is taken for a finger and left out, and text that ran beside a picture now runs below it. `--no-figures` leaves them all behind.
+definitions in a box are text, not pictures. a figure the page edge cuts through is taken for a finger and left out, and text that ran beside a picture now runs below it. `--no-figures` leaves them all behind.
+
+### tables
+
+a table with ruled lines becomes a real word table: same columns, same borders, merged cells merged, numbers lined up on the right if they were. rows don't need rules between them; the lines of text tell them apart. every cell is read a second time by itself, because next to its neighbors `9.1, 9.3, 9.5` tends to come out as `9493505`.
+
+it needs at least two columns with a rule between them. tables held together by white space alone arrive as text on tab stops.
 
 ### what stays behind
 
-tables arrive as text on tab stops, without their lines. the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
+bold and italics. and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
 
 ## when the exorcism fails
 

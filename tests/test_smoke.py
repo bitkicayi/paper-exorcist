@@ -21,7 +21,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
-                       make_overflowing_photo, make_page, make_photo, make_spread_photo)
+                       make_overflowing_photo, make_page, make_photo, make_spread_photo, make_table_page)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
@@ -483,12 +483,51 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertTrue(texts[place + 1].startswith("FIGURE 1"), texts)
         # The table and the framed definition stay text, once.
         text = " ".join(texts)
-        for word in ("cat", "dog", "blue", "two"):
-            self.assertIn(word, text)
+        table = document.find(f".//{WORD}tbl")
+        self.assertEqual([["".join(cell.itertext()) for cell in row.iter(f"{WORD}tc")] for row in table.iter(f"{WORD}tr")],
+                         [["cat", "dog"], ["red", "blue"], ["one", "two"]])
         self.assertEqual(text.count("intersection"), 5)
         self.run_script("--no-figures", "--no-auto-crop", "--ocr-lang", "eng", "-f", "-o", output, page)
         with zipfile.ZipFile(output) as archive:
             self.assertFalse([name for name in archive.namelist() if "media" in name])
+
+    def test_ruled_tables_become_word_tables(self):
+        page = make_table_page(self.work / "tables.png")
+        after = self.work / "after.png"
+        make_page(["Preface xi", "", "", "Nothing to count on this page, only words and more words.",
+                   "They keep each other company until the evening."]).save(after)
+        output = self.work / "tables.docx"
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page, after)
+        self.assertIn("Tablolar: 2 tanesi yeniden kuruldu", result.stderr)
+        self.assertNotIn("Şekiller", result.stderr)
+        with zipfile.ZipFile(output) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+        body = document.find(f"{WORD}body")
+        tables = body.findall(f"{WORD}tbl")
+
+        def cells(table):
+            return [["\n".join("".join(p.itertext()) for p in cell.iter(f"{WORD}p")) for cell in row.iter(f"{WORD}tc")]
+                    for row in table.iter(f"{WORD}tr")]
+
+        self.assertEqual(cells(tables[0]), [
+            ["TABLE 1 Harbor traffic"], ["Port", "Ships", "Cranes"], ["Bergen", "4811", "12"], ["Cadiz", "9.5", "7"],
+            ["Genoa", "307", "25"], ["Izmir", "6240", "31"]])
+        self.assertEqual([span.get(f"{WORD}val") for span in tables[0].iter(f"{WORD}gridSpan")], ["3"])
+        # Numbers stay at the right; rows without a rule between them get none.
+        genoa = list(tables[0].iter(f"{WORD}tr"))[4]
+        self.assertEqual([side.get(f"{WORD}val") for side in genoa.iter(f"{WORD}jc")], ["right", "right"])
+        self.assertEqual({edge.get(f"{WORD}val") for edge in genoa.iter(f"{WORD}top")}, {"nil"})
+        self.assertEqual(cells(tables[1]), [
+            ["Kind", "What it means"], ["Fruit", "Whatever grows on trees and falls down when nobody is looking"],
+            ["", "Also berries"], ["Stone", "Everything else"]])
+        self.assertEqual([merge.get(f"{WORD}val") for merge in tables[1].iter(f"{WORD}vMerge")], ["restart", None])
+        # The text around them is not in twice, and Word finds a paragraph after each table.
+        outside = " ".join("".join(p.itertext()) for p in body.findall(f"{WORD}p"))
+        self.assertNotIn("Bergen", outside)
+        self.assertIn("nobody has checked", outside)
+        children = list(body)
+        for table in tables:
+            self.assertEqual(children[children.index(table) + 1].tag, f"{WORD}p")
 
     def test_latex_becomes_office_math_or_stays_readable(self):
         engine = {"__name__": "engine"}
