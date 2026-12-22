@@ -205,6 +205,14 @@ Default: 5000.
 .BR \-h ", " \-\-help
 Short help, with examples.
 .TP
+.B \-\-no\-formulas
+Leave formulas in a .docx the way OCR reads them.
+By default, once
+.B make install\-formulas
+has fetched the models, formulas become editable Word equations; the ones the
+reader is unsure of are marked yellow.
+Even an unmarked one can be wrong, so compare them with the photo.
+.TP
 .B \-\-version
 Print the version.
 .SH EXIT STATUS
@@ -223,6 +231,10 @@ skipped some pages; they are listed at the end.
 .B 130
 Cancelled with Ctrl\-C or SIGTERM; nothing was left behind.
 .SH ENVIRONMENT
+.TP
+.B PAPER_EXORCIST_FORMULAS
+Folder with the formula models, instead of
+.IR ~/.local/share/paper\-exorcist/formulas .
 .TP
 .B PAPER_EXORCIST_LANG
 .B tr

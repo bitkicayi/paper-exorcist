@@ -5,6 +5,7 @@ import shutil
 import stat
 import subprocess
 import ast
+import json
 import re
 import string
 import sys
@@ -27,6 +28,8 @@ LINES = [f"Line {i}: the haunted rectangle signs a lease." for i in range(1, 25)
 WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 # Most assertions below read the Turkish messages; the language tests pick their own.
 os.environ["PAPER_EXORCIST_LANG"] = "tr"
+# The real formula models may be installed here; the tests bring their own stand-ins.
+os.environ["PAPER_EXORCIST_FORMULAS"] = "/nonexistent"
 
 
 def engine_source():
@@ -314,6 +317,95 @@ class PaperExorcistTest(unittest.TestCase):
         # The blank photo still gets its own page.
         self.assertEqual(sum(props.find(f"{WORD}pageBreakBefore") is not None
                              for _, props in paragraphs), 1)
+
+    def formula_engine(self, tokens):
+        """Stand-ins for the models: a runtime that finds one formula on its own line
+        and one inside a sentence, and reads both as the given tokens."""
+        folder = self.work / "formulas"
+        (folder / "python").mkdir(parents=True)
+        for name in ("finder", "encoder", "decoder"):
+            (folder / f"{name}.onnx").touch()
+        vocabulary = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, "<mask>": 4}
+        vocabulary.update({token: 5 + i for i, token in enumerate(dict.fromkeys(tokens))})
+        (folder / "tokenizer.json").write_text(json.dumps({"model": {"vocab": vocabulary}}), encoding="utf-8")
+        answer = [vocabulary[token] for token in tokens] + [2]
+        (folder / "python" / "onnxruntime.py").write_text(textwrap.dedent(f"""
+            import os
+            import numpy as np
+            class SessionOptions: pass
+            class InferenceSession:
+                def __init__(self, path, *args, **kwargs):
+                    self.name = os.path.basename(path)
+                def run(self, _, inputs):
+                    if self.name == "finder.onnx":
+                        scale = 1024 / 1754
+                        boxes = [(620, 560, 300, 90, 0, 0.9), (270, 171, 52, 40, 0.9, 0)]
+                        return [np.array([[side * scale for side in b[:4]] + list(b[4:]) for b in boxes]).T[None]]
+                    if self.name == "encoder.onnx":
+                        return [np.zeros((len(inputs["pixel_values"]), 1, 1), np.float32)]
+                    rows, length = inputs["input_ids"].shape
+                    logits = np.zeros((rows, length, {len(vocabulary)}), np.float32)
+                    logits[:, -1, {answer}[length - 1]] = 20
+                    return [logits]
+            """), encoding="utf-8")
+        return folder
+
+    def test_formulas_become_word_equations(self):
+        page = self.work / "math.png"
+        make_page(["Known facts:", "The sum XX is halved below"]).save(page)
+        folder = self.formula_engine(["\\frac", "Ġ{", "Ġn", "Ġ}", "Ġ{", "Ġ2", "Ġ}"])
+        env = {**os.environ, "PAPER_EXORCIST_FORMULAS": str(folder)}
+        output = self.work / "math.docx"
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page, env=env)
+        self.assertIn("Formüller: 2 tanesi denkleme çevrildi", result.stderr)
+        with zipfile.ZipFile(output) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+        math = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+        equations = list(document.iter(f"{math}oMath"))
+        self.assertEqual(len(equations), 2)
+        for equation in equations:
+            self.assertEqual("".join(equation.find(f".//{math}num").itertext()), "n")
+            self.assertEqual("".join(equation.find(f".//{math}den").itertext()), "2")
+        # One alone in its paragraph, one amid the words of the sentence.
+        self.assertEqual(len(list(document.iter(f"{math}oMathPara"))), 1)
+        sentence = next(p for p in document.iter(f"{WORD}p") if "halved" in "".join(p.itertext()))
+        self.assertIsNotNone(sentence.find(f"{math}oMath"))
+        self.assertNotIn("XX", "".join(sentence.itertext()))
+        result = self.run_script("--no-formulas", "--no-auto-crop", "--ocr-lang", "eng", "-f", "-o", output, page, env=env)
+        self.assertNotIn("Formüller", result.stderr)
+        # A PDF shows the photo itself; it needs no equations.
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", self.work / "math.pdf", page, env=env)
+        self.assertNotIn("Formüller", result.stderr)
+
+    def test_latex_becomes_office_math_or_stays_readable(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        namespaces = 'xmlns:m="math" xmlns:w="word"'
+
+        def convert(latex, confidence=1.0):
+            return ElementTree.fromstring(f"<root {namespaces}>{engine['formula_xml'](latex, confidence)}</root>")
+
+        def tags(latex):
+            return {element.tag.replace("{math}", "") for element in convert(latex).iter()}
+
+        for latex, expected, text in (
+                (r"\sum _ { i = 1 } ^ { n } i = \frac { n ( n + 1 ) } { 2 }", {"nary", "f"}, "i=1ni=n(n+1)2"),
+                (r"\underset { i = 1 } { \overset { n } { \sum } } i", {"nary"}, "i=1ni"),
+                (r"x = \sqrt { b ^ { 2 } }", {"rad", "sSup"}, "x=b2"),
+                (r"\left[ \begin{matrix} { 1 } & { 0 } \\ { 0 } & { 1 } \\ \end{matrix} \right]", {"m", "d"}, "1001"),
+                (r"\overline { A \cup B }", {"bar"}, "A∪B"),
+                (r"\binom { n } { k }", {"d", "f"}, "nk"),
+                (r"[ 0 , 1 ) \not \in \mathbb { R }", {"r"}, "[0,1)∉ℝ"),
+                (r"p \land q \to \neg r", {"r"}, "p∧q→¬r")):
+            with self.subTest(latex=latex):
+                self.assertLessEqual(expected | {"oMath"}, tags(latex))
+                self.assertEqual("".join(convert(latex).itertext()), text)
+        # What it does not know stays as LaTeX, marked, rather than turning into nonsense.
+        for latex in (r"\unheardof { x }", r"\frac { 1", "( " * 200 + "}"):
+            self.assertNotIn("oMath", tags(latex))
+            self.assertIsNotNone(convert(latex).find(".//{word}highlight"))
+        self.assertIsNone(convert("x").find(".//{word}highlight"))
+        self.assertIsNotNone(convert("x", 0.6).find(".//{word}highlight"))
 
     def test_docx_needs_ocr_and_other_formats_are_refused(self):
         result = self.run_script("--no-ocr", "-o", self.work / "notes.docx", self.photo, expect=1)

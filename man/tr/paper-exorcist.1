@@ -207,6 +207,14 @@ Varsayılan: 5000.
 .BR \-h ", " \-\-help
 Örnekli kısa yardım.
 .TP
+.B \-\-no\-formulas
+\&.docx içindeki formülleri OCR'ın okuduğu gibi bırak.
+Varsayılan olarak,
+.B make install\-formulas
+modelleri indirdiyse, formüller düzenlenebilir Word denklemlerine çevrilir;
+okuyucunun emin olamadıkları sarıyla işaretlenir.
+İşaretsiz olanlar da yanlış olabilir; fotoğrafla karşılaştırın.
+.TP
 .B \-\-version
 Sürümü yaz.
 .SH ÇIKIŞ KODU
@@ -225,6 +233,10 @@ bazı sayfaları atladı; sonda listelenirler.
 .B 130
 Ctrl\-C veya SIGTERM ile iptal edildi; geride bir şey kalmadı.
 .SH ORTAM
+.TP
+.B PAPER_EXORCIST_FORMULAS
+.I ~/.local/share/paper\-exorcist/formulas
+yerine formül modellerinin klasörü.
 .TP
 .B PAPER_EXORCIST_LANG
 Türkçe iletiler için

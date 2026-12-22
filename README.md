@@ -127,6 +127,20 @@ give `-o` a name ending in `.docx` and you get the text instead of the picture: 
 - a table of contents keeps its dot leaders and right-aligned page numbers as a tab stop, and the garbage tesseract reads from the dots (`....ssscessseec`) goes in the bin.
 - indents are snapped to each other, so things that were meant to line up do. each photo starts a new page.
 
+### formulas
+
+```bash
+make install-formulas      # optional, about 250 mb
+```
+
+after that, formulas in a `.docx` become real word equations: fractions, sums, roots, matrices, quantifiers, in the middle of a sentence or on a line of their own. click one and edit it. nothing leaves your computer.
+
+two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, about half a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
+
+the ones it isn't sure about are marked yellow. **it can also be wrong with great confidence**, so check the formulas against the photo before you hand in homework. `--no-formulas` turns it off.
+
+### what stays behind
+
 photos and drawings stay behind for now, and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
 
 ## when the exorcism fails

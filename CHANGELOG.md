@@ -4,6 +4,8 @@ the rectangle's medical history.
 
 ## 1.8.0
 
+- formulas become editable word equations in a `.docx`, inside sentences and on lines of their own. optional: `make install-formulas` fetches two pix2text models (about 250 mb with the runtime), and everything runs locally. unsure readings are marked yellow; `--no-formulas` turns it off.
+- fixed: on a page of mostly short lines, the end of the one long line was taken for specks beyond the margin and dropped from the docx.
 - curved book pages lie down. the lines of text (and the dot leaders, which are rulers somebody already drew) are traced, one smooth surface is fitted through all of them, and the page is unrolled along it, picture included. on four hand-transcribed photos of a real book, the words that reached the docx in the right order went from 65% to 97%, together with the ocr fixes below. flat pages are left exactly as they were, and `--no-dewarp` leaves everything curved.
 - square bullets are found by looking at the picture, because tesseract takes a column of `■` for a drawing and drops it.
 - a table of contents gets its lost dots back: `63` between 6.2 and 6.4 becomes `6.3`. only when the neighbors agree.

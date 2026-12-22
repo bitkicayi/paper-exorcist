@@ -21,6 +21,7 @@ import csv
 import gc
 import importlib.util
 import io
+import json
 import math
 import multiprocessing
 import os
@@ -307,6 +308,14 @@ TURKISH = {
         "Uyarı: yazı küçük (harfler yaklaşık {height:.0f} px): OCR kelime kaçıracak. Sayfaya yaklaşın.",
     "Warning: the photo looks blurry: OCR will miss words. Hold still and let the camera focus.":
         "Uyarı: fotoğraf bulanık görünüyor: OCR kelime kaçıracak. Kıpırdamayın, kameranın odaklanmasını bekleyin.",
+    "Leave formulas in a .docx as OCR reads them, not as equations":
+        ".docx içindeki formülleri denkleme çevirme, OCR'ın okuduğu gibi bırak",
+    "Formulas: {count} turned into equations":
+        "Formüller: {count} tanesi denkleme çevrildi",
+    "; {count} of them unsure, marked yellow":
+        "; {count} tanesi şüpheli, sarıyla işaretli",
+    "Warning: formulas stay plain text without onnxruntime. Run `make install-formulas` again.":
+        "Uyarı: onnxruntime olmadan formüller düz metin kalır. `make install-formulas` komutunu yeniden çalıştırın.",
     "Leave curved book pages curved":
         "Kavisli kitap sayfalarını düzleştirme",
     "Curved lines straightened (up to {bend:.1f} letter heights).":
@@ -458,6 +467,8 @@ def arguments():
                         help=say("Shadow cleanup for OCR only; the PDF image is unchanged (default: scan)"))
     parser.add_argument("--ocr-timeout", type=float, default=120, metavar=say("SECONDS"),
                         help=say("OCR time limit per page (default: 120 seconds)"))
+    parser.add_argument("--no-formulas", dest="formulas", action="store_false",
+                        help=say("Leave formulas in a .docx as OCR reads them, not as equations"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
                         help=say("Show the version and exit"))
     args = parser.parse_args()
@@ -1414,7 +1425,7 @@ def prepare_tools(args):
     pdfmetrics.registerFont(TTFont(args.ocr_font, str(font_path)))
 
 
-def recognize_words(image, args, effective_dpi):
+def recognize_words(image, args, effective_dpi, formulas=()):
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
     # photos of a table of contents the big dot leaders broke its lines into
@@ -1446,6 +1457,13 @@ def recognize_words(image, args, effective_dpi):
                     pixels = np.asarray(gray.resize(size, getattr(Image, "Resampling", Image).LANCZOS))
                 letters = height * scale
                 pixels = erase_leaders(pixels, letters)
+            if any(alone for _, alone, _, _ in formulas):
+                # Fractions and sums on lines of their own only confuse the page layout.
+                pixels = pixels.copy()
+                for (x0, y0, x1, y1), alone, _, _ in formulas:
+                    if alone:
+                        pixels[int(y0 * size[1]):math.ceil(y1 * size[1]),
+                               int(x0 * size[0]):math.ceil(x1 * size[0])] = 255
             if recognition is not image:
                 recognition.close()
             recognition = Image.fromarray(pixels)
@@ -1497,6 +1515,9 @@ def recognize_words(image, args, effective_dpi):
                       (right - left) / size[0], (bottom - top) / size[1], line))
     if pixels is not None:
         words = solid_bullets(pixels, letters, words)
+    if formulas:
+        letters = letters or 0.012 * size[1]
+        words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
     return words
 
 
@@ -1552,12 +1573,22 @@ def render_page(index, path, label, args):
         try:
             layouts = [page_layout(image, args) for image in images]
             words = [None] * len(images)
+            formulas = [()] * len(images)
             if args.ocr:
-                words = [recognize_words(image, args, layout[2]) for image, layout in zip(images, layouts)]
+                if args.formulas:
+                    formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
+                words = [recognize_words(image, args, layout[2], found)
+                         for image, layout, found in zip(images, layouts, formulas)]
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
+                read = [confidence for found in formulas for *_, confidence in found]
+                if read:
+                    messages.append(say("Formulas: {count} turned into equations", count=len(read)))
+                    unsure = sum(confidence < FORMULA_DOUBT for confidence in read)
+                    if unsure:
+                        messages[-1] += say("; {count} of them unsure, marked yellow", count=unsure)
         except BaseException:
             for image in images:
                 image.close()
@@ -1566,7 +1597,7 @@ def render_page(index, path, label, args):
         # OpenCV/Pillow errors may not survive pickling back to the parent.
         raise ValueError(str(exc) or type(exc).__name__) from None
     source_format = "JPEG" if path.suffix.lower() in HEIF_SUFFIXES else IMAGE_FORMATS[path.suffix.lower()]
-    return list(zip(images, words, layouts)), source_format, messages, doubtful
+    return list(zip(images, words, layouts, formulas)), source_format, messages, doubtful
 
 
 def draw_page(pdf, image, words, layout, source_format, args):
@@ -1626,6 +1657,8 @@ def leader_junk(token):
 
 def strip_leader(token):
     """'Doğruluğu......' -> 'Doğruluğu', '....sss' -> ''."""
+    if FORMULA_MARKS.search(token):
+        return token
     prefix = re.split(r"\.{2,}|…", token, maxsplit=1)[0]
     if prefix != token:
         return "" if not prefix or leader_junk(prefix) else prefix
@@ -1715,7 +1748,7 @@ def text_lines(words, size):
     return [line for line in lines if line["words"]]
 
 
-def page_paragraphs(words, size):
+def page_paragraphs(words, size, formulas=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
     if not words:
         return []
@@ -1742,7 +1775,7 @@ def page_paragraphs(words, size):
     # shows, and the page number after it becomes a tab stop.
     for line in lines:
         line["words"] = [w for w in line["words"]
-                         if not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
+                         if FORMULA_MARKS.search(w["text"]) or not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
                          and w["x1"] - w["x0"] <= 1.5 * max(body, w["y1"] - w["y0"]) * max(2, len(w["text"]))
                          and not (len(w["text"]) <= 3 and (w["x0"] <= 0.01 * size[0]
                                                            or w["x1"] >= 0.99 * size[0]))
@@ -1768,8 +1801,13 @@ def page_paragraphs(words, size):
     long_lines = [line for line in wide if line["x1"] - line["x0"] >= 0.5 * span] or wide
     text_left = statistics.median(line["x0"] for line in long_lines)
     # Specks past the right margin come from the book's edge or the next page.
+    # A line that simply runs on that far is a long line on a page of short ones.
     for line in lines:
-        line["words"] = [w for w in line["words"] if w["x0"] < text_right + 1.5 * body]
+        words = line["words"]
+        end = next((i for i, w in enumerate(words) if w["x0"] >= text_right + 1.5 * body
+                    and not FORMULA_MARKS.search(w["text"])
+                    and (i == 0 or w["x0"] - words[i - 1]["x1"] > 1.5 * body)), len(words))
+        line["words"] = words[:end]
     lines = [measure_line(line) for line in lines if line["words"]]
     text_width = max(text_right - text_left, 0.2 * size[0])
     spaces = [b["x0"] - a["x1"] for line in lines for a, b in zip(line["words"], line["words"][1:])]
@@ -1813,7 +1851,8 @@ def page_paragraphs(words, size):
     bullet_glyphs = set(lookalikes) | BULLETS
     for line in lines:
         token = line["words"][0]["text"]
-        glyph = token.lower() in bullet_glyphs or (len(token) == 1 and not token.isalnum())
+        glyph = token.lower() in bullet_glyphs or (len(token) == 1 and not token.isalnum()
+                                                   and not FORMULA_MARKS.match(token))
         if (not line["label"] and len(line["words"]) >= 2 and glyph
                 and any(abs(line["x0"] - x) <= 0.8 * body for x in bullet_lefts)):
             line["label"] = token
@@ -1864,13 +1903,14 @@ def page_paragraphs(words, size):
             right_tab = number.group(1) if number else texts[-1]
             texts = texts[:-1]
             # What sits between the title and the number is leader crumbs.
-            while len(texts) > 1 and (len(re.sub(r"\W", "", texts[-1])) <= 4
-                                      or re.fullmatch(r"[a-zçğıöşü]+", texts[-1])):
+            while len(texts) > 1 and not FORMULA_MARKS.search(texts[-1]) and (
+                    len(re.sub(r"\W", "", texts[-1])) <= 4 or re.fullmatch(r"[a-zçğıöşü]+", texts[-1])):
                 texts.pop()
         texts = [text for text in texts if text]
         # Crumbs after a line of prose are specks from the margin, not a column.
         if (len(texts) >= 2 and right_tab is None and len(texts[0].split()) >= 5
-                and len(re.sub(r"\W", "", "".join(texts[1:]))) <= 3):
+                and len(re.sub(r"\W", "", "".join(texts[1:]))) <= 3
+                and not FORMULA_MARKS.search("".join(texts[1:]))):
             texts = texts[:1]
         align = None
         if len(line["segments"]) == 1 and not heading:
@@ -1893,10 +1933,19 @@ def page_paragraphs(words, size):
             text = "\t".join([shown] + texts)
         if right_tab is not None:
             text = f"{text}\t{right_tab}" if text else right_tab
-            tabs.append(("right", DOCX_TEXT_WIDTH, "dot"))
+            # The number of an equation has no dots leading to it.
+            numbered = any(FORMULA_MARKS.search(text) for text in texts) and not number
+            tabs.append(("right", DOCX_TEXT_WIDTH, None if numbered else "dot"))
         if not text.strip():
             continue
-        simple = not heading and not align and right_tab is None and len(texts) == 1
+        # Glue the punctuation back that Tesseract read apart from the formula.
+        text = re.sub("([\ue000-\uf8ff]) (?=[.,;:)\\]](?:\\s|$))", r"\1", text)
+        display = [formulas[ord(mark) - FORMULA_MARK][1] for mark in FORMULA_MARKS.findall(text)
+                   if ord(mark) - FORMULA_MARK < len(formulas)]
+        display = any(display) and not re.search(r"\w", FORMULA_MARKS.sub("", text))
+        if display and right_tab is None and line["x0"] > text_left + 0.1 * text_width:
+            align = "center"
+        simple = not heading and not align and right_tab is None and len(texts) == 1 and not display
         # A line that merely wraps the previous one continues its paragraph.
         if (previous is not None and simple and previous["simple"] and not label
                 and previous["last_x1"] >= text_right - 2.5 * body
@@ -1937,7 +1986,7 @@ def page_paragraphs(words, size):
             left = max(0, twips(paragraph["left"]))
             first = max(-left, twips(paragraph["first"]) - twips(paragraph["left"]))
         tabs = paragraph["tabs"] + ([("left", left, None)] if paragraph["label"] else [])
-        result.append({"text": paragraph["text"], "heading": paragraph["heading"],
+        result.append({"text": paragraph["text"], "heading": paragraph["heading"], "formulas": formulas,
                        "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
                        "left": left, "first": first, "before": paragraph["before"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
@@ -1992,24 +2041,32 @@ def docx_paragraph(paragraph, page_break=False):
         properties.append(f'<w:ind w:left="{paragraph["left"]}"{extra}/>')
     if paragraph["align"]:
         properties.append(f'<w:jc w:val="{paragraph["align"]}"/>')
-    run = []
-    for index, piece in enumerate(XML_FORBIDDEN.sub("", paragraph["text"]).split("\t")):
-        if index:
-            run.append("<w:tab/>")
-        if piece:
-            run.append(f'<w:t xml:space="preserve">{xml_escape(piece)}</w:t>')
-    return f"<w:p><w:pPr>{''.join(properties)}</w:pPr><w:r>{''.join(run)}</w:r></w:p>"
+    runs = []
+    for piece in re.split("([\t\ue000-\uf8ff])", XML_FORBIDDEN.sub("", paragraph["text"])):
+        if piece == "\t":
+            runs.append("<w:r><w:tab/></w:r>")
+        elif FORMULA_MARKS.fullmatch(piece) and ord(piece) - FORMULA_MARK < len(paragraph["formulas"]):
+            _, alone, latex, confidence = paragraph["formulas"][ord(piece) - FORMULA_MARK]
+            equation = formula_xml(latex, confidence)
+            if alone and paragraph["text"] == piece and equation.startswith("<m:"):
+                side = paragraph["align"] or "left"
+                equation = f'<m:oMathPara><m:oMathParaPr><m:jc m:val="{side}"/></m:oMathParaPr>{equation}</m:oMathPara>'
+            runs.append(equation)
+        elif piece:
+            runs.append(f'<w:r><w:t xml:space="preserve">{xml_escape(piece)}</w:t></w:r>')
+    return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
 
 def docx_bytes(pages, title, ocr_lang):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
-    namespace = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    namespace = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+                 ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
     head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
     body = []
     for index, paragraphs in enumerate(pages):
         # Each photo starts a page; a photo without text still gets its empty page.
         paragraphs = paragraphs or [{"text": "", "heading": 0, "align": None, "left": 0,
-                                     "first": 0, "before": 0, "tabs": []}]
+                                     "first": 0, "before": 0, "tabs": [], "formulas": ()}]
         body.extend(docx_paragraph(paragraph, page_break=index > 0 and number == 0)
                     for number, paragraph in enumerate(paragraphs))
     document = (f"{head}<w:document {namespace}><w:body>{''.join(body)}"
@@ -2073,6 +2130,578 @@ def docx_bytes(pages, title, ocr_lang):
     return buffer.getvalue()
 
 
+# ---------------------------------------------------------------------------
+# Formulas: find them, read them as LaTeX, write them as Word equations. The two
+# neural networks are optional files; `make install-formulas` fetches them.
+FORMULA_FILES = ("finder.onnx", "encoder.onnx", "decoder.onnx", "tokenizer.json")
+# The finder sees the page with its long side this many pixels long.
+FORMULA_PAGE_PX = 1024
+FORMULA_SCORE = 0.25
+FORMULA_MAX_TOKENS = 300
+# Readings less certain than this are dropped, or marked for a human to check.
+FORMULA_NONSENSE = 0.5
+FORMULA_DOUBT = 0.8
+# In the recognized text a formula is one private-use character; its number is
+# the place in the page's list of formulas.
+FORMULA_MARK = 0xE000
+FORMULA_MARKS = re.compile("([\ue000-\uf8ff])")
+
+LATEX_SYMBOLS = dict(pair.split(":", 1) for pair in (
+    "alpha:α beta:β gamma:γ delta:δ epsilon:ϵ varepsilon:ε zeta:ζ eta:η theta:θ vartheta:ϑ iota:ι kappa:κ "
+    "lambda:λ mu:μ nu:ν xi:ξ pi:π varpi:ϖ rho:ρ varrho:ϱ sigma:σ varsigma:ς tau:τ upsilon:υ phi:ϕ varphi:φ "
+    "chi:χ psi:ψ omega:ω Gamma:Γ Delta:Δ Theta:Θ Lambda:Λ Xi:Ξ Pi:Π Sigma:Σ Upsilon:Υ Phi:Φ Psi:Ψ Omega:Ω "
+    "le:≤ leq:≤ leqslant:≤ ge:≥ geq:≥ geqslant:≥ ne:≠ neq:≠ equiv:≡ approx:≈ sim:∼ simeq:≃ cong:≅ propto:∝ "
+    "ll:≪ gg:≫ prec:≺ succ:≻ preceq:≼ succeq:≽ preccurlyeq:≼ succcurlyeq:≽ doteq:≐ asymp:≍ models:⊨ vdash:⊢ "
+    "dashv:⊣ vDash:⊨ perp:⊥ parallel:∥ mid:∣ nmid:∤ in:∈ notin:∉ ni:∋ subset:⊂ subseteq:⊆ subsetneq:⊊ "
+    "supset:⊃ supseteq:⊇ supsetneq:⊋ nsubseteq:⊈ cup:∪ cap:∩ setminus:∖ smallsetminus:∖ emptyset:∅ "
+    "varnothing:∅ uplus:⊎ sqcup:⊔ sqcap:⊓ land:∧ wedge:∧ lor:∨ vee:∨ lnot:¬ neg:¬ forall:∀ exists:∃ nexists:∄ "
+    "top:⊤ bot:⊥ oplus:⊕ ominus:⊖ otimes:⊗ odot:⊙ to:→ rightarrow:→ longrightarrow:⟶ leftarrow:← gets:← "
+    "longleftarrow:⟵ leftrightarrow:↔ longleftrightarrow:⟷ Rightarrow:⇒ Longrightarrow:⟹ implies:⟹ "
+    "Leftarrow:⇐ Leftrightarrow:⇔ Longleftrightarrow:⟺ iff:⟺ mapsto:↦ longmapsto:⟼ uparrow:↑ downarrow:↓ "
+    "nearrow:↗ searrow:↘ hookrightarrow:↪ rightleftharpoons:⇌ times:× div:÷ cdot:⋅ cdotp:⋅ ast:∗ star:⋆ "
+    "circ:∘ bullet:∙ pm:± mp:∓ infty:∞ partial:∂ nabla:∇ prime:′ angle:∠ triangle:△ square:□ Box:□ "
+    "blacksquare:■ diamond:⋄ dagger:† ell:ℓ hbar:ℏ Re:ℜ Im:ℑ aleph:ℵ imath:ı jmath:ȷ ldots:… dots:… cdots:⋯ "
+    "dotsc:… dotsb:⋯ vdots:⋮ ddots:⋱ colon:: therefore:∴ because:∵ lceil:⌈ rceil:⌉ lfloor:⌊ rfloor:⌋ "
+    "langle:⟨ rangle:⟩ lbrace:{ rbrace:} lbrack:[ rbrack:] vert:| lvert:| rvert:| Vert:‖ lVert:‖ rVert:‖ "
+    "backslash:∖ degree:° S:§ checkmark:✓ wp:℘ bigcirc:◯ vartriangle:△ trianglelefteq:⊴ lhd:⊲ rhd:⊳").split())
+LATEX_NARY = {"sum": "∑", "prod": "∏", "coprod": "∐", "int": "∫", "iint": "∬", "iiint": "∭", "oint": "∮",
+              "bigcup": "⋃", "bigcap": "⋂", "bigvee": "⋁", "bigwedge": "⋀", "bigoplus": "⨁", "bigotimes": "⨂",
+              "biguplus": "⨄", "bigsqcup": "⨆"}
+LATEX_FUNCTIONS = set("sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh log ln lg exp det dim ker "
+                      "arg deg hom gcd lcm Pr".split())
+LATEX_LIMITS = set("lim limsup liminf max min sup inf argmax argmin".split())
+LATEX_ACCENTS = {"hat": "\u0302", "widehat": "\u0302", "tilde": "\u0303", "widetilde": "\u0303", "vec": "\u20d7",
+                 "overrightarrow": "\u20d7", "dot": "\u0307", "ddot": "\u0308", "check": "\u030c",
+                 "breve": "\u0306", "acute": "\u0301", "grave": "\u0300", "mathring": "\u030a"}
+# Commands without a look of their own, and thin spaces Word sets by itself.
+LATEX_IGNORED = set("displaystyle textstyle scriptstyle scriptscriptstyle limits nolimits left. right. big Big bigg "
+                    "Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr bigm Bigm hline nonumber notag boldmath rm it "
+                    "bf sf tt cal normalsize small large Large , ! : ; > / hfill allowbreak protect strut null "
+                    "relax thinspace negthinspace".split())
+LATEX_FONTS = {"mathrm": "p", "textrm": "p", "text": "p", "textnormal": "p", "mbox": "p", "hbox": "p", "mathsf": "p",
+               "textsf": "p", "mathtt": "p", "texttt": "p", "operatorname": "p", "operatorname*": "p", "mathop": "p",
+               "mathbf": "b", "textbf": "b", "boldsymbol": "bi", "bm": "bi", "pmb": "bi", "mathit": "i",
+               "textit": "i", "emph": "i", "mathnormal": "i"}
+LATEX_ALPHABETS = {"mathbb": ("𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ", ""),
+                   "mathcal": ("𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵", ""),
+                   "mathfrak": ("𝔄𝔅ℭ𝔇𝔈𝔉𝔊ℌℑ𝔍𝔎𝔏𝔐𝔑𝔒𝔓𝔔ℜ𝔖𝔗𝔘𝔙𝔚𝔛𝔜ℨ", "𝔞𝔟𝔠𝔡𝔢𝔣𝔤𝔥𝔦𝔧𝔨𝔩𝔪𝔫𝔬𝔭𝔮𝔯𝔰𝔱𝔲𝔳𝔴𝔵𝔶𝔷")}
+LATEX_ALPHABETS["mathscr"] = LATEX_ALPHABETS["mathcal"]
+LATEX_MATRICES = {"matrix": ("", ""), "array": ("", ""), "smallmatrix": ("", ""), "aligned": ("", ""),
+                  "align": ("", ""), "align*": ("", ""), "split": ("", ""), "gathered": ("", ""),
+                  "pmatrix": ("(", ")"), "bmatrix": ("[", "]"), "Bmatrix": ("{", "}"), "vmatrix": ("|", "|"),
+                  "Vmatrix": ("‖", "‖"), "cases": ("{", "")}
+LATEX_CLOSERS = {"(": ")", "[": "]", "{": "}", "⌈": "⌉", "⌊": "⌋", "⟨": "⟩"}
+LATEX_NEGATED = {"=": "≠", "∈": "∉", "≡": "≢", "⊂": "⊄", "⊆": "⊈", "∃": "∄", "∣": "∤", "∼": "≁", "≤": "≰", "≥": "≱",
+                 "<": "≮", ">": "≯", "≅": "≇", "→": "↛", "⇒": "⇏"}
+# Where the body of a sum ends when nothing brackets it.
+LATEX_RELATIONS = set("=<>≤≥≠≡≈∼≃≅∝≪≫∈∉⊂⊆⊃⊇→⇒⇔⟹⟺↔,;+−")
+
+
+class LatexToWord:
+    """LaTeX, as the reader writes it, to Office Math markup. Raises ValueError on
+    anything unknown, so that a formula is never silently mangled."""
+
+    def __init__(self, latex, doubtful=False):
+        self.tokens = re.findall(r"\\[A-Za-z]+\*?|\\.|\S", latex)
+        self.place = 0
+        self.unmatched = set()
+        self.run_format = ('<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>'
+                           + ('<w:highlight w:val="yellow"/>' if doubtful else "") + "</w:rPr>")
+
+    def convert(self):
+        result = self.row(())
+        if self.place < len(self.tokens):
+            raise ValueError(self.tokens[self.place])
+        if not result:
+            raise ValueError("empty")
+        return f"<m:oMath>{result}</m:oMath>"
+
+    def peek(self):
+        return self.tokens[self.place] if self.place < len(self.tokens) else None
+
+    def take(self, expected=None):
+        token = self.peek()
+        if token is None or (expected is not None and token != expected):
+            raise ValueError(f"{token} instead of {expected}")
+        self.place += 1
+        return token
+
+    def run(self, text, style=None):
+        # Upright letters as "normal text": LibreOffice ignores the plain style.
+        style = ("" if not style else "<m:rPr><m:nor/></m:rPr>" if style == "p"
+                 else f'<m:rPr><m:sty m:val="{style}"/></m:rPr>')
+        return f'<m:r>{style}{self.run_format}<m:t xml:space="preserve">{xml_escape(text)}</m:t></m:r>'
+
+    def row(self, stops):
+        """Everything up to one of the stops, which is left in place."""
+        parts = []
+        while self.peek() is not None and self.peek() not in stops:
+            parts.append(self.scripted(stops))
+        return self.joined("".join(parts))
+
+    def joined(self, xml):
+        # Neighboring plain letters become one run, as if typed together.
+        start, stop = f'<m:r>{self.run_format}<m:t xml:space="preserve">', "</m:t></m:r>"
+        return re.sub(f"(?:{re.escape(start)}[^<]*{stop}){{2,}}",
+                      lambda runs: start + runs.group().replace(start, "").replace(stop, "") + stop, xml)
+
+    def group(self):
+        """A braced argument, or the single token that stands for one."""
+        while self.peek() in ("\\,", "\\!", "\\:", "\\;", "\\displaystyle", "\\textstyle"):
+            self.take()
+        if self.peek() == "{":
+            self.take()
+            content = self.row(("}",))
+            self.take("}")
+            return content
+        return self.atom(())[0]
+
+    def raw_group(self):
+        """The text of a braced argument, for names and column layouts."""
+        self.take("{")
+        depth, words = 1, []
+        while depth:
+            token = self.take()
+            depth += (token == "{") - (token == "}")
+            if depth and token not in "{}":
+                words.append({"\\ ": " ", "~": " ", "\\quad": " ", "\\,": " "}.get(token, token))
+        return "".join(words)
+
+    def scripts(self):
+        below = above = ""
+        while self.peek() in ("^", "_", "\\limits", "\\nolimits", "'"):
+            token = self.take()
+            if token == "_":
+                below += self.group()
+            elif token == "^":
+                above += self.group()
+            elif token == "'":
+                above += self.run("′")
+        return below, above
+
+    def scripted(self, stops):
+        base, kind = self.atom(stops)
+        below, above = self.scripts()
+        return self.with_scripts(base, kind, below, above, stops)
+
+    def with_scripts(self, base, kind, below, above, stops):
+        # LibreOffice looks for operands around a lone sign, as in the set Z+.
+        lone = re.escape(self.run("\0")).replace("\0", "([+−∗×⋅=])")
+        below, above = (re.sub(f"^{lone}$", lambda sign: self.run(sign.group(1), "p"), script)
+                        for script in (below, above))
+        if kind == "nary" and base not in "∑∏∐∫∬∭∮":
+            # It cannot draw big unions either, so those are a sign with limits.
+            base, kind = self.run(base, "p"), "limit"
+        if kind == "nary":
+            # Word wants to know what is summed: up to the next relation or stop.
+            body = []
+            while (self.peek() is not None and self.peek() not in stops
+                   and self.peek() not in LATEX_CLOSERS.values() and self.peek() not in ("\\}", "\\right", "&", "\\\\")
+                   and LATEX_SYMBOLS.get(self.peek()[1:], self.peek().replace("-", "−")) not in LATEX_RELATIONS):
+                body.append(self.scripted(stops))
+            place = "subSup" if base in "∫∬∭∮" else "undOvr"
+            return (f'<m:nary><m:naryPr><m:chr m:val="{base}"/><m:limLoc m:val="{place}"/>'
+                    + ("" if below else '<m:subHide m:val="1"/>') + ("" if above else '<m:supHide m:val="1"/>')
+                    + f"</m:naryPr><m:sub>{below}</m:sub><m:sup>{above}</m:sup>"
+                      f"<m:e>{self.joined(''.join(body))}</m:e></m:nary>")
+        if kind == "limit":
+            if below:
+                base = f"<m:limLow><m:e>{base}</m:e><m:lim>{below}</m:lim></m:limLow>"
+            if above:
+                base = f"<m:limUpp><m:e>{base}</m:e><m:lim>{above}</m:lim></m:limUpp>"
+            return base
+        if below and above:
+            return f"<m:sSubSup><m:e>{base}</m:e><m:sub>{below}</m:sub><m:sup>{above}</m:sup></m:sSubSup>"
+        if below:
+            return f"<m:sSub><m:e>{base}</m:e><m:sub>{below}</m:sub></m:sSub>"
+        if above:
+            return f"<m:sSup><m:e>{base}</m:e><m:sup>{above}</m:sup></m:sSup>"
+        return base
+
+    def delimited(self, opening, closing, content):
+        return (f'<m:d><m:dPr><m:begChr m:val="{xml_escape(opening)}"/><m:endChr m:val="{xml_escape(closing)}"/>'
+                f"</m:dPr><m:e>{content}</m:e></m:d>")
+
+    def delimiter(self):
+        token = self.take()
+        if token == ".":
+            return ""
+        if token == "\\|":
+            return "‖"
+        return LATEX_SYMBOLS.get(token[1:], token[1:]) if token.startswith("\\") else token
+
+    def bracket(self, opening, stops):
+        """A plain bracket: tall contents or an exponent need one that grows."""
+        start = self.place
+        closing = LATEX_CLOSERS[opening]
+        names = ("\\}", "\\rbrace") if opening == "{" else (
+            closing, *("\\" + name for name, symbol in LATEX_SYMBOLS.items() if symbol == closing))
+        if start not in self.unmatched:
+            try:
+                content = self.row((*names, *stops, "}", "&", "\\\\", "\\right"))
+                if self.peek() in names:
+                    self.take()
+                    if self.peek() in ("^", "_") or re.search("<m:(f|nary|m|limLow|rad)>", content):
+                        return self.delimited(opening, closing, content)
+                    return self.joined(self.run(opening) + content + self.run(closing))
+            except ValueError:
+                pass
+            # Each lone bracket is tried once, or a row of them would take forever.
+            self.unmatched.add(start)
+        self.place = start
+        # As text: [0, 1) is fine in Word, but LibreOffice insists on pairs.
+        return self.run(opening, "p")
+
+    def matrix(self, name):
+        opening, closing = LATEX_MATRICES[name]
+        if name == "array":
+            if self.peek() == "[":
+                while self.take() != "]":
+                    pass
+            self.raw_group()
+        rows = [[]]
+        while True:
+            rows[-1].append(self.row(("&", "\\\\", "\\end")))
+            token = self.take()
+            if token == "\\end":
+                self.raw_group()
+                break
+            if token == "\\\\":
+                rows.append([])
+        if len(rows) > 1 and not any(rows[-1]):
+            rows.pop()
+        width = max(map(len, rows))
+        side = "left" if name in ("cases", "aligned", "align", "align*", "split") else "center"
+        table = (f'<m:m><m:mPr><m:mcs><m:mc><m:mcPr><m:count m:val="{width}"/><m:mcJc m:val="{side}"/>'
+                 "</m:mcPr></m:mc></m:mcs></m:mPr>"
+                 + "".join("<m:mr>" + "".join(f"<m:e>{cell}</m:e>" for cell in row + [""] * (width - len(row)))
+                           + "</m:mr>" for row in rows) + "</m:m>")
+        return self.delimited(opening, closing, table) if opening or closing else table
+
+    def atom(self, stops):
+        """One building block and what its scripts mean: 'nary', 'limit' or None."""
+        token = self.take()
+        if token == "{":
+            # {\sum} is still a sum, and ^ or _ after it still are its bounds.
+            start = self.place
+            inner, kind = self.atom(("}",)) if self.peek() not in ("}", None) else ("", None)
+            if kind and self.peek() == "}":
+                self.take()
+                return inner, kind
+            self.place = start
+            content = self.row(("}",))
+            self.take("}")
+            return content, None
+        if token in ("^", "_"):
+            # A script with nothing before it: {}^{n}C.
+            self.place -= 1
+            return self.run("\u200b"), None
+        if token in ("}", "&") or token == "\\\\":
+            raise ValueError(token)
+        if token in "([":
+            return self.bracket(token, stops), None
+        if token in ")]":
+            return self.run(token, "p"), None
+        if not token.startswith("\\"):
+            return self.run({"-": "−", "*": "∗", "'": "′", "~": " ", "|": "∣"}.get(token, token)), None
+        return self.command(token[1:], stops)
+
+    def command(self, name, stops):
+        if name in LATEX_IGNORED:
+            return "", None
+        if name in ("quad", "qquad"):
+            return self.run("\u2003" * (1 + (name == "qquad"))), None
+        if name in (" ", "enspace", "enskip"):
+            return self.run(" "), None
+        if name in ("lbrace", "{", "lceil", "lfloor", "langle"):
+            return self.bracket("{" if name == "{" else LATEX_SYMBOLS[name], stops), None
+        if name in "%$#&_":
+            return self.run(name), None
+        if name == "|":
+            return self.run("‖"), None
+        if name == "}" or LATEX_SYMBOLS.get(name) in LATEX_CLOSERS.values():
+            return self.run(LATEX_SYMBOLS.get(name, name), "p"), None
+        if name in LATEX_SYMBOLS:
+            return self.run(LATEX_SYMBOLS[name]), None
+        if name in LATEX_NARY:
+            return LATEX_NARY[name], "nary"
+        if name in LATEX_LIMITS:
+            return self.run(name, "p"), "limit"
+        if name in LATEX_FUNCTIONS:
+            return self.run(name, "p") + ("" if self.peek() in ("^", "_", "(", "{", None) else self.run("\u2009")), None
+        if name in ("bmod", "mod"):
+            return self.run(" mod ", "p"), None
+        if name == "pmod":
+            return self.run("\u2003(mod ", "p") + self.group() + self.run(")", "p"), None
+        if name in ("frac", "dfrac", "tfrac", "cfrac"):
+            return f"<m:f><m:num>{self.group()}</m:num><m:den>{self.group()}</m:den></m:f>", None
+        if name in ("binom", "dbinom", "tbinom", "atop"):
+            return self.delimited("(", ")", '<m:f><m:fPr><m:type m:val="noBar"/></m:fPr>'
+                                  f"<m:num>{self.group()}</m:num><m:den>{self.group()}</m:den></m:f>"), None
+        if name == "sqrt":
+            degree = ""
+            if self.peek() == "[":
+                self.take()
+                degree = self.row(("]",))
+                self.take("]")
+            hidden = "" if degree else '<m:radPr><m:degHide m:val="1"/></m:radPr>'
+            return f"<m:rad>{hidden}<m:deg>{degree}</m:deg><m:e>{self.group()}</m:e></m:rad>", None
+        if name in ("overline", "bar", "underline"):
+            place = "bot" if name == "underline" else "top"
+            return f'<m:bar><m:barPr><m:pos m:val="{place}"/></m:barPr><m:e>{self.group()}</m:e></m:bar>', None
+        if name in LATEX_ACCENTS:
+            return (f'<m:acc><m:accPr><m:chr m:val="{LATEX_ACCENTS[name]}"/></m:accPr>'
+                    f"<m:e>{self.group()}</m:e></m:acc>"), None
+        if name in ("overbrace", "underbrace"):
+            sign, place, against = ("⏞", "top", "bot") if name == "overbrace" else ("⏟", "bot", "top")
+            return (f'<m:groupChr><m:groupChrPr><m:chr m:val="{sign}"/><m:pos m:val="{place}"/>'
+                    f'<m:vertJc m:val="{against}"/></m:groupChrPr><m:e>{self.group()}</m:e></m:groupChr>'), "limit"
+        if name in ("underset", "overset", "stackrel"):
+            return self.stacked(name, stops)
+        if name == "not":
+            following = self.take()
+            symbol = LATEX_SYMBOLS.get(following[1:]) if following.startswith("\\") else following
+            if symbol is None:
+                raise ValueError(following)
+            return self.run(LATEX_NEGATED.get(symbol, symbol + "\u0338")), None
+        if name == "left":
+            opening, pieces = self.delimiter(), []
+            while True:
+                pieces.append(self.row(("\\right", "\\middle")))
+                if self.take() == "\\right":
+                    break
+                pieces.append(self.run(self.delimiter()))
+            return self.delimited(opening, self.delimiter(), "".join(pieces)), None
+        if name == "begin":
+            kind = self.raw_group()
+            if kind not in LATEX_MATRICES:
+                raise ValueError(kind)
+            return self.matrix(kind), None
+        if name in LATEX_FONTS or name in LATEX_ALPHABETS:
+            return self.styled(name), "limit" if name == "operatorname*" else None
+        if name in ("substack", "tag", "label", "phantom", "hspace", "vspace", "color"):
+            inner = self.raw_group() if name != "substack" else self.group()
+            return (inner if name == "substack" else self.run(f"\u2003({inner})") if name == "tag" else ""), None
+        raise ValueError("\\" + name)
+
+    def styled(self, name):
+        start = self.place
+        try:
+            text = self.raw_group() if self.peek() == "{" else self.take()
+        except ValueError:
+            text = "\\"
+        if "\\" in text:
+            # Symbols inside: keep them, let go of the font.
+            self.place = start
+            return self.group()
+        if text == "mod":
+            return self.run(" mod ", "p")
+        if name in LATEX_ALPHABETS:
+            capitals, small = LATEX_ALPHABETS[name]
+            text = "".join(capitals[ord(ch) - 65] if "A" <= ch <= "Z" else
+                           small[ord(ch) - 97] if small and "a" <= ch <= "z" else ch for ch in text)
+            return self.run(text, "p")
+        return self.run(text, LATEX_FONTS[name]) if text else ""
+
+    def stacked(self, name, stops):
+        r"""\underset{i=1}{\overset{n}{\sum}} is the reader's way to write a sum."""
+        extra = self.group()
+        braced = self.peek() == "{"
+        if braced:
+            self.take()
+        while self.peek() in ("\\displaystyle", "\\,", "\\!"):
+            self.take()
+        inner = ("",)
+        if self.peek() is not None and self.peek() != "}":
+            inner = (self.command(self.take()[1:], ("}",)) if self.peek().startswith("\\") else self.atom(("}",)))
+        base, kind = inner if len(inner) == 2 else ("", None)
+        if kind == "bounded":
+            bounds, base = base
+        else:
+            bounds = ["", ""]
+        rest = self.row(("}",)) if braced else ""
+        if braced:
+            self.take("}")
+        bounds[name != "underset"] += extra
+        if kind in ("nary", "bounded") and not rest:
+            return self.finish_bounds(bounds, base, stops)
+        if kind == "nary":
+            base = self.run(base)
+        tag = "limLow" if name == "underset" else "limUpp"
+        return f"<m:{tag}><m:e>{base}{rest}</m:e><m:lim>{extra}</m:lim></m:{tag}>", "limit"
+
+    def finish_bounds(self, bounds, base, stops):
+        # Still inside another \underset: hand the bounds outwards.
+        if stops == ("}",) and self.peek() == "}":
+            return (bounds, base), "bounded"
+        below, above = self.scripts()
+        return self.with_scripts(base, "nary", bounds[0] + below, bounds[1] + above, stops), None
+
+
+def formula_xml(latex, confidence):
+    """The equation, or the bare LaTeX when it holds something Word cannot show."""
+    doubtful = confidence < FORMULA_DOUBT
+    try:
+        return LatexToWord(latex, doubtful).convert()
+    except (ValueError, IndexError):
+        return ('<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr>'
+                f'<w:t xml:space="preserve">{xml_escape(latex)}</w:t></w:r>')
+
+
+def load_formula_models(directory, threads):
+    """ONNX sessions for finding formulas and reading them as LaTeX."""
+    import onnxruntime
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.log_severity_level = 3
+    sessions = [onnxruntime.InferenceSession(os.path.join(directory, name), options, providers=["CPUExecutionProvider"])
+                for name in FORMULA_FILES[:3]]
+    with open(os.path.join(directory, FORMULA_FILES[3]), encoding="utf-8") as file:
+        vocabulary = json.load(file)["model"]["vocab"]
+    # Byte-level BPE writes bytes as printable characters; only a space matters here.
+    return (*sessions, {number: token.replace("Ġ", " ") for token, number in vocabulary.items()})
+
+
+def find_formulas(rgb, finder):
+    """Boxes of formulas in pixels: (x0, y0, x1, y1, stands alone on its line)."""
+    h, w = rgb.shape[:2]
+    scale = FORMULA_PAGE_PX / max(h, w)
+    size = round(w * scale), round(h * scale)
+    canvas_h, canvas_w = (math.ceil(side / 32) * 32 for side in size[::-1])
+    board = np.full((canvas_h, canvas_w, 3), 114, np.uint8)
+    board[:size[1], :size[0]] = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_CUBIC)
+    found = finder.run(None, {"images": board.transpose(2, 0, 1)[None].astype(np.float32) / 255})[0][0].T
+    scores = found[:, 4:].max(axis=1)
+    found, scores = found[scores >= FORMULA_SCORE], scores[scores >= FORMULA_SCORE]
+    boxes = [[x - bw / 2, y - bh / 2, bw, bh] for x, y, bw, bh in found[:, :4].tolist()]
+    kept = np.array(cv2.dnn.NMSBoxes(boxes, scores.tolist(), FORMULA_SCORE, 0.45), dtype=int).ravel()
+    result = []
+    for index in kept:
+        x, y, bw, bh = (side / scale for side in boxes[index])
+        result.append((max(0, x), max(0, y), min(w, x + bw), min(h, y + bh), bool(found[index, 5] > found[index, 4])))
+    return sorted(result, key=lambda box: (box[1], box[0]))
+
+
+def read_formulas(crops, encoder, decoder, vocabulary):
+    """LaTeX and confidence (0-1) of each cropped formula."""
+    results = [("", 0.0)] * len(crops)
+    # Formulas of similar length share a batch, and leave it as they finish.
+    order = sorted(range(len(crops)), key=lambda number: crops[number].shape[1])
+    for start in range(0, len(order), 8):
+        running = np.array(order[start:start + 8])
+        batch = np.stack([cv2.resize(crops[number], (384, 384), interpolation=cv2.INTER_AREA
+                                     if min(crops[number].shape[:2]) > 384 else cv2.INTER_CUBIC)
+                          for number in running])
+        pixels = (batch.transpose(0, 3, 1, 2).astype(np.float32) / 255 - 0.5) / 0.5
+        seen = encoder.run(None, {"pixel_values": pixels})[0]
+        tokens = np.ones((len(running), 1), np.int64)
+        doubt = np.zeros(len(running))
+        for _ in range(FORMULA_MAX_TOKENS):
+            logits = decoder.run(None, {"input_ids": tokens, "encoder_hidden_states": seen})[0][:, -1]
+            following = logits.argmax(axis=1)
+            doubt += np.log(np.exp(logits - logits.max(axis=1, keepdims=True)).sum(axis=1))
+            for row in np.flatnonzero(following == 2):
+                pieces = [vocabulary[number] for number in tokens[row, 1:].tolist() if number > 4]
+                # The reader forgets the backslash of these two.
+                latex = "".join(" \\" + piece if piece in ("pmod", "bmod") and not before.endswith("\\") else piece
+                                for before, piece in zip([""] + pieces, pieces))
+                # Crumbs of the neighboring word look like a leading dot.
+                latex = re.sub(r"^\s*(?:\\(?:cdot|quad|qquad|[,:;! ])(?![A-Za-z])\s*)+", "", latex)
+                # A small fraction misread as scripts: nothing else has a bar down there.
+                latex = re.sub(r"_ \{ \\overline \{ ((?:[^{}]|\{[^{}]*\})*)\} \} \^ \{ ([^{}]*)\}",
+                               r"\\frac { \2} { \1}", latex)
+                results[running[row]] = latex.strip(), math.exp(-doubt[row] / (len(pieces) + 1))
+            tokens = np.hstack([tokens, following[:, None]])
+            going = following != 2
+            if not going.any():
+                break
+            running, tokens, doubt, seen = running[going], tokens[going], doubt[going], seen[going]
+    return results
+
+
+FORMULA_MODELS = None
+
+
+def page_formulas(rgb, args):
+    """Formulas on the page: (box in page fractions, stands alone, LaTeX, confidence)."""
+    global FORMULA_MODELS
+    if FORMULA_MODELS is None:
+        # Loaded inside each worker: the runtime's threads do not survive a fork.
+        FORMULA_MODELS = load_formula_models(args.formulas, max(1, (os.cpu_count() or 1) // args.jobs))
+    h, w = rgb.shape[:2]
+    boxes = find_formulas(rgb, FORMULA_MODELS[0])
+    crops = []
+    for x0, y0, x1, y1, _ in boxes:
+        pad = max(3, round(0.12 * min(y1 - y0, x1 - x0)))
+        crops.append(rgb[max(0, int(y0) - pad):int(y1) + pad + 1, max(0, int(x0) - pad):int(x1) + pad + 1])
+    found = []
+    for (x0, y0, x1, y1, alone), (latex, confidence) in zip(boxes, read_formulas(crops, *FORMULA_MODELS[1:])):
+        plain = re.sub(r"\\(math|text)[a-z]+|\\[,!:; ]|[{}\s]", "", latex)
+        plain = plain.strip(".,;:~")
+        # 'xi' or '12' is a word or a number, and a block of words (an address, a
+        # caption) is no formula either: OCR reads those better.
+        written = sum(map(len, re.findall("[A-Za-z]{4,}", re.sub(r"\\[a-z]+|[~.]", " ", plain))))
+        prose = written >= 20 and written >= 0.5 * len(re.sub(r"\\[a-z]+", "", plain))
+        letter = alone and re.fullmatch(r"(?:\\[a-z]+)?[A-Za-z]", plain)
+        if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
+                and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
+            found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))
+    return found
+
+
+def place_formulas(words, formulas, letter):
+    """Swap the words Tesseract made of each formula for a mark that stands for it.
+    `letter` is the letter size in page fractions (width, height)."""
+    words = [(FORMULA_MARKS.sub("", word[0]), *word[1:]) for word in words]
+    for number, ((x0, y0, x1, y1), alone, _, _) in enumerate(formulas):
+        mark = chr(FORMULA_MARK + number)
+        middle = (y0 + y1) / 2
+        kept, before, after = [], "", ""
+        start, stop = x0, x1
+        row = []
+        for word in words:
+            text, left, top, width, height, line = word
+            shared = min(x1, left + width) - max(x0, left)
+            # A tall formula swallows whatever was read inside it, sums' bounds too.
+            level = top <= middle <= top + height or (alone and y0 <= top + height / 2 <= y1)
+            if level and not alone:
+                row.append(word)
+            if not level or shared <= 0.05 * width or not text:
+                kept.append(word)
+                continue
+            if FORMULA_MARKS.search(text):
+                kept.append(word)
+                continue
+            # Letters sticking out of the box belong to the sentence: (n, n'nin, x.
+            shares = [0.55 if ch in "iıljtfrI.,:;'’!()[]" else 1.5 if ch in "mwMW" else 1 for ch in text]
+            centers = [left + width * (sum(shares[:i]) + share / 2) / sum(shares) for i, share in enumerate(shares)]
+            head = "".join(ch for ch, center in zip(text, centers) if center < x0)
+            tail = "".join(ch for ch, center in zip(text, centers) if center > x1)
+            if shared >= 0.7 * width:
+                head, tail = re.sub(r"[^(\[“\"]", "", head), re.sub(r"[^)\].,;:!?”\"]", "", tail)
+            before, after = before + head, after + tail
+            start, stop = min(start, left) if head else start, max(stop, left + width) if tail else stop
+        if row:
+            # Sit on the row as an ordinary word, as tall as its nearest neighbor.
+            near = min(row, key=lambda word: max(x0 - word[1] - word[3], word[1] - x1))
+            top, height, line = near[2], near[4], near[5]
+        else:
+            top, height, line = middle - letter[1] / 2, letter[1], ("formula", str(number), "0", "0")
+        # 'Hern' was 'Her n', but in n'nin the ending stays attached.
+        before += " " if re.search(r"\w$", before) else ""
+        after = (" " if re.match(r"\w", after) else "") + after
+        word = (before + mark + after, start, top, stop - start, height, line)
+        place = next((i for i, other in enumerate(kept) if other[5] == line), None)
+        if place is None:
+            # A line of its own goes before the first line that starts below it.
+            place = next((i for i, other in enumerate(kept) if other[2] > middle and other[1] < x1 + 0.3), len(kept))
+            while 0 < place < len(kept) and kept[place - 1][5] == kept[place][5]:
+                place -= 1
+        kept.insert(place, word)
+        words = kept
+    return [word for word in words if word[0]]
+
+
 def worker_init():
     # Each worker handles one page; nested thread pools only oversubscribe.
     cv2.setNumThreads(1)
@@ -2125,9 +2754,28 @@ def default_output(inputs):
     return f"{name}.pdf"
 
 
+def formula_directory(args, output):
+    """Where the formula models are, or None when they are not needed or not installed."""
+    if not args.formulas or output.suffix.lower() != ".docx":
+        return None
+    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    directory = os.environ.get("PAPER_EXORCIST_FORMULAS") or os.path.join(data, "paper-exorcist", "formulas")
+    if not all(os.path.isfile(os.path.join(directory, name)) for name in FORMULA_FILES):
+        return None
+    # `make install-formulas` keeps the runtime beside the models, so that it
+    # cannot upset the packages of anything else. Last in line: ours come first.
+    sys.path.append(os.path.join(directory, "python"))
+    if importlib.util.find_spec("onnxruntime") is None:
+        print(say("Warning: formulas stay plain text without onnxruntime. "
+                  "Run `make install-formulas` again."), file=sys.stderr)
+        return None
+    return directory
+
+
 def create_output(args):
     files = collect_inputs(args.inputs, args.recursive)
     output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
+    args.formulas = formula_directory(args, output)
     if output.suffix.lower() not in (".pdf", ".docx"):
         raise ValueError(say("The output must end in .pdf or .docx."))
     if output.suffix.lower() == ".docx" and not args.ocr:
@@ -2190,10 +2838,10 @@ def write_output(pages, output, args):
                 print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
                 for message in messages[1:]:
                     print(f"    {message}", file=sys.stderr)
-                for image, words, layout in sheets:
+                for image, words, layout, formulas in sheets:
                     with image:
                         if docx:
-                            texts.append(page_paragraphs(words, image.size))
+                            texts.append(page_paragraphs(words, image.size, formulas))
                         else:
                             draw_page(pdf, image, words, layout, source_format, args)
                     drawn += 1
