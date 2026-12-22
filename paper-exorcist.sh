@@ -52,6 +52,10 @@ COLORED_RIM_LIMIT = 0.08
 RIM_COLOR_DISTANCE = 16
 # A letter or two of the Latin alphabet, or none: not worth keeping when unsure.
 DOUBTFUL_CRUMB = re.compile(r"[^\w]*[A-Za-zÀ-ɏ]{0,2}[^\w]*")
+# What starts the caption of a figure or a table: it stays text.
+FIGURE_CAPTION = re.compile(r"(şekil|şema|figure|fig|tablo|table|çizelge|abbildung|abb|figura|рис)\b\.?", re.IGNORECASE)
+# The long side of a figure's picture in a .docx, at most.
+FIGURE_MOST_PX = 1600
 # Marks the lines of words that a second look found; Tesseract's own start with a number.
 OVERLOOKED = "overlooked"
 # The edge of a page: this many pixels in, paper is this much brighter or differently
@@ -319,6 +323,10 @@ TURKISH = {
         "Uyarı: fotoğraf bulanık görünüyor: OCR kelime kaçıracak. Kıpırdamayın, kameranın odaklanmasını bekleyin.",
     "Leave formulas in a .docx as OCR reads them, not as equations":
         ".docx içindeki formülleri denkleme çevirme, OCR'ın okuduğu gibi bırak",
+    "Leave drawings and photographs out of a .docx":
+        ".docx dosyasına çizimleri ve fotoğrafları koyma",
+    "Figures: {count} placed in the document":
+        "Şekiller: {count} tanesi belgeye yerleştirildi",
     "Formulas: {count} turned into equations":
         "Formüller: {count} tanesi denkleme çevrildi",
     "; {count} of them unsure, marked yellow":
@@ -478,6 +486,8 @@ def arguments():
                         help=say("OCR time limit per page (default: 120 seconds)"))
     parser.add_argument("--no-formulas", dest="formulas", action="store_false",
                         help=say("Leave formulas in a .docx as OCR reads them, not as equations"))
+    parser.add_argument("--no-figures", dest="figures", action="store_false",
+                        help=say("Leave drawings and photographs out of a .docx"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
                         help=say("Show the version and exit"))
     args = parser.parse_args()
@@ -1606,6 +1616,148 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
     return found
 
 
+def find_figures(rgb, words, formulas=()):
+    """Drawings and photographs on a page: (box in page fractions, picture file, labels).
+
+    Whatever is too big to be a letter and is neither a rule nor a table starts a
+    figure; the marks and short labels close to it belong to it as well.
+    """
+    height = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    if height is None:
+        return []
+    # Everything at one size, letters OCR_LETTER_PX tall.
+    scale = min(1.0, OCR_LETTER_PX / height)
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter = height * scale
+    rows, columns = small.shape[:2]
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+
+    # Photographs: patches much darker than the paper around them, with all that is
+    # not paper connected to them. Shadows and the desk reach the rim; pictures do not.
+    quarter = cv2.resize(small, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    window = max(3, round(30 * letter / 4)) | 1
+    paper = cv2.morphologyEx(quarter, cv2.MORPH_CLOSE, np.ones((window, window), np.uint8))
+    paper = cv2.blur(paper, (9, 9))
+    paper_gray = cv2.resize(cv2.cvtColor(paper, cv2.COLOR_RGB2GRAY), (columns, rows), interpolation=cv2.INTER_LINEAR)
+    shade = gray / np.maximum(paper_gray, 1).astype(np.float32)
+    brush = np.ones((max(3, round(1.2 * letter)),) * 2, np.uint8)
+    dim = cv2.morphologyEx((shade < 0.86).astype(np.uint8), cv2.MORPH_OPEN, brush)
+    dark = cv2.morphologyEx((shade < 0.55).astype(np.uint8), cv2.MORPH_OPEN, brush)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(dim, 8)
+    left, top, wide, tall, area = stats.T
+    pictures = np.minimum(wide, tall) >= 4 * letter
+    pictures &= (left > 0) & (top > 0) & (left + wide < columns) & (top + tall < rows)
+    pictures &= np.bincount(labels[dark > 0], minlength=len(stats)) >= 0.05 * area
+    pictures[0] = False
+    photos = pictures[labels]
+
+    clean = erase_rim(erase_leaders(scan_image(small), letter), letter)
+    ink = ((clean < 170) | photos).astype(np.uint8)
+    boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
+    # A word is a label unless it stands in a row of others: that is a sentence.
+    lines = {}
+    for word, box in zip(words, boxes):
+        lines.setdefault(word[5], []).append((box, word[0]))
+    prose = np.zeros((rows, columns), np.uint8)
+    label_boxes = []
+    for line in lines.values():
+        line.sort()
+        runs = [[line[0]]]
+        for item in line[1:]:
+            if item[0][0] - runs[-1][-1][0][2] > 2 * letter:
+                runs.append([])
+            runs[-1].append(item)
+        for run in runs:
+            caption = FIGURE_CAPTION.match(run[0][1]) or (run is not runs[0] and FIGURE_CAPTION.match(runs[0][0][1]))
+            if len(run) > 3 or caption:
+                x0, y0 = (min(box[i] for box, _ in run) for i in (0, 1))
+                x1, y1 = (max(box[i] for box, _ in run) for i in (2, 3))
+                cv2.rectangle(prose, (int(x0), int(y0)), (int(x1), int(y1)), 1, -1)
+            else:
+                label_boxes += [box for box, _ in run]
+    covered = np.zeros((rows, columns), np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        cv2.rectangle(covered, (int(x0) - 2, int(y0) - 2), (int(x1) + 2, int(y1) + 2), 1, -1)
+    for (x0, y0, x1, y1), alone, *_ in formulas:
+        if not alone:
+            continue  # already among the words
+        cv2.rectangle(prose, (int(x0 * columns) - 3, int(y0 * rows) - 3), (int(x1 * columns) + 3, int(y1 * rows) + 3), 1, -1)
+
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    left, top, wide, tall, area = stats.T
+    counted = np.maximum(area, 1)
+    in_word = np.bincount(labels[covered > 0], minlength=len(stats)) / counted
+    in_prose = np.bincount(labels[prose > 0], minlength=len(stats)) / counted
+    big = (np.maximum(wide, tall) >= 2.5 * letter) & ((in_word < 0.6) | (tall > 3 * letter)) & (in_prose < 0.5)
+    rule = (tall <= 0.6 * letter + 0.03 * wide) & (wide > 8 * letter) | (wide <= 0.6 * letter + 0.03 * tall) & (tall > 12 * letter)
+    seeds = big & ~rule
+    seeds[0] = False
+    loose = (area >= 3) & (in_prose < 0.3) & ~rule
+    loose[0] = False
+    # Near neighbors melt into one figure.
+    mass = (loose[labels] & (ink > 0)).astype(np.uint8)
+    for x0, y0, x1, y1 in label_boxes:
+        cv2.rectangle(mass, (int(x0), int(y0)), (int(x1), int(y1)), 1, -1)
+    mass[prose > 0] = 0
+    reach = max(3, round(2.2 * letter)) | 1
+    near = cv2.dilate(mass, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
+    _, groups = cv2.connectedComponents(near, connectivity=8)
+    started = seeds[labels] & (mass > 0)
+    found = []
+    for group in np.unique(groups[started]):
+        inside = (groups == group) & (mass > 0)
+        ys, xs = np.nonzero(inside)
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        width, tall = x1 - x0, y1 - y0
+        start = started & inside
+        if (min(width, tall) < 4 * letter or max(width, tall) < 8 * letter
+                # Fingers and shadows come in from the side; big letters are a title.
+                or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
+                or covered[start].mean() > 0.6
+                # A frame around sentences is a definition in a box, not a drawing.
+                or prose[y0:y1, x0:x1].mean() > 0.25
+                or is_table(start[y0:y1, x0:x1].astype(np.uint8), letter)):
+            continue
+        labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
+                         if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
+                         prose[min(rows - 1, int((b + d) / 2)), min(columns - 1, int((a + c) / 2))]]
+        # Air around a drawing; a photograph loses its soft edge instead.
+        photo = photos[y0:y1, x0:x1].mean() > 0.5
+        pad = -round(0.15 * letter) if photo else round(0.4 * letter)
+        x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(columns, x1 + pad), min(rows, y1 + pad)
+        crop = rgb[round(y0 / scale):round(y1 / scale), round(x0 / scale):round(x1 / scale)]
+        shrink = min(1.0, FIGURE_MOST_PX / max(crop.shape[:2]))
+        size = max(1, round(crop.shape[1] * shrink)), max(1, round(crop.shape[0] * shrink))
+        crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+        if not photo:
+            # Back on white paper, colors and shaded areas kept; what shows through is not.
+            around = paper[y0 // 4:math.ceil(y1 / 4) + 1, x0 // 4:math.ceil(x1 / 4) + 1]
+            crop = cv2.divide(crop, np.maximum(cv2.resize(around, size, interpolation=cv2.INTER_LINEAR), 1), scale=280)
+        file = io.BytesIO()
+        with Image.fromarray(crop) as picture:
+            if photo:
+                picture.save(file, "JPEG", quality=88)
+            else:
+                picture.quantize(32).save(file, "PNG", optimize=True)
+        found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
+    return found
+
+
+def is_table(lines, letter):
+    """A grid of rules; its text is worth more than its picture."""
+    lines = cv2.dilate(lines, np.ones((3, 3), np.uint8))
+    count = 0
+    for kernel in ((1, max(3, lines.shape[1] // 3)), (max(3, lines.shape[0] // 3), 1)):
+        rules = cv2.morphologyEx(lines, cv2.MORPH_OPEN, np.ones(kernel, np.uint8))
+        rules = cv2.dilate(rules, np.ones((3, 3), np.uint8))
+        number, _, stats, _ = cv2.connectedComponentsWithStats(rules, 8)
+        thin = stats[1:, cv2.CC_STAT_HEIGHT if kernel[0] == 1 else cv2.CC_STAT_WIDTH] < 1.5 * letter
+        if thin.sum() < 2:
+            return False
+        count += int(thin.sum())
+    return count >= 5
+
+
 def recognize_words(image, args, effective_dpi, formulas=()):
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
@@ -1736,6 +1888,7 @@ def render_page(index, path, label, args):
             layouts = [page_layout(image, args) for image in images]
             words = [None] * len(images)
             formulas = [()] * len(images)
+            figures = [()] * len(images)
             if args.ocr:
                 if args.formulas:
                     formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
@@ -1745,6 +1898,11 @@ def render_page(index, path, label, args):
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
+                if args.figures:
+                    figures = [find_figures(np.asarray(image.convert("RGB")), found, equations)
+                               for image, found, equations in zip(images, words, formulas)]
+                    if any(figures):
+                        messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 read = [confidence for found in formulas for *_, confidence in found]
                 if read:
                     messages.append(say("Formulas: {count} turned into equations", count=len(read)))
@@ -1759,7 +1917,7 @@ def render_page(index, path, label, args):
         # OpenCV/Pillow errors may not survive pickling back to the parent.
         raise ValueError(str(exc) or type(exc).__name__) from None
     source_format = "JPEG" if path.suffix.lower() in HEIF_SUFFIXES else IMAGE_FORMATS[path.suffix.lower()]
-    return list(zip(images, words, layouts, formulas)), source_format, messages, doubtful
+    return list(zip(images, words, layouts, formulas, figures)), source_format, messages, doubtful
 
 
 def draw_page(pdf, image, words, layout, source_format, args):
@@ -1781,7 +1939,7 @@ def draw_page(pdf, image, words, layout, source_format, args):
 
 # ---------------------------------------------------------------------------
 # Editable text: rebuild lines, paragraphs, headings, lists and tab stops from
-# the OCR words, then write them as a DOCX. Photos and drawings are left out.
+# the OCR words, then write them as a DOCX, with the figures where they were.
 
 # A4 with 2 cm margins, in twentieths of a point (twips).
 DOCX_PAGE = (11906, 16838)
@@ -1956,10 +2114,44 @@ def take_running_heads(lines, size, body, pitch):
     return taken
 
 
-def page_paragraphs(words, size, formulas=()):
+def picture_paragraphs(figures, size, text_left, text_right, words):
+    """A paragraph for each row of figures, as (its top in pixels, paragraph)."""
+    unit = DOCX_TEXT_WIDTH / max(1.0, text_right - text_left)
+    rows = []
+    for (x0, y0, x1, y1), data, labels in sorted(figures, key=lambda figure: figure[0][1]):
+        figure = {"x0": x0 * size[0], "x1": x1 * size[0], "y0": y0 * size[1], "y1": y1 * size[1], "data": data,
+                  "about": FORMULA_MARKS.sub("", " ".join(words[i][0] for i in labels)).strip()}
+        # Side by side on the page, side by side in the document.
+        if rows and min(figure["y1"], rows[-1][-1]["y1"]) - max(figure["y0"], rows[-1][-1]["y0"]) > 0.5 * min(
+                figure["y1"] - figure["y0"], rows[-1][-1]["y1"] - rows[-1][-1]["y0"]):
+            rows[-1].append(figure)
+        else:
+            rows.append([figure])
+    result = []
+    for row in rows:
+        row.sort(key=lambda figure: figure["x0"])
+        width = sum(figure["x1"] - figure["x0"] for figure in row) * unit
+        tall = max(figure["y1"] - figure["y0"] for figure in row) * unit
+        shrink = min(1.0, (DOCX_TEXT_WIDTH - 300 * (len(row) - 1)) / width, 0.8 * (DOCX_PAGE[1] - 2 * DOCX_MARGIN) / tall)
+        pictures = [{"data": figure["data"], "about": figure["about"],
+                     "size": [round((figure[b] - figure[a]) * unit * shrink) for a, b in (("x0", "x1"), ("y0", "y1"))]}
+                    for figure in row]
+        middle = ((row[0]["x0"] + row[-1]["x1"]) / 2 - text_left) * unit / DOCX_TEXT_WIDTH
+        align = None if middle < 0.35 else "right" if middle > 0.7 else "center"
+        result.append((min(figure["y0"] for figure in row), {
+            "text": "", "pictures": pictures, "heading": 0, "formulas": (), "align": align, "left": 0,
+            "first": 0, "before": 6, "tabs": []}))
+    return result
+
+
+def page_paragraphs(words, size, formulas=(), figures=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
+    every_word = words
+    # The labels of a figure are in its picture.
+    labels = {i for _, _, inside in figures for i in inside}
+    words = [word for i, word in enumerate(words or ()) if i not in labels]
     if not words:
-        return []
+        return [paragraph for _, paragraph in picture_paragraphs(figures, size, 0.1 * size[0], 0.9 * size[0], every_word)]
     lines = text_lines(words, size)
     body = max(1.0, statistics.median(w["y1"] - w["y0"] for line in lines for w in line["words"]))
     # A page number glued to its dot leader ('.......311', 'Doğruluğu....372')
@@ -2088,6 +2280,15 @@ def page_paragraphs(words, size, formulas=()):
     pitch = statistics.median(pitches) if pitches else 1.5 * body
     margin_left = min(set(snap.values()), key=lambda value: abs(value - text_left))
 
+    # Beside a figure the text ends where its neighbors end, not at the margin.
+    for line in lines:
+        line["right"] = text_right
+        for (x0, y0, _, y1), *_ in figures:
+            if y0 * size[1] < line["mid"] < y1 * size[1] and line["x1"] <= x0 * size[0]:
+                line["right"] = min(line["right"], max(
+                    other["x1"] for other in lines
+                    if y0 * size[1] < other["mid"] < y1 * size[1] and other["x1"] <= x0 * size[0]))
+
     paragraphs = []
     previous = None
     for position, line in enumerate(lines):
@@ -2170,7 +2371,7 @@ def page_paragraphs(words, size, formulas=()):
         simple = not heading and not align and right_tab is None and len(texts) == 1 and not display
         # A line that merely wraps the previous one continues its paragraph.
         if (previous is not None and simple and previous["simple"] and not label
-                and previous["last_x1"] >= text_right - 2.5 * body
+                and previous["last_x1"] >= previous["right"] - 2.5 * body
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
                 and abs(x0 - previous["continuation"]) <= 0.8 * body):
             joined = previous["text"]
@@ -2181,7 +2382,7 @@ def page_paragraphs(words, size, formulas=()):
             else:
                 previous["text"] = f"{joined} {text}"
             previous["lines"] += 1
-            previous["last_x1"], previous["last_y0"] = line["x1"], line["y0"]
+            previous["last_x1"], previous["last_y0"], previous["right"] = line["x1"], line["y0"], line["right"]
             if previous["lines"] == 2 and previous["label"] is None:
                 previous["left"] = x0
             continue
@@ -2196,7 +2397,7 @@ def page_paragraphs(words, size, formulas=()):
             # Extra room above, in points, rounded to 6 so equal gaps stay equal.
             "before": min(36, max(0, round((gap - pitch) / body * DOCX_FONT_PT / 6) * 6)),
             "simple": simple, "lines": 1, "last_x1": line["x1"], "last_y0": line["y0"],
-            "continuation": continuation,
+            "continuation": continuation, "top": line["y0"], "right": line["right"],
         }
         paragraphs.append(previous)
     if paragraphs:
@@ -2213,6 +2414,15 @@ def page_paragraphs(words, size, formulas=()):
                        "left": left, "first": first, "before": paragraph["before"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
     mend_section_numbers(result)
+    tops = [paragraph["top"] for paragraph in paragraphs]
+    for top, paragraph in picture_paragraphs(figures, size, text_left, text_right, every_word)[::-1]:
+        # Before the first paragraph below its top; text beside a picture follows it.
+        place = next((i for i, other in enumerate(tops) if other > top - 0.7 * body), len(tops))
+        if place < len(result) and not result[place]["heading"]:
+            # The room above it was the picture.
+            result[place]["before"] = min(6, result[place]["before"])
+        result.insert(place, paragraph)
+        tops.insert(place, top)
     for zone, text, align in running:
         result.append({"text": text, "heading": 0, "formulas": formulas, "align": align, "left": 0,
                        "first": 0, "before": 0, "tabs": [], "zone": zone})
@@ -2282,6 +2492,20 @@ def docx_paragraph(paragraph, page_break=False, section=""):
     if paragraph["align"]:
         properties.append(f'<w:jc w:val="{paragraph["align"]}"/>')
     runs = []
+    for picture in paragraph.get("pictures", ()):
+        if runs:
+            runs.append('<w:r><w:t xml:space="preserve">   </w:t></w:r>')
+        extent = 'cx="{}" cy="{}"'.format(*(635 * side for side in picture["size"]))
+        number, about = picture["number"], xml_escape(XML_FORBIDDEN.sub("", picture["about"]), {'"': "&quot;"})
+        runs.append(
+            f'<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent {extent}/>'
+            f'<wp:docPr id="{number}" name="Figure {number}" descr="{about}"/>'
+            '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>'
+            f'<pic:nvPicPr><pic:cNvPr id="{number}" name="Figure {number}"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="picture{number}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext {extent}/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+            '</wp:inline></w:drawing></w:r>')
     for piece in re.split("([\t\ue000-\uf8ff])", XML_FORBIDDEN.sub("", paragraph["text"])):
         if piece == "\t":
             runs.append("<w:r><w:tab/></w:r>")
@@ -2302,9 +2526,16 @@ def docx_bytes(pages, title, ocr_lang):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
     namespace = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
                  ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
-                 ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
+                 ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+                 ' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+                 ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+                 ' xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"')
     head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    body, zones = [], {}
+    body, zones, media = [], {}, {}
+    for picture in (picture for paragraphs in pages for paragraph in paragraphs
+                    for picture in paragraph.get("pictures", ())):
+        picture["number"] = len(media) + 1
+        media[f"picture{picture['number']}"] = ("jpeg" if picture["data"][:2] == b"\xff\xd8" else "png", picture["data"])
     # Running heads differ from page to page, which in Word takes a section per page.
     sections = any("zone" in paragraph for paragraphs in pages for paragraph in paragraphs)
 
@@ -2355,6 +2586,7 @@ def docx_bytes(pages, title, ocr_lang):
             f'{head}<Types xmlns="{package}/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>'
             f'<Override PartName="/word/document.xml" ContentType="{wordml}.document.main+xml"/>'
             f'<Override PartName="/word/styles.xml" ContentType="{wordml}.styles+xml"/>'
             + "".join(f'<Override PartName="/word/{name}.xml" ContentType="{wordml}.{name[:6]}+xml"/>'
@@ -2370,10 +2602,13 @@ def docx_bytes(pages, title, ocr_lang):
             f'{head}<Relationships xmlns="{package}/relationships">'
             f'<Relationship Id="rId1" Type="{office}/styles" Target="styles.xml"/>'
             + "".join(f'<Relationship Id="{name}" Type="{office}/{name[:6]}" Target="{name}.xml"/>'
-                      for name in zones) + "</Relationships>",
+                      for name in zones)
+            + "".join(f'<Relationship Id="{name}" Type="{office}/image" Target="media/{name}.{kind}"/>'
+                      for name, (kind, _) in media.items()) + "</Relationships>",
         "word/document.xml": document,
         "word/styles.xml": styles,
         **{f"word/{name}.xml": content for name, content in zones.items()},
+        **{f"word/media/{name}.{kind}": data for name, (kind, data) in media.items()},
         "docProps/core.xml":
             f'{head}<cp:coreProperties xmlns:cp="{package}/metadata/core-properties"'
             ' xmlns:dc="http://purl.org/dc/elements/1.1/">'
@@ -2386,7 +2621,7 @@ def docx_bytes(pages, title, ocr_lang):
             # A fixed date: the same photos give the same file.
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(info, data.encode("utf-8"))
+            archive.writestr(info, data if isinstance(data, bytes) else data.encode("utf-8"))
     return buffer.getvalue()
 
 
@@ -3040,6 +3275,7 @@ def create_output(args):
     files = collect_inputs(args.inputs, args.recursive)
     output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
     args.formulas = formula_directory(args, output)
+    args.figures = args.figures and output.suffix.lower() == ".docx"
     if output.suffix.lower() not in (".pdf", ".docx"):
         raise ValueError(say("The output must end in .pdf or .docx."))
     if output.suffix.lower() == ".docx" and not args.ocr:
@@ -3102,10 +3338,10 @@ def write_output(pages, output, args):
                 print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
                 for message in messages[1:]:
                     print(f"    {message}", file=sys.stderr)
-                for image, words, layout, formulas in sheets:
+                for image, words, layout, formulas, figures in sheets:
                     with image:
                         if docx:
-                            texts.append(page_paragraphs(words, image.size, formulas))
+                            texts.append(page_paragraphs(words, image.size, formulas, figures))
                         else:
                             draw_page(pdf, image, words, layout, source_format, args)
                     drawn += 1

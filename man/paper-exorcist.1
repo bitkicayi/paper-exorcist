@@ -38,8 +38,8 @@ paragraphs, headings, bulleted lists and tables of contents with dot leaders
 and right\-aligned page numbers, with hyphenated words joined again and
 indents made even.
 Each photo starts a new page.
-Photos and drawings are left out; so are the options that only shape a PDF
-page.
+Drawings and photographs come along as pictures, at their place in the text.
+The options that only shape a PDF page have no effect.
 .PP
 When no page border is found the full image is kept and a warning is printed.
 A finished file appears only when the run succeeds; an existing file is never
@@ -204,6 +204,12 @@ Default: 5000.
 .TP
 .BR \-h ", " \-\-help
 Short help, with examples.
+.TP
+.B \-\-no\-figures
+Leave drawings and photographs out of a .docx.
+By default they are cut out of the page and placed between the paragraphs;
+labels inside a drawing stay in its picture, captions and ruled tables stay
+text.
 .TP
 .B \-\-no\-formulas
 Leave formulas in a .docx the way OCR reads them.

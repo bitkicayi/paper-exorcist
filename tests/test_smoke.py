@@ -20,7 +20,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import (make_curved_photo, make_document_photo, make_lit_desk_photo,  # noqa: E402
+from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
                        make_overflowing_photo, make_page, make_photo, make_spread_photo)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -455,6 +455,40 @@ class PaperExorcistTest(unittest.TestCase):
         # A PDF shows the photo itself; it needs no equations.
         result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", self.work / "math.pdf", page, env=env)
         self.assertNotIn("Formüller", result.stderr)
+
+    def test_drawings_and_photographs_reach_the_docx(self):
+        page = make_figure_page(self.work / "figures.png")
+        output = self.work / "figures.docx"
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page)
+        self.assertIn("Şekiller: 2 tanesi belgeye yerleştirildi", result.stderr)
+        with zipfile.ZipFile(output) as archive:
+            self.assertIsNone(archive.testzip())
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+            links = {link.get("Id"): link.get("Target")
+                     for link in ElementTree.fromstring(archive.read("word/_rels/document.xml.rels"))}
+            blips = [blip.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed")
+                     for blip in document.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip")]
+            formats = []
+            for blip in blips:
+                with archive.open(f"word/{links[blip]}") as file, Image.open(file) as picture:
+                    formats.append(picture.format)
+                    # Neither is much bigger or smaller than what was drawn.
+                    self.assertAlmostEqual(picture.width / picture.height,
+                                           {"PNG": 460 / 350, "JPEG": 280 / 340}[picture.format], delta=0.08)
+        # Left to right in one paragraph; the photograph keeps its shades.
+        self.assertEqual(formats, ["PNG", "JPEG"])
+        texts = ["".join(p.itertext()).strip() for p in document.iter(f"{WORD}p")]
+        place = next(i for i, p in enumerate(document.iter(f"{WORD}p")) if p.find(f".//{WORD}drawing") is not None)
+        self.assertIn("share", texts[place - 1])
+        self.assertTrue(texts[place + 1].startswith("FIGURE 1"), texts)
+        # The table and the framed definition stay text, once.
+        text = " ".join(texts)
+        for word in ("cat", "dog", "blue", "two"):
+            self.assertIn(word, text)
+        self.assertEqual(text.count("intersection"), 5)
+        self.run_script("--no-figures", "--no-auto-crop", "--ocr-lang", "eng", "-f", "-o", output, page)
+        with zipfile.ZipFile(output) as archive:
+            self.assertFalse([name for name in archive.namelist() if "media" in name])
 
     def test_latex_becomes_office_math_or_stays_readable(self):
         engine = {"__name__": "engine"}

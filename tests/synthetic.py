@@ -15,6 +15,36 @@ def make_page(lines, size=(1240, 1754), font_size=34):
     return page
 
 
+def make_figure_page(path):
+    """A Venn diagram, a portrait, a ruled table and a framed paragraph amid prose."""
+    prose = ["The union of two sets holds every element of either one,", "and the intersection holds what both of them share."]
+    page = make_page(prose + [""] * 8 + ["FIGURE 1 Two sets."] + prose + [""] * 6 + prose + [""] + prose + [""] + prose)
+    draw = ImageDraw.Draw(page)
+    font = ImageFont.truetype(FONT, 34)
+    draw.rectangle((140, 230, 600, 580), outline="black", width=4)
+    draw.ellipse((170, 290, 420, 540), outline="black", width=4)
+    draw.ellipse((320, 290, 570, 540), outline="black", width=4)
+    for x, y, label in ((155, 236, "U"), (230, 395, "A"), (480, 395, "B")):
+        draw.text((x, y), label, fill="black", font=font)
+    y, x = np.mgrid[:340, :280]
+    shades = 130 + 40 * np.sin(x / 50) * np.cos(y / 60)
+    shades[((x - 140) / 70) ** 2 + ((y - 130) / 90) ** 2 < 1] = 210
+    shades[((x - 140) / 130) ** 2 + ((y - 340) / 110) ** 2 < 1] = 50
+    page.paste(Image.fromarray(shades.astype(np.uint8)), (780, 235))
+    for i, row in enumerate((("cat", "dog"), ("red", "blue"), ("one", "two"))):
+        for left, word in zip((300, 700), row):
+            draw.text((left, 795 + i * 70), word, fill="black", font=font)
+    for i in range(4):
+        draw.line((200, 780 + i * 70, 1000, 780 + i * 70), fill="black", width=3)
+    for left in (200, 600, 1000):
+        draw.line((left, 780, left, 990), fill="black", width=3)
+    # Around the second prose pair from the bottom: a definition in a box.
+    top = 100 + 22 * 51
+    draw.rectangle((70, top - 22, 1150, top + 112), outline="black", width=4)
+    page.save(path)
+    return path
+
+
 def make_lit_desk_photo(path, lines, desk=(255, 100, 255), quality=90):
     """A page with a strip of desk right above it, as bright as the paper.
 
