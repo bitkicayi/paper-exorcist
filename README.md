@@ -119,7 +119,7 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 
 ## the words without the photo
 
-give `-o` a name ending in `.docx` and you get the text instead of the picture: paragraphs, headings, bulleted lists and tables of contents, typed out straight as if somebody had retyped the page in word. the photo was crooked; the document isn't.
+give `-o` a name ending in `.docx` and you get the text instead of the picture: paragraphs, headings, bulleted lists and tables of contents, typed out straight as if somebody had retyped the page in word. the photo was crooked; the document isn't. running heads and page numbers move into word's own header and footer, so they stop interrupting the sentences.
 
 - lines that only wrap become one paragraph again, `yön-` and `lendirmiştir` become one word, and justified prose comes back justified.
 - bigger letters with room around them, or a line sticking out to the left, become headings: real word headings, so the navigation pane lists them.
@@ -141,7 +141,7 @@ the ones it isn't sure about are marked yellow. **it can also be wrong with grea
 
 ### what stays behind
 
-photos and drawings stay behind for now, and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
+photos and drawings stay behind for now, and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
 
 ## when the exorcism fails
 

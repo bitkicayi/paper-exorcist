@@ -50,6 +50,15 @@ PAGE_SUFFIXES = set(IMAGE_FORMATS) | HEIF_SUFFIXES
 COLORED_RIM_LIMIT = 0.08
 # How far from the page's own color (in Lab a/b) a pixel must be to count as not paper.
 RIM_COLOR_DISTANCE = 16
+# A letter or two of the Latin alphabet, or none: not worth keeping when unsure.
+DOUBTFUL_CRUMB = re.compile(r"[^\w]*[A-Za-zÀ-ɏ]{0,2}[^\w]*")
+# Marks the lines of words that a second look found; Tesseract's own start with a number.
+OVERLOOKED = "overlooked"
+# The edge of a page: this many pixels in, paper is this much brighter or differently
+# tinted (Lab) than this many pixels out, in a photo scaled to 1000 pixels.
+EDGE_REACH = 8
+EDGE_BRIGHTER = 7
+EDGE_TINTED = 8
 # Letters shorter than this (in pixels) cost Tesseract words; measured on real phone photos.
 SMALL_LETTER_PX = 10
 # Sharpness near the ink with letters scaled to 20 px. Real phone photos measured 84
@@ -737,13 +746,15 @@ def text_coverage(points, ink):
     return float((inside * ink).sum()) / count
 
 
-def colored_rim(points, lab):
+def colored_rim(points, lab, sides_seen=()):
     """Share of pixels just inside a quad's border whose color is not the page's.
 
     The reference is the brighter half of the quad's own middle, which is paper
     whatever tint the lamp gave it. A desk glowing under an LED strip or a light
     wooden one can be as bright as the page; a candidate whose rim has their
     color swallowed background, and warping it bends the lines Tesseract reads.
+    Along the sides whose edge was seen (0 is the top, then clockwise) the shadow
+    of the phone may color a corner, but desk would color the side from end to end.
     """
     inside = np.zeros(lab.shape[:2], np.uint8)
     cv2.fillConvexPoly(inside, np.rint(points).astype(np.int32), 1)
@@ -751,16 +762,30 @@ def colored_rim(points, lab):
     band = max(3, round(float(sides.min()) * 0.06))
     core = cv2.erode(inside, np.ones((2 * band + 1, 2 * band + 1), np.uint8)) > 0
     rim = (inside > 0) & ~core
-    if not rim.any() or not core.any():
+    size = rim.sum()
+    if not size or not core.any():
         return 0.0
     lightness = lab[..., 0][core]
     paper = np.median(lab[..., 1:][core][lightness >= np.median(lightness)], axis=0)
-    distance = np.hypot(*(lab[..., 1:][rim] - paper).T)
-    return float((distance > RIM_COLOR_DISTANCE).mean())
+    colored = np.hypot(*(lab[..., 1:] - paper).transpose(2, 0, 1)) > RIM_COLOR_DISTANCE
+    for side in sides_seen:
+        along = np.zeros(lab.shape[:2], np.uint8)
+        start, end = (tuple(int(v) for v in np.rint(points[i % 4])) for i in (side, side + 1))
+        cv2.line(along, start, end, 1, 2 * band)
+        along = (along > 0) & (inside > 0)
+        if along.any() and colored[along].mean() > 0.6:
+            return 1.0
+        rim &= ~along
+    return float(colored[rim].sum() / size)
 
 
-def detect_border_document(gray, min_area):
-    """Recover near-upright large pages whose contour is broken by shadows."""
+def detect_border_document(gray, lab, min_area):
+    """Recover near-upright large pages whose contour is broken or leaves the photo.
+
+    A page filling the frame shows only some of its edges, among wood grain, cables,
+    shadows and its own lines of text. A real edge is a step in brightness or color
+    along the whole side, with no text beyond it; a side without one is the photo's.
+    """
     h, w = gray.shape
     ink = text_mask(gray, central=True)
     iy, ix = np.nonzero(ink)
@@ -768,68 +793,101 @@ def detect_border_document(gray, min_area):
         return None
     edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 30, 100)
     lines = cv2.HoughLinesP(edges, 1, np.pi / 720, threshold=50,
-                            minLineLength=min(h, w) * 0.15, maxLineGap=25)
+                            minLineLength=min(h, w) * 0.12, maxLineGap=25)
     if lines is None:
         return None
-    groups = {key: [] for key in ("left", "right", "top", "bottom")}
-    for x1, y1, x2, y2 in lines[:, 0].astype(float):
-        dx, dy = x2 - x1, y2 - y1
-        length = math.hypot(dx, dy)
-        if abs(dy) > h * 0.22 and abs(dx) < abs(dy) * 0.3:
-            a, b = dx / dy, x1 - (dx / dy) * y1
-            middle = a * h * 0.5 + b
-            side = "left" if middle < 0.3 * w else "right" if middle > 0.7 * w else None
-            if side is None:
+    # The paper without its print, so that a line of text is no step.
+    bare = np.dstack([cv2.morphologyEx(np.uint8(lab[..., 0]), cv2.MORPH_CLOSE, np.ones((15, 15), np.uint8)),
+                      cv2.medianBlur(np.uint8(lab[..., 1]), 15),
+                      cv2.medianBlur(np.uint8(lab[..., 2]), 15)]).astype(np.float32)
+
+    def steps(surface, along, across, inward):
+        """How much each point looks like the edge of the page: 1 is just enough."""
+        outer, inner, deeper = (np.rint(across + reach * inward * EDGE_REACH).astype(int) for reach in (-1, 1, 3))
+        last = surface.shape[1] - 1
+        valid = (np.minimum(inner, outer) >= 0) & (np.maximum(inner, outer) <= last)
+        outer, inner, deeper = (surface[along, place.clip(0, last)] for place in (outer, inner, deeper))
+        # The shadow of the phone fades in slowly: what changes as much between two
+        # points of the page is no edge.
+        change, fading = inner - outer, deeper - inner
+        change = np.sign(change) * np.maximum(0, np.abs(change) - 0.7 * np.abs(fading))
+        step = np.maximum(change[..., 0] / EDGE_BRIGHTER, np.hypot(change[..., 1], change[..., 2]) / EDGE_TINTED)
+        return np.where(valid, step, 0), valid
+
+    selected, clearest = {}, 0
+    print_y, print_x = np.nonzero(text_mask(gray))
+    for side in ("left", "right", "top", "bottom"):
+        upright = side in ("left", "right")
+        inward = 1 if side in ("left", "top") else -1
+        # Every side is handled as an upright one: `along` runs down it.
+        surface = bare if upright else bare.transpose(1, 0, 2)
+        length, depth = surface.shape[:2]
+        along = np.linspace(length * 0.04, length * 0.96, 100).astype(int)
+        ink_along, ink_across = (iy, ix) if upright else (ix, iy)
+
+        def support(a, b):
+            step, valid = steps(surface, along, a * along + b, inward)
+            beyond = float(((a * ink_along + b - ink_across) * inward > 0).mean())
+            share = float((step[valid] > 1).mean()) if valid.any() else 0.0
+            # An edge that soon leaves the photo has to be clear while it lasts.
+            if beyond > 0.004 or valid.sum() < (50 if share < 0.85 else 25):
+                return 0.0
+            return share
+
+        best = (0.55, None)
+        for x1, y1, x2, y2 in lines[:, 0].astype(float):
+            start, end = ((y1, x1), (y2, x2)) if upright else ((x1, y1), (x2, y2))
+            if abs(end[1] - start[1]) > 0.3 * abs(end[0] - start[0]):
                 continue
-            ys = np.linspace(max(min(y1, y2), h * 0.04), min(max(y1, y2), h * 0.98), 100)
-            xs = a * ys + b
-            direction = 1 if side == "left" else -1
-            inner, outer = xs + direction * 10, xs - direction * 10
-            valid = (inner >= 0) & (inner < w) & (outer >= 0) & (outer < w) & (ys >= 0) & (ys < h)
-            if valid.sum() < 20:
+            a = (end[1] - start[1]) / (end[0] - start[0])
+            b = start[1] - a * start[0]
+            middle = (a * length / 2 + b) / depth
+            if not (middle < 0.35 if inward > 0 else middle > 0.65):
                 continue
-            contrast = np.median(gray[ys[valid].astype(int), inner[valid].astype(int)].astype(float)
-                                 - gray[ys[valid].astype(int), outer[valid].astype(int)])
-        elif abs(dx) > w * 0.18 and abs(dy) < abs(dx) * 0.3:
-            a, b = dy / dx, y1 - (dy / dx) * x1
-            middle = a * w * 0.5 + b
-            side = "top" if middle < 0.3 * h else "bottom" if middle > 0.7 * h else None
-            if side is None:
-                continue
-            xs = np.linspace(max(min(x1, x2), w * 0.02), min(max(x1, x2), w * 0.98), 100)
-            ys = a * xs + b
-            direction = 1 if side == "top" else -1
-            inner, outer = ys + direction * 10, ys - direction * 10
-            valid = (inner >= 0) & (inner < h) & (outer >= 0) & (outer < h) & (xs >= 0) & (xs < w)
-            if valid.sum() < 20:
-                continue
-            contrast = np.median(gray[inner[valid].astype(int), xs[valid].astype(int)].astype(float)
-                                 - gray[outer[valid].astype(int), xs[valid].astype(int)])
-        else:
+            share = support(a, b)
+            if share > best[0]:
+                best = (share, (a, b))
+        if best[1] is None:
             continue
-        if contrast > 7:
-            groups[side].append((length * min(contrast, 80), a, b))
-    selected = {key: max(values) if values else None for key, values in groups.items()}
-    if sum(value is not None for value in selected.values()) < 2:
+        # The segment was a piece of the edge; settle the line on all of it.
+        for _ in range(3):
+            a, b = best[1]
+            offsets = np.arange(-25, 26)
+            step = np.stack([steps(surface, along, a * along + b + offset, inward)[0] for offset in offsets])
+            strong = step.max(axis=0) > 1
+            across = a * along + b + offsets[step.argmax(axis=0)]
+            weights = strong.astype(np.float32)
+            for _ in range(5):
+                if weights.sum() < 2:
+                    break
+                a, b = np.polyfit(along, across, 1, w=np.sqrt(weights))
+                weights = strong / np.maximum(1, np.abs(across - a * along - b))
+            share = support(a, b)
+            if share < best[0]:
+                break
+            best = (share, (a, b))
+        # The edge of an open book bows. A sliver of margin is a fair price for
+        # leaving out what lies beyond, which sends OCR astray; print is not.
+        a, b = best[1]
+        offsets = np.arange(-15, 16)
+        step = np.stack([steps(surface, along, a * along + b + offset, inward)[0] for offset in offsets])
+        inside = offsets[step.argmax(axis=0)][step.max(axis=0) > 1] * inward
+        shift = float(np.clip(np.percentile(inside, 85), 0, 15)) + 1
+        rows, columns = (print_y, print_x) if upright else (print_x, print_y)
+        depths = (columns - a * rows - b) * inward
+        if ((depths > 3) & (depths < shift + 3)).sum() < 10:
+            b += shift * inward
+        selected[side] = (a, b)
+        clearest = max(clearest, best[0])
+    # One edge will do if it is beyond doubt: the page may leave the photo elsewhere.
+    if len(selected) < 2 and clearest < 0.9:
         return None
-    # Move edges outward if the proposed crop excludes central printed text.
-    for side, values in selected.items():
-        if values is None:
-            continue
-        score, a, b = values
-        residual = ix - a * iy - b if side in ("left", "right") else iy - a * ix - b
-        if side in ("left", "top"):
-            shift = min(0, float(np.percentile(residual, 0.1)) - min(h, w) * 0.01)
-        else:
-            shift = max(0, float(np.percentile(residual, 99.9)) + min(h, w) * 0.01)
-        selected[side] = (score, a, b + shift)
-    defaults = {"left": (0, 0, 0), "right": (0, 0, w - 1),
-                "top": (0, 0, 0), "bottom": (0, 0, h - 1)}
+    defaults = {"left": (0, 0), "right": (0, w - 1), "top": (0, 0), "bottom": (0, h - 1)}
     points = []
     for vertical, horizontal in (("left", "top"), ("right", "top"),
                                   ("right", "bottom"), ("left", "bottom")):
-        _, av, bv = selected[vertical] or defaults[vertical]
-        _, ah, bh = selected[horizontal] or defaults[horizontal]
+        av, bv = selected.get(vertical, defaults[vertical])
+        ah, bh = selected.get(horizontal, defaults[horizontal])
         y = (ah * bv + bh) / (1 - ah * av)
         points.append((av * y + bv, y))
     points = np.asarray(points, dtype=np.float32)
@@ -837,6 +895,9 @@ def detect_border_document(gray, min_area):
     points[:, 1] = np.clip(points[:, 1], 0, h - 1)
     if (cv2.contourArea(points) < h * w * max(0.4, min_area)
             or not plausible_quad(points) or text_coverage(points, ink) < 0.99):
+        return None
+    seen = [i for i, side in enumerate(("top", "right", "bottom", "left")) if side in selected]
+    if colored_rim(points, lab, seen) > COLORED_RIM_LIMIT:
         return None
     return points
 
@@ -904,8 +965,8 @@ def detect_document(rgb, min_area):
     if candidates:
         points = max(candidates, key=lambda candidate: candidate[0])[1]
     else:
-        points = detect_border_document(raw_gray, min_area)
-        if points is None or colored_rim(points, lab) > COLORED_RIM_LIMIT:
+        points = detect_border_document(raw_gray, lab, min_area)
+        if points is None:
             return None
     points *= np.array([width / w, height / h], dtype=np.float32)
     points[:, 0] = np.clip(points[:, 0], 0, width - 1)
@@ -993,7 +1054,10 @@ def leader_dots(gray, height):
     ink = cv2.adaptiveThreshold(gray, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, LEADER_CONTRAST)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
     # Any width: in a slightly soft photo neighboring dots melt into dashes.
-    specks = (stats[:, cv2.CC_STAT_HEIGHT] <= LEADER_HEIGHT * height) & (stats[:, cv2.CC_STAT_AREA] >= 2)
+    wide, tall, area = (stats[:, i] for i in (cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT, cv2.CC_STAT_AREA))
+    # The dots of a bold heading are taller, but round and solid as no letter is.
+    bold = (np.maximum(wide, tall) <= 1.5 * LEADER_HEIGHT * height) & (area >= 0.65 * wide * tall)
+    specks = ((tall <= LEADER_HEIGHT * height) | bold) & (area >= 2)
     specks[0] = False
     dots = specks[labels].astype(np.uint8)
     # Specks in a row join into a long thin bar; the dots of i, ö and ü do not.
@@ -1003,7 +1067,33 @@ def leader_dots(gray, height):
     leaders = ((bar_stats[:, cv2.CC_STAT_WIDTH] >= 3 * height)
                & (bar_stats[:, cv2.CC_STAT_HEIGHT] <= 0.6 * height + 0.15 * bar_stats[:, cv2.CC_STAT_WIDTH]))
     leaders[0] = False
-    return np.where(leaders[bar_labels] & (dots > 0), bar_labels, 0)
+    bar_labels[~leaders[bar_labels]] = 0
+    # A smudged dot or two in the middle of a leader belong to it all the same.
+    small = np.maximum(wide, tall) <= 1.6 * LEADER_HEIGHT * height
+    smudged = np.zeros(len(stats), bool)
+    smudged[np.unique(labels[bar_labels > 0])] = True
+    smudged &= small & ~specks
+    smudged[0] = False
+    return np.where((dots > 0) | smudged[labels], bar_labels, 0)
+
+
+def erase_rim(gray, height):
+    """Turn what lies beyond the page into paper: dark blots at the photo's border,
+    such as a sliver of desk or the next page, make Tesseract drop whole columns."""
+    dark = (gray < 128).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+    left, top, wide, tall, area = stats.T
+    rows, columns = gray.shape
+    border = (left == 0) | (top == 0) | (left + wide == columns) | (top + tall == rows)
+    # Letters cut by the border stay; so does a page that is dark itself.
+    blots = border & (np.maximum(wide, tall) > 3 * height) & (area < 0.1 * gray.size)
+    blots[0] = False
+    if not blots.any():
+        return gray
+    cleaned = gray.copy()
+    halo = max(1, round(0.2 * height)) * 2 + 1
+    cleaned[cv2.dilate(blots[labels].astype(np.uint8), np.ones((halo, halo), np.uint8)) > 0] = 255
+    return cleaned
 
 
 def erase_leaders(gray, height):
@@ -1425,6 +1515,97 @@ def prepare_tools(args):
     pdfmetrics.registerFont(TTFont(args.ocr_font, str(font_path)))
 
 
+def run_tesseract(path, args, psm, dpi):
+    """The words Tesseract reads: (text, left, top, width, height, line, confidence)."""
+    command = [args.tesseract, str(path), "stdout", "-l", args.ocr_lang, "--psm", str(psm),
+               "--dpi", str(max(70, min(2400, round(dpi)))), "-c", "tessedit_create_tsv=1"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=args.ocr_timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(say("OCR timed out: raise the limit with --ocr-timeout.")) from exc
+    if result.returncode:
+        raise ValueError(say("Tesseract OCR failed: {error}", error=result.stderr.strip()))
+    reader = csv.DictReader(io.StringIO(result.stdout), delimiter="\t", quoting=csv.QUOTE_NONE)
+    required = {"level", "page_num", "block_num", "par_num", "line_num",
+                "left", "top", "width", "height", "conf", "text"}
+    if not required.issubset(reader.fieldnames or ()):
+        raise ValueError(say("Tesseract returned no valid TSV text data."))
+    for row in reader:
+        if row.get("level") != "5":
+            continue
+        text = re.sub(r"\s+", " ", (row.get("text") or "").replace("\x00", "")).strip()
+        if not text:
+            continue
+        try:
+            left, top, width, height = (int(row[key]) for key in ("left", "top", "width", "height"))
+            confidence = float(row["conf"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(say("Tesseract returned invalid word coordinates.")) from exc
+        if min(left, top) < 0 or min(width, height) <= 0:
+            continue
+        line = tuple(row[key] for key in ("page_num", "block_num", "par_num", "line_num"))
+        yield text, left, top, width, height, line, confidence
+
+
+def overlooked_words(pixels, letter, words, args, dpi, directory):
+    """Read what Tesseract skipped. In a table of contents it drops whole columns of
+    page numbers and lone chapter digits that it reads well when shown by themselves."""
+    rows, columns = pixels.shape
+    block = int(3 * letter) | 1
+    ink = cv2.adaptiveThreshold(pixels, 1, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, block, 40)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    left, top, wide, tall, area = stats.T
+    glyphs = ((tall >= 0.6 * letter) & (tall <= 1.8 * letter) & (wide <= 4 * letter)
+              & (area >= 0.12 * wide * tall) & (left > 0) & (left + wide < columns))
+    glyphs[0] = False
+    read = np.zeros((rows, columns), np.uint8)
+    for _, x, y, width, height, _ in words:
+        # With a little air around it: the accents and commas of a word are not news.
+        cv2.rectangle(read, (int(x * columns - 0.3 * letter), int(y * rows - 0.3 * letter)),
+                      (int((x + width) * columns + 0.3 * letter), int((y + height) * rows + 0.3 * letter)), 1, -1)
+    middle = np.stack([top + tall // 2, left + wide // 2])
+    glyphs &= read[middle[0], middle[1]] == 0
+    if not glyphs.any():
+        return []
+    reach = max(3, round(1.2 * letter)) | 1
+    groups = cv2.dilate(glyphs[labels].astype(np.uint8), np.ones((1, reach), np.uint8))
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(groups, 8)
+    pad = max(2, round(0.4 * letter))
+    patches = []
+    for x, y, width, height, _ in boxes[1:].tolist():
+        # Only beside text that was read: a drawing or a stain has none on its row.
+        beside = any(abs((wy + wh / 2) * rows - (y + height / 2)) < 0.6 * letter for _, _, wy, _, wh, _ in words)
+        if beside and height <= 1.8 * letter:
+            x, right = max(0, x), min(columns, x + width)
+            patches.append((x, max(0, y - pad), right, min(rows, y + height + pad)))
+    if not patches:
+        return []
+    patches = patches[:300]
+    # All of them on one sheet, a line each, so that Tesseract starts only once.
+    step, margin = round(3.5 * letter), round(2 * letter)
+    sheet = np.full((step * len(patches) + 2 * margin, max(p[2] - p[0] for p in patches) + 2 * margin), 255, np.uint8)
+    for i, (x0, y0, x1, y1) in enumerate(patches):
+        sheet[margin + i * step:margin + i * step + y1 - y0, margin:margin + x1 - x0] = pixels[y0:y1, x0:x1]
+    path = Path(directory) / "overlooked.pnm"
+    sheet = cv2.resize(sheet, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+    Image.fromarray(sheet).save(path, format="PPM")
+    found = []
+    for text, *box, _, confidence in run_tesseract(path, args, 6, 1.5 * dpi):
+        x, y, width, height = (side / 1.5 for side in box)
+        i = int((y + height / 2 - margin + 0.5 * letter) // step)
+        # Alone on its line, a narrow stroke is the number 1. Any other lone letter is
+        # far more often a bullet, a pointing hand or a smudge.
+        text = "1" if text in ("l", "I", "|") else text
+        if (confidence < (50 if text.rstrip(".,)").isdigit() else 60) or height > 2.2 * letter or not 0 <= i < len(patches)
+                or not re.search(r"\d|\w{3}|\w\)", text)):
+            continue
+        x0, y0, _, _ = patches[i]
+        found.append((text, max(0, x - margin + x0) / columns, max(0, y - margin - i * step + y0) / rows,
+                      width / columns, height / rows, (OVERLOOKED, str(i), "0", "0")))
+    return found
+
+
 def recognize_words(image, args, effective_dpi, formulas=()):
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
@@ -1456,7 +1637,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
                 if size != recognition.size:
                     pixels = np.asarray(gray.resize(size, getattr(Image, "Resampling", Image).LANCZOS))
                 letters = height * scale
-                pixels = erase_leaders(pixels, letters)
+                pixels = erase_rim(erase_leaders(pixels, letters), letters)
             if any(alone for _, alone, _, _ in formulas):
                 # Fractions and sums on lines of their own only confuse the page layout.
                 pixels = pixels.copy()
@@ -1476,45 +1657,26 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         finally:
             if recognition is not image:
                 recognition.close()
-        command = [args.tesseract, str(path), "stdout", "-l", args.ocr_lang,
-                   "--psm", str(args.ocr_psm), "--dpi",
-                   str(max(70, min(2400, round(effective_dpi * scale)))),
-                   "-c", "tessedit_create_tsv=1"]
-        try:
-            result = subprocess.run(command, capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace", timeout=args.ocr_timeout)
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError(say("OCR timed out: raise the limit with --ocr-timeout.")) from exc
-    if result.returncode:
-        raise ValueError(say("Tesseract OCR failed: {error}", error=result.stderr.strip()))
-    reader = csv.DictReader(io.StringIO(result.stdout), delimiter="\t", quoting=csv.QUOTE_NONE)
-    required = {"level", "page_num", "block_num", "par_num", "line_num",
-                "left", "top", "width", "height", "text"}
-    if not required.issubset(reader.fieldnames or ()):
-        raise ValueError(say("Tesseract returned no valid TSV text data."))
-    words = []
-    for row in reader:
-        if row.get("level") != "5":
-            continue
-        text = re.sub(r"\s+", " ", (row.get("text") or "").replace("\x00", "")).strip()
-        if not text:
-            continue
-        try:
-            left, top, width, height = (int(row[key]) for key in ("left", "top", "width", "height"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError(say("Tesseract returned invalid word coordinates.")) from exc
-        if min(left, top) < 0 or min(width, height) <= 0:
-            continue
-        right, bottom = min(size[0], left + width), min(size[1], top + height)
-        if right <= left or bottom <= top:
-            continue
-        # Normalize boxes so resizing, crop, rotation, A4 fitting and margins
-        # all share the same mapping into the final page coordinates.
-        line = tuple(row[key] for key in ("page_num", "block_num", "par_num", "line_num"))
-        words.append((text, left / size[0], top / size[1],
-                      (right - left) / size[0], (bottom - top) / size[1], line))
-    if pixels is not None:
-        words = solid_bullets(pixels, letters, words)
+        words, doubted = [], []
+        for text, left, top, width, tall, line, sure in run_tesseract(path, args, args.ocr_psm, effective_dpi * scale):
+            right, bottom = min(size[0], left + width), min(size[1], top + tall)
+            if right <= left or bottom <= top:
+                continue
+            # Normalize boxes so resizing, crop, rotation, A4 fitting and margins
+            # all share the same mapping into the final page coordinates.
+            # The edge of the page, read as a word standing on its side.
+            if letters and len(text) > 1 and tall > max(3 * letters, 2 * width):
+                continue
+            # Smudges and wood grain come back as a letter or two that Tesseract itself
+            # doubts. A real word among them gets a second look below.
+            crumb = sure < 45 and DOUBTFUL_CRUMB.fullmatch(text) and text not in BULLETS
+            (doubted if crumb else words).append((text, left / size[0], top / size[1], (right - left) / size[0],
+                                                  (bottom - top) / size[1], line))
+        if pixels is not None:
+            words = solid_bullets(pixels, letters, words)
+            again = overlooked_words(pixels, letters, words, args, effective_dpi * scale, directory)
+            words += again + [word for word in doubted if len(word[0]) > 2 and not any(
+                abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
     if formulas:
         letters = letters or 0.012 * size[1]
         words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
@@ -1724,8 +1886,18 @@ def text_lines(words, size):
             word["x1"] += dx
             word["y0"] += dy
             word["y1"] += dy
-    lines = [measure_line({"block": key[1], "words": sorted(line, key=lambda w: w["x0"])})
+    lines = [measure_line({"block": key[1], "late": key[0] == OVERLOOKED, "words": sorted(line, key=lambda w: w["x0"])})
              for key, line in grouped.items()]
+    # What was read on its own afterwards goes back to the nearest text on its row.
+    for line in [line for line in lines if line["late"]]:
+        row = [other for other in lines if not other["late"]
+               and abs(other["mid"] - line["mid"]) < 0.7 * max(other["height"], line["height"])]
+        if row:
+            partner = min(row, key=lambda other: max(other["x0"] - line["x1"], line["x0"] - other["x1"]))
+            partner["words"] = sorted(partner["words"] + line["words"], key=lambda w: w["x0"])
+            measure_line(partner)
+            line["words"] = []
+    lines = [line for line in lines if line["words"]]
     # Tesseract sometimes reads a column of section numbers, or of page numbers, as
     # a block of its own; put each number back into the line it belongs to.
     for line in lines:
@@ -1746,6 +1918,42 @@ def text_lines(words, size):
         line["words"] = []
         measure_line(partner)
     return [line for line in lines if line["words"]]
+
+
+def take_running_heads(lines, size, body, pitch):
+    """Remove the running head and the page number from a page's lines and return them
+    as (zone, text, align): they belong in Word's header and footer, not in the text."""
+    taken = []
+    for zone in ("header", "footer"):
+        if len(lines) < 3:
+            break
+        order = sorted(lines, key=lambda line: line["mid"], reverse=zone == "footer")
+        first = order[0]
+        # A photo often shows a strip of the page only, so it is the gap that counts.
+        beside = [line for line in order[1:] if abs(line["mid"] - first["mid"]) < 0.7 * body]
+        others = [line for line in order[1:] if line not in beside]
+        # A lone Roman numeral at the bottom is a page number however close it stands.
+        numeral = zone == "footer" and len(first["words"]) == 1 and re.fullmatch("[ivxl]{1,7}", first["words"][0]["text"])
+        if numeral:
+            beside = []
+        elif not others or abs(others[0]["mid"] - first["mid"]) < 1.4 * pitch:
+            continue
+        depth = first["mid"] / size[1]
+        if (depth if zone == "header" else 1 - depth) > 0.15:
+            continue
+        found = sorted([word for line in [first] + beside for word in line["words"]], key=lambda word: word["x0"])
+        texts = [word["text"].strip(".,-–—|") for word in found]
+        numbered = [bool(re.fullmatch(r"\d{1,4}|[ivxlc]{1,7}", text)) for text in texts]
+        # 'xii Önsöz', 'Önsöz xi', a lone '311'; or a title the photo cut in two.
+        cut = zone == "header" and len(found) <= 2 and found[0]["x0"] <= 0.012 * size[0]
+        if not cut and (len(found) > 9 or not (numbered[0] or numbered[-1]) or numbered.count(True) > 1
+                        or first["height"] > 1.5 * body):
+            continue
+        middle = (found[0]["x0"] + found[-1]["x1"]) / 2 / size[0]
+        taken.append((zone, " ".join(word["text"] for word in found),
+                      "left" if middle < 0.4 else "right" if middle > 0.6 else "center"))
+        lines[:] = [line for line in lines if line is not first and line not in beside]
+    return taken
 
 
 def page_paragraphs(words, size, formulas=()):
@@ -1783,6 +1991,9 @@ def page_paragraphs(words, size, formulas=()):
     lines = [measure_line(line) for line in lines if line["words"]]
     if not lines:
         return []
+    rows = sorted(line["mid"] for line in lines)
+    steps = [b - a for a, b in zip(rows, rows[1:]) if 0.7 * body < b - a < 2.5 * body]
+    running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body)
     tab_gap = max(2.5 * body, 0.04 * size[0])
 
     def core_right(line):
@@ -1832,6 +2043,17 @@ def page_paragraphs(words, size, formulas=()):
             segments[-1].append(b)
         line["segments"] = segments
         line["label_tab"] = bool(line["label"]) and rest[0]["x0"] - first["x1"] > tab_gap
+
+    # 'FLEXIBILITY    This book has been...': a wide gap after a heading that runs into
+    # its paragraph is no column, unless a line next to it starts there as well.
+    for position, line in enumerate(lines):
+        if (len(line["segments"]) != 2 or line["label"] or len(line["segments"][1]) < 4
+                or line["x1"] < text_right - 2.5 * body):
+            continue
+        start = line["segments"][1][0]["x0"]
+        around = lines[max(0, position - 2):position] + lines[position + 1:position + 3]
+        if not any(abs(segment[0]["x0"] - start) <= 0.8 * body for other in around for segment in other["segments"]):
+            line["segments"] = [line["segments"][0] + line["segments"][1]]
 
     # A lookalike is a bullet when the page uses it more than once, or when the
     # next line hangs under the text rather than under it.
@@ -1991,6 +2213,9 @@ def page_paragraphs(words, size, formulas=()):
                        "left": left, "first": first, "before": paragraph["before"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
     mend_section_numbers(result)
+    for zone, text, align in running:
+        result.append({"text": text, "heading": 0, "formulas": formulas, "align": align, "left": 0,
+                       "first": 0, "before": 0, "tabs": [], "zone": zone})
     return result
 
 
@@ -1999,7 +2224,7 @@ def mend_section_numbers(paragraphs):
     where the neighbors vouch for it: between 6.2 and 6.4, '63' can only be 6.3."""
     if sum(any(tab[2] == "dot" for tab in paragraph["tabs"]) for paragraph in paragraphs) < 3:
         return
-    rows = [(paragraph, re.match(r"(\d{1,2}\.\d{1,2}|\d{2,4})(?=\t)", paragraph["text"]))
+    rows = [(paragraph, re.match(r"(\d{1,2}\.\d{1,2}|\d{1,4})(?=\t)", paragraph["text"]))
             for paragraph in paragraphs]
     rows = [[paragraph, match.group(1), None] for paragraph, match in rows if match]
     for row in rows:
@@ -2021,9 +2246,24 @@ def mend_section_numbers(paragraphs):
                         row[0]["text"] = f"{chapter}.{section}" + row[0]["text"][len(row[1]):]
                         break
             known = row[2] or known
+    # A misread digit: '32' and '33' between 5.1 and 5.4, a '5' after 5.4, '94' before 9.2.
+    for i, row in enumerate(rows):
+        if row[2] is not None or not i:
+            continue
+        before = rows[i - 1][2]
+        after = next((j for j in range(i + 1, len(rows)) if rows[j][2]), None)
+        chapter, section = rows[after][2] if after else (0, 0)
+        if before and before[0] == chapter and section - before[1] == after - i + 1:
+            row[2] = (chapter, before[1] + 1)
+        elif before and row[1] == str(before[0]):
+            row[2] = (before[0], before[1] + 1)
+        elif after == i + 1 and section == 2 and len(row[1]) > 1 and row[1].startswith(str(chapter)):
+            row[2] = (chapter, 1)
+        if row[2]:
+            row[0]["text"] = "{}.{}".format(*row[2]) + row[0]["text"][len(row[1]):]
 
 
-def docx_paragraph(paragraph, page_break=False):
+def docx_paragraph(paragraph, page_break=False, section=""):
     properties = []
     if paragraph["heading"]:
         properties.append(f'<w:pStyle w:val="Heading{paragraph["heading"]}"/>')
@@ -2054,26 +2294,41 @@ def docx_paragraph(paragraph, page_break=False):
             runs.append(equation)
         elif piece:
             runs.append(f'<w:r><w:t xml:space="preserve">{xml_escape(piece)}</w:t></w:r>')
+    properties.append(section)
     return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
 
 def docx_bytes(pages, title, ocr_lang):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
     namespace = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-                 ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
+                 ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+                 ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"')
     head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-    body = []
+    body, zones = [], {}
+    # Running heads differ from page to page, which in Word takes a section per page.
+    sections = any("zone" in paragraph for paragraphs in pages for paragraph in paragraphs)
+
+    def section(index):
+        references = []
+        for zone, tag in (("header", "hdr"), ("footer", "ftr")) if sections else ():
+            content = "".join(docx_paragraph(paragraph) for paragraph in pages[index] if paragraph.get("zone") == zone)
+            # An empty one too: without its own, a section repeats the one before.
+            zones[f"{zone}{index + 1}"] = f"{head}<w:{tag} {namespace}>{content or '<w:p/>'}</w:{tag}>"
+            references.append(f'<w:{zone}Reference w:type="default" r:id="{zone}{index + 1}"/>')
+        return (f'<w:sectPr>{"".join(references)}<w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
+                f'<w:pgMar w:top="{DOCX_MARGIN}" w:right="{DOCX_MARGIN}" w:bottom="{DOCX_MARGIN}"'
+                f' w:left="{DOCX_MARGIN}" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr>')
+
     for index, paragraphs in enumerate(pages):
         # Each photo starts a page; a photo without text still gets its empty page.
-        paragraphs = paragraphs or [{"text": "", "heading": 0, "align": None, "left": 0,
-                                     "first": 0, "before": 0, "tabs": [], "formulas": ()}]
-        body.extend(docx_paragraph(paragraph, page_break=index > 0 and number == 0)
-                    for number, paragraph in enumerate(paragraphs))
+        paragraphs = [paragraph for paragraph in paragraphs if "zone" not in paragraph] or [
+            {"text": "", "heading": 0, "align": None, "left": 0, "first": 0, "before": 0, "tabs": [], "formulas": ()}]
+        for number, paragraph in enumerate(paragraphs):
+            ends = sections and number == len(paragraphs) - 1 and index < len(pages) - 1
+            body.append(docx_paragraph(paragraph, page_break=index > 0 and number == 0 and not sections,
+                                       section=section(index) if ends else ""))
     document = (f"{head}<w:document {namespace}><w:body>{''.join(body)}"
-                f'<w:sectPr><w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
-                f'<w:pgMar w:top="{DOCX_MARGIN}" w:right="{DOCX_MARGIN}" w:bottom="{DOCX_MARGIN}"'
-                f' w:left="{DOCX_MARGIN}" w:header="709" w:footer="709" w:gutter="0"/>'
-                "</w:sectPr></w:body></w:document>")
+                f"{section(len(pages) - 1)}</w:body></w:document>")
     language = DOCX_LANGUAGES.get(ocr_lang.split("+")[0])
     styles = (f"{head}<w:styles {namespace}><w:docDefaults><w:rPrDefault><w:rPr>"
               '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>'
@@ -2102,6 +2357,8 @@ def docx_bytes(pages, title, ocr_lang):
             '<Default Extension="xml" ContentType="application/xml"/>'
             f'<Override PartName="/word/document.xml" ContentType="{wordml}.document.main+xml"/>'
             f'<Override PartName="/word/styles.xml" ContentType="{wordml}.styles+xml"/>'
+            + "".join(f'<Override PartName="/word/{name}.xml" ContentType="{wordml}.{name[:6]}+xml"/>'
+                      for name in zones) +
             '<Override PartName="/docProps/core.xml"'
             ' ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>',
         "_rels/.rels":
@@ -2111,9 +2368,12 @@ def docx_bytes(pages, title, ocr_lang):
             ' Target="docProps/core.xml"/></Relationships>',
         "word/_rels/document.xml.rels":
             f'{head}<Relationships xmlns="{package}/relationships">'
-            f'<Relationship Id="rId1" Type="{office}/styles" Target="styles.xml"/></Relationships>',
+            f'<Relationship Id="rId1" Type="{office}/styles" Target="styles.xml"/>'
+            + "".join(f'<Relationship Id="{name}" Type="{office}/{name[:6]}" Target="{name}.xml"/>'
+                      for name in zones) + "</Relationships>",
         "word/document.xml": document,
         "word/styles.xml": styles,
+        **{f"word/{name}.xml": content for name, content in zones.items()},
         "docProps/core.xml":
             f'{head}<cp:coreProperties xmlns:cp="{package}/metadata/core-properties"'
             ' xmlns:dc="http://purl.org/dc/elements/1.1/">'
@@ -2630,6 +2890,7 @@ def page_formulas(rgb, args):
         FORMULA_MODELS = load_formula_models(args.formulas, max(1, (os.cpu_count() or 1) // args.jobs))
     h, w = rgb.shape[:2]
     boxes = find_formulas(rgb, FORMULA_MODELS[0])
+    body = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)) if boxes else None
     crops = []
     for x0, y0, x1, y1, _ in boxes:
         pad = max(3, round(0.12 * min(y1 - y0, x1 - x0)))
@@ -2642,7 +2903,10 @@ def page_formulas(rgb, args):
         # caption) is no formula either: OCR reads those better.
         written = sum(map(len, re.findall("[A-Za-z]{4,}", re.sub(r"\\[a-z]+|[~.]", " ", plain))))
         prose = written >= 20 and written >= 0.5 * len(re.sub(r"\\[a-z]+", "", plain))
-        letter = alone and re.fullmatch(r"(?:\\[a-z]+)?[A-Za-z]", plain)
+        # A single big letter is the initial that opens a chapter.
+        tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
+        letter = ((alone or body and y1 - y0 > 2.2 * body) and re.fullmatch("[A-Za-z]", (tokens or [""])[-1])
+                  and all(token[1:] in {*LATEX_ACCENTS, *LATEX_FONTS, *LATEX_ALPHABETS} for token in tokens[:-1]))
         if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
                 and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
             found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))

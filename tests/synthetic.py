@@ -69,6 +69,23 @@ def make_photo(path, lines, rotate=0, quality=90):
     return path
 
 
+def make_overflowing_photo(path, lines):
+    """A page that leaves the photo at the top and the left, on a wooden desk seen at
+    the right and dark clothes at the bottom, with the phone's bluish shadow in the corner."""
+    page = np.asarray(make_page(lines, size=(1300, 1700), font_size=34)).astype(np.float32) * (0.82, 0.8, 0.74)
+    h, w = page.shape[:2]
+    photo = np.zeros((1800, 1400, 3), np.float32)
+    grain = np.random.default_rng(1).normal(0, 9, (1800, 1)) * np.ones((1, 1400))
+    photo[:] = np.dstack([grain + level for level in (205, 178, 132)])
+    photo[1650:] = (38, 36, 42)
+    photo[:h, :w] = page
+    y, x = np.mgrid[:1800, :1400]
+    shade = np.clip(1.25 - np.hypot(x - 1400, y - 1800) / 650, 0, 0.75)[..., None] * (y < h)[..., None] * (x < w)[..., None]
+    photo *= 1 - shade * (0.62, 0.55, 0.36)
+    Image.fromarray(np.clip(photo, 0, 255).astype(np.uint8)).save(path)
+    return path
+
+
 def make_curved_photo(path, lines, bend=70):
     """A book page arching towards its spine: the lines sag at the right end,
     more so at the bottom of the page."""

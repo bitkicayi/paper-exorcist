@@ -4,6 +4,10 @@ the rectangle's medical history.
 
 ## 1.8.0
 
+- a book page that spills over the frame now gets cropped at the edges that do show. an edge has to be a step in brightness or color along the whole side with no text beyond it, so wood grain, the phone's own shadow and lines of text no longer pass for one. on eleven photos of a real book, four used to keep the desk and one kept the reader's knees; now all eleven are cropped, and no title loses its hat.
+- ocr takes a second look at what it skipped. tesseract likes to drop whole columns of page numbers and lone chapter digits; those are cut out, put on a sheet of their own and read again. slivers of the next page along the rim are erased first, because they started it.
+- running heads and page numbers go to the header and footer of the docx instead of the middle of the text. a heading that runs into its paragraph stays in it, and stray letters tesseract itself doubts (`O`, `EE`, `ae`) are swept out.
+- section numbers with a misread digit are mended when both neighbors agree: `32` and `33` between 5.1 and 5.4 are 5.2 and 5.3.
 - formulas become editable word equations in a `.docx`, inside sentences and on lines of their own. optional: `make install-formulas` fetches two pix2text models (about 250 mb with the runtime), and everything runs locally. unsure readings are marked yellow; `--no-formulas` turns it off.
 - fixed: on a page of mostly short lines, the end of the one long line was taken for specks beyond the margin and dropped from the docx.
 - curved book pages lie down. the lines of text (and the dot leaders, which are rulers somebody already drew) are traced, one smooth surface is fitted through all of them, and the page is unrolled along it, picture included. on four hand-transcribed photos of a real book, the words that reached the docx in the right order went from 65% to 97%, together with the ocr fixes below. flat pages are left exactly as they were, and `--no-dewarp` leaves everything curved.

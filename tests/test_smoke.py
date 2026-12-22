@@ -11,6 +11,7 @@ import string
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
 from xml.etree import ElementTree
 import zipfile
@@ -19,8 +20,8 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import (make_curved_photo, make_document_photo, make_lit_desk_photo, make_page,  # noqa: E402
-                       make_photo, make_spread_photo)
+from synthetic import (make_curved_photo, make_document_photo, make_lit_desk_photo,  # noqa: E402
+                       make_overflowing_photo, make_page, make_photo, make_spread_photo)
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
@@ -86,6 +87,84 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.work / "out.pdf").stat().st_mode), 0o644)
         # ASCII85 would make every image stream ~25% larger for nothing.
         self.assertNotIn(b"/ASCII85Decode", (self.work / "out.pdf").read_bytes())
+
+    def test_page_leaving_the_photo_is_cropped_where_its_edges_show(self):
+        photo = make_overflowing_photo(self.work / "overflow.png", LINES)
+        pdf = self.work / "overflow.pdf"
+        result = self.run_script("--rotate", "0", "--debug-dir", self.work / "debug", "-o", pdf, photo)
+        self.assertIn("perspektif düzeltildi", result.stderr)
+        corners = re.search(r"Köşeler: ([\d, ]+);", result.stderr).group(1).split(", ")
+        corners = [tuple(map(int, corner.split(","))) for corner in corners]
+        for found, wanted in zip(corners, ((0, 0), (1300, 0), (1300, 1700), (0, 1700))):
+            for a, b in zip(found, wanted):
+                # Never outside by more than a hair; a sliver of margin may go.
+                self.assertTrue(-35 <= a - b <= 8 or b == 0 and a <= 8, corners)
+        self.assertIn(LINES[0], page_text(pdf))
+
+    def test_running_heads_go_to_the_header_and_footer(self):
+        body = ["The quick brown fox jumps over the lazy dog and keeps running", "until the evening comes."]
+        first = make_page(["Preface xi", "", ""] + body * 4 + ["", "", "", "42"])
+        second = make_page(body * 5)
+        paths = [self.work / "a.png", self.work / "b.png"]
+        for image, path in zip((first, second), paths):
+            image.save(path)
+        output = self.work / "heads.docx"
+        self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, *paths)
+        with zipfile.ZipFile(output) as archive:
+            self.assertIsNone(archive.testzip())
+            parts = {name: "".join(ElementTree.fromstring(archive.read(name)).itertext())
+                     for name in archive.namelist() if name.startswith("word/") and name.endswith(".xml")}
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+        self.assertEqual(parts["word/header1.xml"], "Preface xi")
+        # Without parts of its own the second page would repeat the first one's.
+        self.assertEqual(parts["word/header2.xml"], "")
+        self.assertNotIn("Preface", parts["word/document.xml"])
+        self.assertEqual(len(list(document.iter(f"{WORD}sectPr"))), 2)
+
+    def test_overlooked_numbers_get_a_second_look(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        page = make_page(["Sets and functions", "", "Counting"], size=(1200, 500))
+        page.paste(make_page(["311", "", "385"], size=(300, 500)), (900, 0))
+        gray = np.asarray(page.convert("L"))
+        args = types.SimpleNamespace(tesseract="tesseract", ocr_lang="eng", ocr_timeout=60)
+        # As if Tesseract had returned the titles only.
+        ys, xs = np.nonzero(gray[:, :900] < 128)
+        words = []
+        for top, bottom in ((0, 200), (200, 500)):
+            inside = (ys >= top) & (ys < bottom)
+            x0, x1, y0, y1 = xs[inside].min(), xs[inside].max(), ys[inside].min(), ys[inside].max()
+            words.append(("title", x0 / 1200, y0 / 500, (x1 - x0) / 1200, (y1 - y0) / 500, ("1", "1", "1", "1")))
+        found = engine["overlooked_words"](gray, 25, words, args, 200, self.work)
+        self.assertEqual([word[0] for word in found], ["311", "385"])
+        for word in found:
+            self.assertGreater(word[1], 0.75)
+
+    def test_section_numbers_are_mended_only_when_the_neighbors_agree(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def mend(numbers):
+            rows = [{"text": f"{number}\tTitle\t9", "tabs": [("right", 1, "dot")]} for number in numbers.split()]
+            engine["mend_section_numbers"](rows)
+            return " ".join(row["text"].split("\t")[0] for row in rows)
+
+        self.assertEqual(mend("5 5.1 32 33 5.4 5 6 6.1 63 6.4 9 94 9.2"), "5 5.1 5.2 5.3 5.4 5.5 6 6.1 6.3 6.4 9 9.1 9.2")
+        for untouched in ("1 1.1 1.2 2 2.1 3 3.1 1 2 3", "10 11 12 13", "12 12.1 12.2 13 13.1"):
+            self.assertEqual(mend(untouched), untouched)
+
+    def test_background_at_the_rim_is_erased_but_not_cut_letters(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        gray = np.full((400, 300), 255, np.uint8)
+        gray[:, 296:] = 20        # the next page
+        gray[100:118, :9] = 0     # half a letter at the left border
+        gray[200:215, 100:110] = 0
+        cleaned = engine["erase_rim"](gray, 15)
+        self.assertEqual(int((cleaned[:, 290:] < 255).sum()), 0)
+        self.assertTrue((cleaned[:, :290] == gray[:, :290]).all())
 
     def test_colored_desk_is_not_mistaken_for_paper(self):
         # Seen on real book photos: a desk under an LED strip, and a light wooden
