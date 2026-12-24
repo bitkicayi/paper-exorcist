@@ -5028,7 +5028,7 @@ main{display:grid;grid-template-columns:1fr 1fr;min-height:0}
 #sheet{position:relative;width:100%}#sheet img{display:block;width:100%}
 #spot{position:absolute;background:var(--spot);outline:2px solid var(--act);border-radius:3px;pointer-events:none;display:none}
 #zoom{position:sticky;top:8px;left:8px;z-index:2;display:flex;gap:4px;width:max-content;height:0}#zoom button{background:var(--paper);height:32px;width:36px;padding:0}
-#text{padding:18px clamp(12px,3vw,44px) 60vh;background:var(--paper);font:17px/1.5 "Liberation Serif","Times New Roman",serif}
+#text::after{content:"";display:block;height:55vh}#text{padding:18px clamp(12px,3vw,44px) 0;background:var(--paper);font:17px/1.5 "Liberation Serif","Times New Roman",serif}
 .p{position:relative;white-space:pre-wrap;tab-size:5;padding:3px 10px;margin:0 -10px 6px;border-radius:6px;border-left:3px solid transparent;cursor:text;overflow-wrap:anywhere}
 .p:hover,.p.on{background:var(--spot)}.p.fixed{border-left-color:var(--done)}.p.gone{color:var(--quiet);font-style:italic}
 .h1{font-size:1.5em;font-weight:700}.h2{font-size:1.25em;font-weight:700}.h3{font-weight:700}.zone{color:var(--quiet);font-size:.9em}.center{text-align:center}.right{text-align:right}
