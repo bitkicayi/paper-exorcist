@@ -84,6 +84,8 @@ OVERLOOKED = "overlooked"
 EDGE_REACH = 8
 EDGE_BRIGHTER = 7
 EDGE_TINTED = 8
+# This many pixels of print on a supposed edge make it a line of text.
+PRINT_ON_EDGE = 20
 # Letters shorter than this (in pixels) cost Tesseract words; measured on real phone photos.
 SMALL_LETTER_PX = 10
 # Sharpness near the ink with letters scaled to 20 px. Real phone photos measured 84
@@ -960,7 +962,12 @@ def detect_border_document(gray, lab, min_area):
 
         def support(a, b):
             step, valid = steps(surface, along, a * along + b, inward)
-            beyond = float(((a * ink_along + b - ink_across) * inward > 0).mean())
+            outside = (a * ink_along + b - ink_across) * inward
+            beyond = float((outside > 0).mean())
+            # Shading under the last line of a page can pass for its edge, but no edge
+            # runs through letters.
+            if (np.abs(outside) < 1.5).sum() > PRINT_ON_EDGE:
+                return 0.0
             share = float((step[valid] > 1).mean()) if valid.any() else 0.0
             # An edge that soon leaves the photo has to be clear while it lasts.
             if beyond > 0.004 or valid.sum() < (50 if share < 0.85 else 25):
@@ -1035,6 +1042,23 @@ def detect_border_document(gray, lab, min_area):
     return points
 
 
+def clear_of_print(points, ink):
+    """Move every side that runs through a line of text out to where the text ends."""
+    ys, xs = np.nonzero(ink)
+    lines = []
+    for start, end in zip(points, np.roll(points, -1, axis=0)):
+        along = (end - start) / max(1e-6, float(np.linalg.norm(end - start)))
+        outward = np.array([along[1], -along[0]])  # the corners go clockwise
+        distance = (xs - start[0]) * outward[0] + (ys - start[1]) * outward[1]
+        out = next((out for out in range(40) if (np.abs(distance - out) < 1.5).sum() <= PRINT_ON_EDGE), 0)
+        lines.append((start + outward * (out + 2 if out else 0), along))
+    result = []
+    for (p, u), (q, v) in zip([lines[-1], *lines], lines):
+        cross = u[0] * v[1] - u[1] * v[0]
+        result.append(p + u * ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / cross)
+    return np.float32(result)
+
+
 def detect_document(rgb, min_area):
     height, width = rgb.shape[:2]
     scale = min(1.0, 1000.0 / max(height, width))
@@ -1101,6 +1125,7 @@ def detect_document(rgb, min_area):
         points = detect_border_document(raw_gray, lab, min_area)
         if points is None:
             return None
+    points = clear_of_print(points, text_mask(raw_gray, central=True))
     points *= np.array([width / w, height / h], dtype=np.float32)
     points[:, 0] = np.clip(points[:, 0], 0, width - 1)
     points[:, 1] = np.clip(points[:, 1], 0, height - 1)

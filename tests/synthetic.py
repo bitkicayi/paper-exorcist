@@ -205,6 +205,18 @@ def make_photo(path, lines, rotate=0, quality=90):
     return path
 
 
+def make_shaded_page(lines):
+    """A page that fills the photo but for some desk at the top, and gets darker right
+    behind its last line of text. Returns the photo and the bottom of that line."""
+    page = np.asarray(make_page(lines, size=(1200, 1600), font_size=36)).astype(np.float32)
+    bottom = int(np.nonzero(page.min(axis=(1, 2)) < 128)[0].max())
+    shade = np.interp(np.arange(1600), (0, bottom - 30, bottom - 10, 1600), (0.72, 0.70, 0.52, 0.44))
+    page *= shade[:, None, None]
+    page[:40] = (24, 22, 26)
+    page = cv2.GaussianBlur(page, (0, 0), 1.2) + np.random.default_rng(2).normal(0, 2, page.shape)
+    return page.clip(0, 255).astype(np.uint8), bottom
+
+
 def make_overflowing_photo(path, lines):
     """A page that leaves the photo at the top and the left, on a wooden desk seen at
     the right and dark clothes at the bottom, with the phone's bluish shadow in the corner."""

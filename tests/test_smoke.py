@@ -25,7 +25,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
-                       make_open_table_page,
+                       make_open_table_page, make_shaded_page,
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
 
@@ -106,6 +106,16 @@ class PaperExorcistTest(unittest.TestCase):
                 # Never outside by more than a hair; a sliver of margin may go.
                 self.assertTrue(-35 <= a - b <= 8 or b == 0 and a <= 8, corners)
         self.assertIn(LINES[0], page_text(pdf))
+
+    def test_no_line_of_text_is_taken_for_the_edge_of_the_page(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        words = "The ghost of the last line was cut in half by mistake"
+        photo, bottom = make_shaded_page([words] * 27)
+        corners = engine["detect_document"](photo, 0.15)
+        lowest = photo.shape[0] if corners is None else corners[2:, 1].min()
+        self.assertGreater(lowest, bottom)
 
     def test_running_heads_go_to_the_header_and_footer(self):
         body = ["The quick brown fox jumps over the lazy dog and keeps running", "until the evening comes."]

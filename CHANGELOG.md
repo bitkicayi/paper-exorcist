@@ -13,6 +13,7 @@ the rectangle's medical history.
 - turkish pages are read a second time in turkish only, and the two readings settle it word by word: `¢ikar` is `çıkar` again, faded words come back, icons in the margin stop posing as letters.
 - faded formulas the finder overlooked (`p(#)`) get read after all, and formulas broken into grains by glare are smoothed first.
 - a formula in the middle of the page no longer jumps ahead of the short line above it.
+- fixed: shading behind the last line of a page could pass for its edge, and the crop went right through the text. no side of a crop crosses print anymore.
 - words tesseract sees in a crease, with no ink under them, are left out.
 
 ## 1.8.0
