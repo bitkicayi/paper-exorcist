@@ -724,11 +724,14 @@ class PaperExorcistTest(unittest.TestCase):
         # A rule is thin, a bar in a formula tall, a slash low, and an O of its own wide.
         self.assertEqual(read(*prose, ("|", 0.0015, 0.014), ("|", 0.004, 0.022), ("/", 0.007, 0.014), ("O", 0.016, 0.014)), ["hem", "de", "|", "|", "/", "O"])
         self.assertEqual(read(("|", 0.005, 0.014), ("O", 0.009, 0.014)), ["|", "O"])
-        # Where a line bends the box is too large, but words stand close on both sides.
+        # Where a line bends the box is too large; then the ink in it decides.
+        engine["load_dependencies"]()
         long = [(f"word{i}", 0.1 * i, 0.1, 0.09, 0.014, ("1",)) for i in range(8)]
-        bent = [*long[:4], ("|", 0.4, 0.1, 0.012, 0.027, ("1",)), *((text, x + 0.02, *rest) for text, x, *rest in long[4:])]
-        self.assertEqual(engine["lone_signs"](bent, letter)[4][0], "1")
-        self.assertEqual(engine["lone_signs"](bent[:5], letter)[4][0], "|")
+        bent = [*long[:4], ("|", 0.4, 0.093, 0.012, 0.027, ("1",)), *((text, x + 0.02, *rest) for text, x, *rest in long[4:])]
+        for low, high, expected in ((1000, 1140, "1"), (800, 1400, "|")):
+            page = np.full((10000, 10000), 230, np.uint8)
+            page[low:high, 4040:4075] = 40
+            self.assertEqual(engine["lone_signs"](bent, letter, page)[4][0], expected)
 
     def test_the_next_page_stays_out(self):
         engine = {"__name__": "engine"}

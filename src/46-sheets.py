@@ -83,7 +83,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         if pixels is not None:
             doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
             words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
-            words = lone_signs(words, (letters / size[0], letters / size[1]))
+            words = lone_signs(words, (letters / size[0], letters / size[1]), np.asarray(image.convert("L")))
             words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(

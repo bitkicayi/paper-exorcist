@@ -232,10 +232,27 @@ def without_neighbors(words):
     return words
 
 
-def lone_signs(words, letter):
+def is_one(gray, word, letter):
+    """Whether the ink in the box of a word is a 1. In a bent line the box is too large, and
+    may as well hold a piece of a rule; but a rule goes on above and below."""
+    rows, columns = gray.shape
+    size = letter[1] * rows
+    x0, x1 = round((word[1] - 0.2 * letter[0]) * columns), round((word[1] + word[3] + 0.2 * letter[0]) * columns)
+    y0, y1 = round(word[2] * rows - size), round((word[2] + word[4]) * rows + size)
+    part = gray[max(0, y0):y1, max(0, x0):x1]
+    if min(part.shape) < 4:
+        return False
+    dark = (part < 0.72 * np.percentile(part, 90)).astype(np.uint8)
+    pieces = [piece for piece in cv2.connectedComponentsWithStats(dark, 8)[2][1:].tolist() if piece[4] > 0.05 * size ** 2]
+    ones = [piece for piece in pieces if 1.1 * size <= piece[3] <= 1.7 * size and 0.2 * size <= piece[2] <= 0.8 * size
+            and 0.8 * size < piece[1] + piece[3] / 2 < part.shape[0] - 0.8 * size]
+    return len(ones) == 1 and all(piece[3] <= 1.7 * size for piece in pieces)
+
+
+def lone_signs(words, letter, gray=None):
     """A 1, an f or a 0 alone between words reads as a bar, a slash or an O, and a bar is
     thrown away later as a piece of some rule. Their size gives them away. `letter` is the
-    letter size in page fractions (width, height)."""
+    letter size in page fractions (width, height), `gray` the page."""
     lines = {}
     for word in words:
         lines.setdefault(word[5], []).append(word)
@@ -248,10 +265,8 @@ def lone_signs(words, letter):
         if sign and len(beside) >= 2:
             if sign[1] in "|lI!" and 1.15 <= tall <= 1.65 and (sign[2] or 0.25 <= wide <= 0.75):
                 text = "1" + sign[2]  # a bar between terms is taller, a rule thinner
-            elif text == "|" and len(beside) >= 5 and 0.8 <= wide < 2 and tall < 3 and (
-                    any(0 < x - other[1] - other[3] < 2.5 * letter[0] for other in beside)
-                    and any(0 < other[1] - x - width < 2.5 * letter[0] for other in beside)):
-                text = "1"  # in the middle of a bent line, boxes are too large
+            elif text == "|" and len(beside) >= 5 and 0.8 <= wide < 2 and tall < 3 and gray is not None and is_one(gray, word, letter):
+                text = "1"
             elif text == "/" and tall >= 1.6 and wide >= 0.95:
                 text = "f"
             elif text == "O" and 1.15 <= tall <= 1.65 and wide < 0.8 * tall:
