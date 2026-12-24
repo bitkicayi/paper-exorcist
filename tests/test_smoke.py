@@ -5,6 +5,7 @@ import shutil
 import stat
 import subprocess
 import ast
+import ctypes.util
 import html
 import io
 import json
@@ -15,6 +16,7 @@ import tempfile
 import textwrap
 import types
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from xml.etree import ElementTree
@@ -976,7 +978,7 @@ class PaperExorcistTest(unittest.TestCase):
         exec(compile(engine_source(), "engine", "exec"), engine)
         formulas = [((0, 0, 0, 0), False, latex, 1.0) for latex in ('x \\in B "', "( ( x )", "f ( x )", "\\left( y \\right)")]
         for text, expected in (("birine (iki) “üç” 1) dört a) beş", []), ("biri-NE ve oldu-Bundan", ["biri-NE", "oldu-Bundan"]),
-                               ("De Morgan-Yasası (açık", ["Morgan-Yasası", "("]), ("her ikisi) var.| Son", [")", "|"]),
+                               ("De Morgan-Yasası (açık", ["("]), ("her ikisi) var.| Son", [")", "|"]),
                                ("\ue000, veya", ["\ue000"]), ("“\ue000 veya", []), ("\ue001 ve \ue002, \ue003", ["\ue001"]),
                                ("belirtmek için O kullanılır. O geldi", ["O"])):
             with self.subTest(text=text):
@@ -1009,6 +1011,36 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual(len(spacing(round(fits * 1.35))[1]), 1)
         # Hopeless: then two proper pages.
         self.assertEqual(spacing(3 * fits), (set(), set()))
+
+    @unittest.skipUnless(ctypes.util.find_library("hunspell-1.7"), "libhunspell is not installed")
+    def test_a_dictionary_puts_accents_back(self):
+        words = "çok güzel bir öğle uykusu gölgesinde ağaçların sonra akşam oldu herkes evine döndü üzere tıp tip özdeşliği kedi".split()
+        folder = self.work / "dictionaries"
+        folder.mkdir()
+        (folder / "tr_TR.aff").write_text("SET UTF-8\nLANG tr_TR\n", encoding="utf-8")
+        (folder / "tr_TR.dic").write_text("\n".join([str(len(words)), *words]) + "\n", encoding="utf-8")
+        prose = " ".join(words[:14]) + ". " + " ".join(words[:14]) + ". "
+
+        def spelled(text, doubtful=(), language="tur+eng"):
+            engine = {"__name__": "engine"}
+            exec(compile(engine_source(), "engine", "exec"), engine)
+            paragraph = {"text": prose + text, "doubts": [(len(prose) + text.index(word), len(prose) + text.index(word) + len(word), "?")
+                                                          for word in doubtful], "heading": 0}
+            result = engine["spelled"]([paragraph], language)[0]
+            hidden = engine["spelled_words"]([(word, 0, 0, 1, 1, ("1",) * 4) for word in (prose + text).split()], language)
+            return (result["text"][len(prose):], [result["text"][start:end] for start, end, _ in result["doubts"]],
+                    " ".join(word[0] for word in hidden)[len(prose):])
+
+        with unittest.mock.patch.dict(os.environ, {"PAPER_EXORCIST_DICTIONARIES": str(folder)}):
+            # One known word but for the accents; two of them, or a name, settle nothing.
+            self.assertEqual(spelled("uzere, ozdesligi tip Rosen"), ("üzere, özdeşliği tip Rosen", [], "üzere, özdeşliği tip Rosen"))
+            # Nearly a word is marked; a word is not, whatever OCR thought of it.
+            self.assertEqual(spelled("herkesl kedi, blorb", ["kedi,"])[1], ["herkesl"])
+            # Another language, or no dictionary for this one: hands off.
+            self.assertEqual(spelled("uzere", language="deu")[0], "uzere")
+            self.assertEqual(spelled("the uzere " + "nobody expects words from elsewhere " * 9)[0][:9], "the uzere")
+        with unittest.mock.patch.dict(os.environ, {"PAPER_EXORCIST_DICTIONARIES": "/nonexistent"}):
+            self.assertEqual(spelled("uzere", ["uzere"])[:2], ("uzere", ["uzere"]))
 
     def test_sentences_go_on_over_the_end_of_a_page(self):
         engine = {"__name__": "engine"}

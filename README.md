@@ -17,6 +17,7 @@ made this for myself. use it if you want ([mit](LICENSE)). bring your own coffee
 sudo apt update
 sudo apt install python3 python3-opencv python3-pil python3-reportlab
 sudo apt install tesseract-ocr tesseract-ocr-tur tesseract-ocr-eng fonts-dejavu-core
+sudo apt install libhunspell-1.7-0 hunspell-tr hunspell-en-us      # optional: spelling, for ocr's forgotten accents
 pip install --user pillow-heif      # optional: iphone heic photos, newer iphones included
 
 git clone https://github.com/bitkicayi/paper-exorcist.git
@@ -143,7 +144,7 @@ opens the book in your browser: the photo on the left, the text on the right, wi
 
 corrections are saved at once, in the book, and end up in every `.docx`, `.md` and `.tex` made from it. they find their paragraph again after a better photo or a new reading, as long as it still reads much the same; if one doesn't, the log says so. a pdf shows the photo itself, and the hidden text under it stays as it was read.
 
-**not every mistake is yellow, and not everything yellow is a mistake.** it catches broken words, lonely brackets and what the ocr itself doubted. it walks right past `uzere` for `üzere` and `tip` for `tıp`. a page that matters deserves a real look.
+**not every mistake is yellow, and not everything yellow is a mistake.** it catches broken words, lonely brackets and what the ocr itself doubted. it walks right past `tip` for `tıp`, because both are words. a page that matters deserves a real look.
 
 you can correct text, formulas, headings and table cells. you can't move paragraphs, change the shape of a table or throw out a picture there; that is what word is for.
 
@@ -246,7 +247,7 @@ now the small print, which is not small:
 
 **the page came out sideways.** add `--rotate auto`. pages with very little text keep their orientation, because guessing is how hauntings start. `--rotate 90` when you know better.
 
-**ocr wrote "Satir" instead of "Satır".** tesseract is still learning turkish. aren't we all. use `--ocr-lang tur` for turkish-only pages; blur, handwriting and tiny text stay hard.
+**ocr wrote "Satir" instead of "Satır".** tesseract is still learning turkish. aren't we all. with `hunspell-tr` installed, a word that is wrong without its accents and right with them gets them back. `satir` stays, though: it is in the dictionary too, half man, half goat. use `--ocr-lang tur` for turkish-only pages; blur, handwriting and tiny text stay hard.
 
 **iphone photo refused.** it's heic. `pip install --user pillow-heif` and try again. `sudo apt install libheif-examples` also works for older iphones, but ubuntu 22.04's libheif is too old for newer ones (`Too many auxiliary image references`); pillow-heif brings its own. portrait-mode depth maps are ignored; they were never part of the document.
 

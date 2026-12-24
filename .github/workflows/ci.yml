@@ -16,7 +16,7 @@ jobs:
             python3-opencv python3-pil python3-reportlab python3-pyflakes \
             tesseract-ocr tesseract-ocr-osd tesseract-ocr-tur tesseract-ocr-eng \
             fonts-dejavu-core poppler-utils libheif-examples shellcheck \
-            groff-base bash-completion
+            groff-base bash-completion libhunspell-1.7-0
       - name: lint
         run: make lint
       - name: test
