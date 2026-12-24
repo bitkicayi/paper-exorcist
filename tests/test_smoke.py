@@ -1139,7 +1139,7 @@ class PaperExorcistTest(unittest.TestCase):
             status, shell = ask("")
             self.assertEqual(status, 200)
             self.assertNotRegex(shell.decode(), r"@\w+@")
-            self.assertEqual([page["title"] for page in json.loads(ask("pages")[1])], ["p1", "p2"])
+            self.assertEqual([page["title"] for page in json.loads(ask("pages")[1])["pages"]], ["p1", "p2"])
             self.assertEqual(ask("image/0")[1][:4], b"\x89PNG")
             text = json.loads(ask("sheet/0")[1])["html"]
             self.assertIn("&lt;b&gt;", text)
@@ -1174,6 +1174,85 @@ class PaperExorcistTest(unittest.TestCase):
             self.assertIn("slow", archive.read("word/document.xml").decode())
         self.assertEqual(len(list((book / "fixes").iterdir())), 1)
         self.run_script("--check", "--book", book, "-o", output, expect=2)
+
+    def test_check_page_can_do_more_than_words(self):
+        photos, book = self.work / "photos", self.work / "book"
+        photos.mkdir()
+        make_page(["The quick brown foxx jumps over the lazy dog and then,", "after a while, comes back.", "", "", "",
+                   "Nobody saw the foxx again before the evening came."]).save(photos / "p1.png")
+        make_page(["Another foxx, another page, and all the foxxes sleep."]).save(photos / "p2.png")
+        make_figure_page(photos / "p3.png")
+        common = ("--no-auto-crop", "--ocr-lang", "eng", "--book", book)
+        output = self.work / "out.docx"
+        self.run_script(*common, "-o", output, photos)
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        args = types.SimpleNamespace(ocr_lang="eng", paper="a4", margin_mm=5, dpi=300, contents=False)
+        checker = engine["Checker"](engine["Book"](str(book)), args)
+        checker.look_ahead()
+
+        def spot(sheet, part):
+            return next(spot for spot in checker.spots[sheet] if part in spot[1])
+
+        def texts(name=output):
+            self.run_script(*common, "-f", "-o", name)
+            if name.suffix == ".pdf":
+                return " ".join(page_text(name).split())
+            with zipfile.ZipFile(name) as archive:
+                return [text for p in ElementTree.fromstring(archive.read("word/document.xml")).iter(f"{WORD}p")
+                        if (text := "".join(p.itertext()).strip())]
+
+        # The same mistake elsewhere: offered, never done behind the reader's back.
+        self.assertIsNone(checker.pages()["offer"])
+        place, was = spot(0, "quick")[:2]
+        checker.act("fix", {"sheet": 0, "place": place, "was": was, "now": was.replace("foxx", "fox")})
+        offer = checker.pages()["offer"]
+        self.assertEqual((offer["old"], offer["new"], [at["sheet"] for at in offer["places"]]), ("foxx", "fox", [0, 1]))
+        with self.assertRaises(ValueError):
+            checker.act("everywhere", {"old": "the", "new": "a"})
+        checker.act("everywhere", {"old": "foxx", "new": "fox"})
+        self.assertIsNone(checker.pages()["offer"])
+        self.assertIn("Another fox, another page, and all the foxxes", spot(1, "Another")[2])
+        # Two paragraphs into one, and back.
+        second = spot(0, "Nobody")
+        checker.act("join", {"sheet": 0, "place": second[0], "was": second[1]})
+        self.assertTrue(spot(0, "quick")[2].endswith("comes back. Nobody saw the fox again before the evening came."))
+        self.assertEqual(spot(0, "Nobody")[2], "")
+        with self.assertRaises(ValueError):
+            checker.act("join", {"sheet": 0, "place": place, "was": was})
+        # A picture out; a page out.
+        picture = spot(2, "![]")
+        checker.act("fix", {"sheet": 2, "place": picture[0], "was": picture[1], "now": ""})
+        self.assertTrue(checker.act("hide", {"sheet": 1, "hidden": True})["hidden"])
+        os.close(checker.book.lock)
+        found = texts()
+        self.assertEqual(sum("fox" in text for text in found), 1)
+        self.assertNotIn("", found)
+        with zipfile.ZipFile(output) as archive:
+            self.assertEqual(len([name for name in archive.namelist() if "media" in name]), 1)
+        # The hidden text of a PDF says the same, where the words were.
+        found = texts(self.work / "out.pdf")
+        self.assertIn("The quick brown fox jumps over", found)
+        self.assertIn("Nobody saw the fox again", found)
+        self.assertNotIn("foxx ", found)
+        self.assertEqual(page_count(self.work / "out.pdf"), 2)
+        # Read again, all of it still holds.
+        self.run_script(*common, "--reread", "-f", "-o", output, photos)
+        self.assertEqual(sum("fox" in text for text in texts()), 1)
+
+    def test_corrected_words_stay_in_place(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        words = [(text, i / 10, 0.1, 0.05, 0.02, ("1",) * 4) for i, text in enumerate("One tw0 kul- landık five end".split())]
+
+        def hidden(now):
+            paragraph = {"text": now, "formulas": [], "words": [0, 1, 2, 3, 4], "spot": (0, "x", now)}
+            return [(word[0], round(10 * word[1])) for word in engine["corrected_words"](words, [], [paragraph])]
+
+        self.assertEqual(hidden("One two kullandık five"), [("One", 0), ("two kullandık", 1), ("five", 4), ("end", 5)])
+        self.assertEqual(hidden("One tw0 kul- landık four five"), [("One", 0), ("tw0", 1), ("kul-", 2), ("landık four", 3), ("five", 4), ("end", 5)])
+        self.assertEqual(hidden(""), [("end", 5)])
 
     def test_new_pages_find_their_place_in_a_book(self):
         engine = {"__name__": "engine"}

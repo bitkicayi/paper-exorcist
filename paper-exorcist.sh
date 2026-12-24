@@ -425,6 +425,30 @@ TURKISH = {
         ".docx veya .tex dosyasını başlıklardan oluşan bir içindekiler tablosuyla başlat",
     "Write colored text in a .docx or .tex in black":
         ".docx veya .tex içindeki renkli metni siyah yaz",
+    "{count} photos stay out of the document, as chosen on the check page.":
+        "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
+    "Put it back":
+        "Geri koy",
+    "Take it out":
+        "Çıkar",
+    "Join to the one before":
+        "Öncekiyle birleştir",
+    "left out":
+        "dışarıda",
+    "Leave this page out":
+        "Bu sayfayı çıkar",
+    "Take this page back in":
+        "Bu sayfayı geri al",
+    "You made “{old}” into “{new}”. It stands in {count} more places:":
+        "“{old}” sözcüğünü “{new}” yaptın. {count} yerde daha geçiyor:",
+    "Correct all {count}":
+        "{count} yerin hepsini düzelt",
+    "No, leave them":
+        "Hayır, kalsın",
+    "Finish the paragraph you are editing first.":
+        "Önce düzenlediğin paragrafı bitir.",
+    "There is no paragraph before it on this page.":
+        "Bu sayfada ondan önce paragraf yok.",
     "\nCancelled.":
         "\nİşlem iptal edildi.",
     "Error: {error}":
@@ -2910,9 +2934,9 @@ def measure_line(line):
 def text_lines(words, size, styles=()):
     """Tesseract's lines with word boxes in pixels, turned level."""
     grouped = {}
-    for (text, left, top, width, height, key), style in itertools.zip_longest(words, styles, fillvalue=""):
+    for index, ((text, left, top, width, height, key), style) in enumerate(itertools.zip_longest(words, styles, fillvalue="")):
         grouped.setdefault(key, []).append({
-            "text": text, "style": re.match("[bi]*", style)[0], "doubt": "?" * ("?" in style), "color": style.partition("#")[2], "x0": left * size[0], "y0": top * size[1],
+            "index": index, "text": text, "style": re.match("[bi]*", style)[0], "doubt": "?" * ("?" in style), "color": style.partition("#")[2], "x0": left * size[0], "y0": top * size[1],
             "x1": (left + width) * size[0], "y1": (top + height) * size[1]})
     skew = page_skew(list(grouped.values()))
     for line in grouped.values():
@@ -3175,7 +3199,7 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
         result.append((y0, {
             "text": "", "heading": 0, "formulas": formulas, "align": "center" if centered else None, "first": 0,
             "left": min(max(0, room), max(0, round((x0 - text_left) * unit))), "before": 6, "tabs": [],
-            "table": {"rows": rows, "widths": widths}, "box": table["box"]}))
+            "table": {"rows": rows, "widths": widths}, "box": table["box"], "words": table["words"]}))
     return result
 
 
@@ -3184,7 +3208,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     every_word = words
     # The labels of a figure are in its picture, the words of a table in its cells.
     inside = {i for figure in figures for i in figure[2]} | {i for table in tables for i in table["words"]}
-    words = [word for i, word in enumerate(words or ()) if i not in inside]
+    numbers = [i for i in range(len(words or ())) if i not in inside]
+    words = [words[i] for i in numbers]
     styles = [style for i, style in enumerate(styles) if i not in inside]
 
     def blocks(text_left, text_right):
@@ -3495,6 +3520,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             # A heading has one color, even where the light took it.
             paragraph["colors"] = [(0, len(paragraph["text"]), max((ink for ink in inks if ink), key=inks.get))]
         paragraph["box"] = word_box(source["words"], size)
+        paragraph["words"] = list(dict.fromkeys(numbers[word["index"]] for word in source["words"]))
     tops = [paragraph["top"] for paragraph in paragraphs]
     for top, paragraph in blocks(text_left, text_right)[::-1]:
         # Before the first paragraph below its top; text beside a picture follows it.
@@ -3507,7 +3533,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     for zone, text, align, found in running:
         result.append({"text": text, "heading": 0, "formulas": formulas, "align": align, "left": 0,
                        "first": 0, "before": 0, "tabs": [], "zone": zone, "styles": style_spans(text, found),
-                       "doubts": style_spans(text, found, "doubt"), "colors": style_spans(text, found, "color"), "box": word_box(found, size)})
+                       "doubts": style_spans(text, found, "doubt"), "colors": style_spans(text, found, "color"), "box": word_box(found, size),
+                       "words": list(dict.fromkeys(numbers[word["index"]] for word in found))})
     return result
 
 
@@ -5012,7 +5039,9 @@ def corrected(paragraphs, fixes):
                 for cell in row:
                     spots += [(number, cell, i, written(text, paragraph["formulas"], spans))
                               for i, (text, spans) in enumerate(zip(cell["texts"], cell["styles"]))]
-        elif "pictures" not in paragraph:
+        elif "pictures" in paragraph:
+            spots += [(number, picture, i, "![]") for i, picture in enumerate(paragraph["pictures"])]
+        else:
             spots.append((number, None, 0, written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
     chosen, lost = {}, []
     for exact in (True, False):
@@ -5036,6 +5065,9 @@ def corrected(paragraphs, fixes):
         number, cell, i, source = spots[place]
         now = chosen.get(place)
         lines = [line for line in now.split("\n") if line.strip()] if now is not None else ()
+        if cell is not None and "data" in cell:
+            cell["spot"] = (place, source, now)
+            continue
         if cell is not None:
             table = result[number][0]
             cell.setdefault("spots", []).insert(0, (place, source, now, len(lines) if now is not None else 1, cell["boxes"][i]))
@@ -5059,6 +5091,64 @@ def corrected(paragraphs, fixes):
         for part in result[number]:
             part["spot"] = (place, source, now)
     return [paragraph for number in sorted(result) for paragraph in result[number]], lost
+
+
+def is_removed(spot):
+    return spot[2] is not None and not spot[2].strip()
+
+
+def without_removed(paragraphs):
+    """What a person took out is gone from the document, not an empty line in it."""
+    result = []
+    for paragraph in paragraphs:
+        if "pictures" in paragraph:
+            pictures = [picture for picture in paragraph["pictures"] if not is_removed(picture.get("spot", ("", "", None)))]
+            if pictures:
+                result.append(dict(paragraph, pictures=pictures))
+        elif not is_removed(paragraph.get("spot", ("", "", None))):
+            result.append(paragraph)
+    return result
+
+
+def corrected_words(words, formulas, paragraphs):
+    """The words of a page with the corrections, for the hidden text of a PDF: a new word
+    stands where the old one was."""
+    texts = [plain_text(word[0], formulas) for word in words]
+
+    def replace(indices, now):
+        if not indices:
+            return
+        new = now.split()
+        for step, a, b, c, d in difflib.SequenceMatcher(None, [texts[i] for i in indices], new, autojunk=False).get_opcodes():
+            if step == "equal":
+                continue
+            if b - a == d - c:
+                for i, text in zip(indices[a:b], new[c:d]):
+                    texts[i] = text
+            elif a < b:
+                for i in indices[a:b]:
+                    texts[i] = ""
+                texts[indices[a]] = " ".join(new[c:d])
+            else:
+                beside = indices[max(0, a - 1)]
+                texts[beside] = " ".join([texts[beside], *new[c:d]] if a else [*new[c:d], texts[beside]])
+
+    for _, group in itertools.groupby((paragraph for paragraph in paragraphs if "words" in paragraph),
+                                      key=lambda paragraph: paragraph["spot"][0] if "spot" in paragraph else id(paragraph)):
+        group = list(group)
+        if "table" in group[0]:
+            for cell in (cell for row in group[0]["table"]["rows"] for cell in row):
+                line = 0
+                for _, _, now, count, box in cell.get("spots", ()):
+                    if now is not None:
+                        inside = [i for i in group[0]["words"] if box[0] <= words[i][1] + words[i][3] / 2 <= box[2]
+                                  and box[1] <= words[i][2] + words[i][4] / 2 <= box[3]]
+                        replace(sorted(inside, key=lambda i: words[i][1]), " ".join(
+                            plain_text(text, group[0]["formulas"]) for text in cell["texts"][line:line + count]))
+                    line += count
+        elif "spot" in group[0] and group[0]["spot"][2] is not None:
+            replace(group[0]["words"], " ".join(plain_text(part["text"], part["formulas"]) for part in group))
+    return [(text, *word[1:]) for text, word in zip(texts, words) if text]
 
 
 # ---------------------------------------------------------------------------
@@ -5487,6 +5577,8 @@ class Book:
         with contextlib.closing(finished_pages([photos[i][:2] for i in unread], args, keep_page)) as results:
             for place, (entry, *_) in results:
                 before = given[unread[place]]
+                if before.get("hidden"):
+                    entry["hidden"] = True
                 self.entries = [entry if other is before else other for other in self.entries]
                 self.save()
                 old = before.get("old") or before
@@ -5534,7 +5626,7 @@ class Book:
     def sheets(self, args):
         """The sheets for write_output, as they were read."""
         for entry in self.settled():
-            if entry.get("gone"):
+            if entry.get("gone") or entry.get("hidden"):
                 continue
             fixes = self.corrections(entry["name"])
             for number, sheet in enumerate(self.record(entry["name"])["sheets"]):
@@ -5787,6 +5879,10 @@ mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.
 .p img{max-width:100%;max-height:340px;background:#fff}
 .scroll{overflow-x:auto;margin:10px 0}table{border-collapse:collapse}td{border:1px solid var(--line);vertical-align:top;padding:2px 4px;min-width:3em}td .p{margin:0;padding:1px 6px}
 .ok{font:13px system-ui,sans-serif;padding:1px 8px;margin-left:8px;background:var(--paper);color:var(--done)}
+.drop,.undo{font:13px system-ui,sans-serif;padding:1px 8px;margin-left:8px;background:var(--paper)}.picture{cursor:default}
+#offer{display:none;position:sticky;top:-18px;z-index:3;margin:-18px -10px 14px;padding:12px;background:var(--paper);border:1px solid var(--act);border-radius:0 0 8px 8px;font:14px system-ui,sans-serif}
+#offer ul{max-height:9em;overflow:auto;margin:8px 0;padding-left:18px;color:var(--quiet)}#offer button{margin-right:6px}#offer a{color:var(--act);cursor:pointer}
+#text.hidden #body{opacity:.35}
 .edit{margin:0 -10px 10px;padding:10px;border:1px solid var(--act);border-radius:8px;font:14px system-ui,sans-serif}
 textarea{width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans Mono",monospace;color:var(--ink);background:var(--desk);border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical;tab-size:5}
 .edit div{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.edit small{color:var(--quiet);flex-basis:100%}
@@ -5794,21 +5890,26 @@ textarea{width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans Mono",monospace;colo
 @media (max-width:800px){main{grid-template-columns:1fr;grid-template-rows:40vh minmax(0,1fr)}#photo{border-right:0;border-bottom:1px solid var(--line)}}
 </style></head><body>
 <header><b>@title@</b><button id="back" aria-label="@back@">←</button><select id="pages" aria-label="@pages@"></select><button id="on" aria-label="@on@">→</button>
-<button id="next" class="main">@next@</button><span id="left"></span><a class="button" href="docx" download>@download@</a></header>
-<main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"></div></main>
+<button id="next" class="main">@next@</button><span id="left"></span><button id="hide"></button><a class="button" href="docx" download>@download@</a></header>
+<main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="body"></div></div></main>
 <div id="says" role="status"></div>
 <script id="words" type="application/json">@words@</script>
 <script nonce="@nonce@">
-const $=id=>document.getElementById(id),W=JSON.parse($("words").textContent),photo=$("photo"),text=$("text"),image=document.querySelector("#sheet img");
+const $=id=>document.getElementById(id),W=JSON.parse($("words").textContent),photo=$("photo"),text=$("text"),page=$("body"),image=document.querySelector("#sheet img");
 let list=[],at=-1,wide=1,open=null;
 const fill=(s,v)=>s.replace(/\{(\w+)\}/g,(_,k)=>v[k]);
 function tell(s){$("says").textContent=s;$("says").style.display="block";clearTimeout(tell.t);tell.t=setTimeout(()=>$("says").style.display="none",6000)}
 async function ask(path,body){const r=await fetch(path,body&&{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).catch(()=>null);
  if(!r||!r.ok){tell(r?await r.text():W.lost);throw Error(path)}return r.json()}
-async function pages(){const r=await ask("pages");list=r;const s=$("pages"),fresh=list.map((p,i)=>{const o=new Option(p.title+(p.doubts?" · "+p.doubts:p.doubts===0?" ✓":""),i);return o});
- s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.doubts||0),0);$("left").textContent=n?fill(W.left,{count:n}):W.none;
+async function pages(){const r=await ask("pages");list=r.pages;const s=$("pages"),fresh=list.map((p,i)=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":""),i));
+ s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.hidden?0:p.doubts||0),0);suggest(r.offer);$("left").textContent=n?fill(W.left,{count:n}):W.none;
  if(list.some(p=>p.doubts===null))setTimeout(pages,1500)}
-function show(r){open=null;text.innerHTML=r.html;list[at].doubts=r.doubts}
+function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
+function suggest(o){const b=$("offer");if(!o){b.style.display="none";b.dataset.key="";return}const key=JSON.stringify(o);if(b.dataset.key===key)return;b.dataset.key=key;b.style.display="block";
+ const line=document.createElement("div"),ul=document.createElement("ul");line.textContent=fill(W.again,{old:o.old,new:o.new,count:o.places.length});
+ for(const p of o.places.slice(0,60)){const li=document.createElement("li"),a=document.createElement("a");a.textContent=p.title;a.onclick=async()=>{if(p.sheet!=at)await go(p.sheet);const e=page.querySelector(`[data-place="${p.place}"]`);if(e){e.scrollIntoView({block:"center"});light(e,true)}};li.append(a," "+p.text);ul.append(li)}
+ const yes=document.createElement("button"),no=document.createElement("button");yes.className="main";yes.textContent=fill(W.all,{count:o.places.length});no.textContent=W.no;
+ yes.onclick=async()=>{if(open)return tell(W.first);await ask("everywhere",{old:o.old,new:o.new});const y=text.scrollTop;show(await ask("sheet/"+at));text.scrollTop=y;pages()};no.onclick=async()=>{await ask("refuse",{old:o.old,new:o.new});pages()};b.replaceChildren(line,ul,yes,no)}
 async function go(n){if(n<0||n>=list.length)return;at=n;const r=await ask("sheet/"+n);image.src="image/"+n;$("spot").style.display="none";show(r);text.scrollTop=photo.scrollTop=0;
  $("pages").value=n;$("back").disabled=!n;$("on").disabled=n==list.length-1;history.replaceState(null,"","#"+(n+1))}
 function light(p,move){document.querySelectorAll(".p.on").forEach(e=>e.classList.remove("on"));p.classList.add("on");const b=(p.dataset.box||"").split(",").map(Number),s=$("spot");
@@ -5820,16 +5921,16 @@ function edit(p){if(open)open();light(p,true);const box=document.createElement("
  box.className="edit";area.defaultValue=old;area.rows=Math.min(14,2+Math.ceil(old.length/60)+old.split("\n").length-1);
  const add=(name,does,main)=>{const b=document.createElement("button");b.textContent=name;b.onclick=does;if(main)b.className="main";row.append(b)};
  const shut=()=>{box.replaceWith(p);open=null},keep=()=>save(p,area.value);
- add(W.save,keep,1);add(W.cancel,shut);if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
+ add(W.save,keep,1);add(W.cancel,shut);if(p.matches("#body>.p")&&!p.classList.contains("zone")&&p.previousElementSibling)add(W.join,async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});show(await ask("join",{sheet:at,place:+p.dataset.place,was:p.dataset.was}));text.scrollTop=y;pages()});if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
  const hint=document.createElement("small");hint.textContent=W.hint;row.append(hint);box.append(area,row);p.replaceWith(box);area.focus();open=()=>area.value===old?shut():keep();
  area.onkeydown=e=>{if(e.key=="Escape"){e.stopPropagation();shut()}if(e.key=="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();keep()}}}
-async function next(){const all=[...text.querySelectorAll("mark")],i=all.findIndex(m=>m.classList.contains("on"));all.forEach(m=>m.classList.remove("on"));
+async function next(){const all=[...page.querySelectorAll("mark")],i=all.findIndex(m=>m.classList.contains("on"));all.forEach(m=>m.classList.remove("on"));
  const m=all[i+1];if(m){m.classList.add("on");m.scrollIntoView({block:"center"});light(m.closest(".p"),true);return}
- for(let k=1;k<list.length;k++){const n=(at+k)%list.length;if(list[n].doubts!==0){await go(n);if(text.querySelector("mark"))return next()}}
+ for(let k=1;k<list.length;k++){const n=(at+k)%list.length;if(list[n].doubts!==0&&!list[n].hidden){await go(n);if(text.querySelector("mark"))return next()}}
  if(all.length)return next.call(null,all.forEach(m=>m.classList.remove("on")));tell(W.none)}
-text.onclick=e=>{const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;if(e.target.className=="ok")save(p,p.dataset.now??p.dataset.was);else if(!String(getSelection()))edit(p)};
+text.onclick=e=>{const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="ok")save(p,p.dataset.now??p.dataset.was);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
 text.onmouseover=e=>{const p=e.target.closest(".p");if(p&&!open)light(p)};
-$("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>go(at-1);$("on").onclick=()=>go(at+1);$("next").onclick=next;
+$("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>go(at-1);$("on").onclick=()=>go(at+1);$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
 const zoom=f=>{wide=Math.min(4,Math.max(1,wide*f));$("sheet").style.width=wide*100+"%"};$("more").onclick=()=>zoom(1.4);$("less").onclick=()=>zoom(1/1.4);
 onkeydown=e=>{if(/TEXTAREA|SELECT/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key=="n"||e.key=="N")next();if(e.key=="ArrowRight")go(at+1);if(e.key=="ArrowLeft")go(at-1)};
 onbeforeunload=e=>{if(open&&text.querySelector("textarea").value!==text.querySelector("textarea").defaultValue)e.preventDefault()};
@@ -5893,16 +5994,43 @@ def sheet_html(paragraphs):
                 rows.append(f"<tr>{''.join(cells)}</tr>")
             result.append(f'<div class="scroll"><table>{"".join(rows)}</table></div>')
         elif "pictures" in first:
-            pictures = "".join(f'<img alt="{html.escape(picture["about"])}" src="data:image/{picture_kind(picture["data"])};base64,'
-                               f'{base64.b64encode(picture["data"]).decode()}">' for picture in first["pictures"])
-            box = ",".join(f"{side:.4f}" for side in first["box"])
-            result.append(f'<div class="p center" data-box="{box}">{pictures}</div>')
+            for picture in first["pictures"]:
+                image = (f'<img alt="{html.escape(picture["about"])}" src="data:image/{picture_kind(picture["data"])};base64,'
+                         f'{base64.b64encode(picture["data"]).decode()}">')
+                removed = is_removed(picture["spot"])
+                button = f'<button class="{"undo" if removed else "drop"}">{html.escape(say("Put it back") if removed else say("Take it out"))}</button>'
+                result.append(spot_html(picture["spot"], image, " center picture", first["box"]).replace("</div>", f"{button}</div>"))
         else:
             looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
             content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"]) for part in group)
             result.append(spot_html(first["spot"], content, looks, first["box"]))
     return "".join(result)
+
+
+def sheet_spots(paragraphs):
+    """(place, text as read, correction or None, "text", "head", "cell" or "picture") of everything on a sheet."""
+    found = {}
+    for paragraph in paragraphs:
+        if "table" in paragraph:
+            for cell in (cell for row in paragraph["table"]["rows"] for cell in row):
+                found.update({spot[0]: (*spot[:3], "cell") for spot in cell.get("spots", ())})
+        elif "pictures" in paragraph:
+            found.update({picture["spot"][0]: (*picture["spot"], "picture") for picture in paragraph["pictures"]})
+        else:
+            found[paragraph["spot"][0]] = (*paragraph["spot"], "head" if "zone" in paragraph else "text")
+    return [found[place] for place in sorted(found)]
+
+
+def whole_word(word):
+    return re.compile(rf"(?<![\w\\]){re.escape(word)}(?!\w)")
+
+
+def changed_words(was, now):
+    """[(old, new)] of single words a correction changed, formulas aside."""
+    old, new = (re.findall(r"[^\W\d_]+", re.sub(r"\$[^$\n]*\$", " ", text)) for text in (was, now))
+    return [pair for step, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+            if step == "replace" and b - a == d - c for pair in zip(old[a:b], new[c:d]) if len(pair[0]) >= 4]
 
 
 class Checker:
@@ -5914,7 +6042,9 @@ class Checker:
                        for number in range(len(book.record(entry["name"])["sheets"]))]
         if not self.places:
             raise ValueError(say("The book is still empty: {path}", path=book.folder))
-        self.seen = {}
+        # Of the sheets looked at so far: doubtful places and page number; the texts; the
+        # corrections without a place. And words that shall not be corrected elsewhere.
+        self.seen, self.spots, self.lost, self.refused = {}, {}, {}, set()
 
     def sheet(self, index):
         """The text of a sheet as HTML, and how many doubtful places are left in it."""
@@ -5922,38 +6052,110 @@ class Checker:
         sheet = self.book.record(entry["name"])["sheets"][number]
         words, *found = self.book.found(sheet)
         fixes = [fix for fix in self.book.corrections(entry["name"]) if fix["sheet"] == number]
-        paragraphs, _ = corrected(spelled(page_paragraphs(words, sheet["size"], *found), self.args.ocr_lang), fixes)
+        paragraphs, self.lost[index] = corrected(spelled(page_paragraphs(words, sheet["size"], *found), self.args.ocr_lang), fixes)
         content = sheet_html(paragraphs)
         head = next((re.search(r"(?<!\S)\d{1,4}(?!\S)", paragraph["text"]) for paragraph in paragraphs if "zone" in paragraph), None)
         self.seen[index] = content.count("<mark>"), head and head.group()
-        return {"html": content, "doubts": self.seen[index][0]}
+        self.spots[index] = sheet_spots(paragraphs)
+        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(entry.get("hidden"))}
 
     def look_ahead(self):
         for index in range(len(self.places)):
             if index not in self.seen:
                 self.sheet(index)
 
-    def pages(self):
-        result = []
-        for index, (entry, number) in enumerate(self.places):
-            doubts, page = self.seen.get(index, (None, None))
-            name = Path(entry["member"].replace("\\", "/") or entry["file"]).stem + (f" ({number + 1})" if number else "")
-            result.append({"title": f"{name} · {say('p. {page}', page=page)}" if page else name, "doubts": doubts})
-        return result
-
-    def fix(self, wish):
-        index, place, was, now = wish["sheet"], wish["place"], wish["was"], wish["now"]
-        if not (isinstance(index, int) and 0 <= index < len(self.places) and isinstance(place, int)
-                and isinstance(was, str) and (now is None or isinstance(now, str))):
-            raise ValueError("bad request")
+    def title(self, index):
         entry, number = self.places[index]
+        name = Path(entry["member"].replace("\\", "/") or entry["file"]).stem + (f" ({number + 1})" if number else "")
+        page = self.seen.get(index, (None, None))[1]
+        return f"{name} · {say('p. {page}', page=page)}" if page else name
+
+    def pages(self):
+        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden"))}
+                          for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
+
+    def offer(self):
+        """The same mistake elsewhere: a word a person corrected, and where it still stands."""
+        changes = {}
+        for name in {entry["name"] for entry, _ in self.places}:
+            for fix in self.book.corrections(name):
+                for old, new in changed_words(fix["was"], fix["now"]):
+                    changes.setdefault(old, set()).add(new)
+        best = None
+        for old, new in changes.items():
+            # Corrected in two ways, or a word like any other: then only the reader can tell.
+            if len(new) > 1 or old in self.refused or any(speller.knows(old) for speller in spellers(self.args.ocr_lang).values()):
+                continue
+            pattern, places = whole_word(old), []
+            for index, spots in sorted(self.spots.items()):
+                for place, source, now, _ in spots:
+                    found = pattern.search(source) if now is None else None
+                    if found:
+                        start, end = max(0, found.start() - 40), found.end() + 40
+                        places.append({"sheet": index, "place": place, "title": self.title(index),
+                                       "text": "…" * (start > 0) + source[start:end] + "…" * (end < len(source))})
+            if places and (best is None or len(places) > len(best["places"])):
+                best = {"old": old, "new": next(iter(new)), "places": places}
+        return best
+
+    def keep(self, index, changes):
+        """Save corrections of one sheet: {(place, source): text, or None for what was read}."""
+        entry, number = self.places[index]
+        # By the text as it is read today; an older correction may know it a little differently.
+        self.sheet(index)
+        now = {(place, source): text for place, source, text, _ in self.spots[index]}
+        now.update((spot, text) for spot, text in changes.items() if spot in now)
+        fixes = [fix for fix in self.book.corrections(entry["name"]) if fix["sheet"] != number] + self.lost[index]
+        fixes += [{"sheet": number, "place": place, "was": was, "now": text.replace("\r", "")}
+                  for (place, was), text in now.items() if text is not None]
+        self.book.correct(entry["name"], fixes)
+
+    def act(self, kind, wish):
+        """What the page asks for. Returns the sheet as it is afterwards."""
         with self.busy:
-            fixes = [fix for fix in self.book.corrections(entry["name"])
-                     if (fix["sheet"], fix["place"], fix["was"]) != (number, place, was)]
-            if now is not None:
-                fixes.append({"sheet": number, "place": place, "was": was, "now": now.replace("\r", "")})
-            self.book.correct(entry["name"], fixes)
-        return self.sheet(index)
+            if kind in ("everywhere", "refuse"):
+                offer = self.offer()
+                if not offer or (offer["old"], offer["new"]) != (wish.get("old"), wish.get("new")):
+                    raise ValueError("bad request")
+                if kind == "refuse":
+                    self.refused.add(offer["old"])
+                    return {}
+                pattern, touched = whole_word(offer["old"]), collections.defaultdict(dict)
+                for index, spots in list(self.spots.items()):
+                    for place, source, now, _ in spots:
+                        if now is None and pattern.search(source):
+                            touched[index][place, source] = pattern.sub(lambda _: offer["new"], source)
+                for index, changes in touched.items():
+                    self.keep(index, changes)
+                    self.sheet(index)
+                return {}
+            index = wish["sheet"]
+            if not isinstance(index, int) or not 0 <= index < len(self.places):
+                raise ValueError("bad request")
+            if kind == "hide":
+                entry = self.places[index][0]
+                entry["hidden"] = bool(wish["hidden"])
+                self.book.save()
+                return self.sheet(index)
+            place, was = wish["place"], wish["was"]
+            if not isinstance(place, int) or not isinstance(was, str):
+                raise ValueError("bad request")
+            if kind == "join":
+                self.sheet(index)
+                spots = [spot for spot in self.spots[index] if spot[3] == "text"]
+                here = next(i for i, spot in enumerate(spots) if spot[:2] == (place, was))
+                before = next((spot for spot in reversed(spots[:here]) if not is_removed(spot)), None)
+                if before is None:
+                    raise ValueError(say("There is no paragraph before it on this page."))
+                first, second = (spot[1] if spot[2] is None else spot[2] for spot in (before, spots[here]))
+                second = re.sub(r"^#+ +", "", second)
+                cut = re.search(r"\w-$", first) and second[:1].islower()
+                self.keep(index, {before[:2]: first[:-1] + second if cut else f"{first} {second}", (place, was): ""})
+            elif kind == "fix" and (wish["now"] is None or isinstance(wish["now"], str)):
+                self.keep(index, {(place, was): wish["now"]})
+            else:
+                raise ValueError("bad request")
+            return self.sheet(index)
 
     def picture(self, index):
         entry, number = self.places[index]
@@ -5962,12 +6164,15 @@ class Checker:
     def document(self):
         pages = [corrected(spelled(page_paragraphs(words, size, *found), self.args.ocr_lang), fixes)[0]
                  for _, size, words, _, _, found, fixes in self.book.sheets(self.args)]
-        return docx_bytes(joined_pages(pages, whole=False), self.book.folder.name, self.args.ocr_lang, self.args.contents)
+        return docx_bytes(joined_pages(map(without_removed, pages), whole=False), self.book.folder.name, self.args.ocr_lang, self.args.contents)
 
     def shell(self, nonce):
         words = {"left": say("{count} doubtful places left", count="{count}"), "none": say("Nothing doubtful left"),
                  "save": say("Save (Ctrl+Enter)"), "cancel": say("Cancel (Esc)"), "undo": say("Back to what was read"),
                  "hint": say("$x^2$ is a formula, **bold**, *italic*, ## heading. A new line starts a new paragraph; empty removes it."),
+                 "join": say("Join to the one before"), "out": say("left out"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
+                 "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
+                 "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}
         fields = {"lang": LANGUAGE, "title": self.book.folder.name, "nonce": nonce, "back": say("Previous page"), "on": say("Next page"),
                   "pages": say("Pages"), "next": say("Next doubtful place (N)"), "download": say("Download .docx"), "less": say("Smaller"),
@@ -6008,7 +6213,7 @@ def check_book(book, args):
             try:
                 kind, *rest = path[2:]
                 if wish is not None:
-                    return self.answer("application/json", as_json(checker.fix(wish)))
+                    return self.answer("application/json", as_json(checker.act(kind, wish)))
                 if kind == "":
                     nonce = secrets.token_urlsafe(12)
                     return self.answer("text/html; charset=utf-8", checker.shell(nonce).encode("utf-8"), Content_Security_Policy=(
@@ -6143,6 +6348,9 @@ def create_output(args):
         book.read(pages, args)
         if args.check:
             return check_book(book, args)
+        hidden = sum(bool(entry.get("hidden")) for entry in book.settled())
+        if hidden:
+            print(say("{count} photos stay out of the document, as chosen on the check page.", count=hidden), file=sys.stderr)
         return write_output(book.sheets(args), output, args)
 
 
@@ -6219,6 +6427,9 @@ def write_output(sheets, output, args):
             for image, size, words, layout, source_format, found, fixes in sheets:
                 paragraphs, lost = corrected(spelled(page_paragraphs(words, size, *found), args.ocr_lang), fixes) if words or fixes else ([], [])
                 homeless += len(lost)
+                if fixes and kind == ".pdf":
+                    words = corrected_words(words, found[0], paragraphs)
+                paragraphs = without_removed(paragraphs)
                 if kind != ".pdf":
                     texts.append(paragraphs if args.colors else in_black(paragraphs))
                 else:

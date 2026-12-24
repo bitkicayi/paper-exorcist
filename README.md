@@ -142,11 +142,13 @@ paper-exorcist --book math --check
 
 opens the book in your browser: the photo on the left, the text on the right, with everything the ocr had doubts about in yellow. press `n` to jump from one to the next. click a paragraph or a table cell to correct it; `$x^2$` is a formula, `**bold**`, `*italic*`, `## heading`. "right as it is" takes the yellow away.
 
-corrections are saved at once, in the book, and end up in every `.docx`, `.md` and `.tex` made from it. they find their paragraph again after a better photo or a new reading, as long as it still reads much the same; if one doesn't, the log says so. a pdf shows the photo itself, and the hidden text under it stays as it was read.
+corrections are saved at once, in the book, and end up in every `.docx`, `.md` and `.tex` made from it. they find their paragraph again after a better photo or a new reading, as long as it still reads much the same; if one doesn't, the log says so. a pdf shows the photo itself; the hidden text under it, the one you search and copy, gets your corrections too.
+
+correct a word that no dictionary knows, and it asks about the same word everywhere else in the book: a list of the places, one button for all of them, one for none. it never asks about words that are words.
 
 **not every mistake is yellow, and not everything yellow is a mistake.** it catches broken words, lonely brackets and what the ocr itself doubted. it walks right past `tip` for `tıp`, because both are words. a page that matters deserves a real look.
 
-you can correct text, formulas, headings and table cells. you can't move paragraphs, change the shape of a table or throw out a picture there; that is what word is for.
+you can correct text, formulas, headings and table cells, join a paragraph to the one before it, take out a picture that is none, and leave out a whole page. all of it can be undone. you can't move paragraphs around or change the shape of a table; that is what word is for.
 
 the page is served by your own computer to your own computer, under an address nobody can guess. `ctrl+c` closes the shop.
 
