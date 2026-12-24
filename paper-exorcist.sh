@@ -16,6 +16,7 @@ exec "$python_bin" - "$@" <<'PYTHON'
 import argparse
 import base64
 import collections
+import colorsys
 import concurrent.futures
 import contextlib
 import csv
@@ -77,6 +78,12 @@ FIGURE_CAPTION = re.compile(r"(şekil|şema|figure|fig|tablo|table|çizelge|abbi
 FIGURE_MOST_PX = 1600
 # Slant and stroke width are measured on letters this tall.
 STYLE_LETTER_PX = 30
+# Print whose ink keeps this much more of one color than of another is colored. On real
+# pages blue words measured 0.15 and up, black ones 0.07 at most, whatever the lamp.
+COLORED_INK = 0.13
+# Hue in degrees, and how it is written.
+INK_COLORS = ((0, "B3261E"), (30, "B45F06"), (52, "7F6000"), (130, "2E7D32"), (180, "00766C"), (225, "2F4FA8"),
+              (275, "6A3FA0"), (320, "A8327D"))
 # Marks the lines of words that a second look found; Tesseract's own start with a number.
 OVERLOOKED = "overlooked"
 # The edge of a page: this many pixels in, paper is this much brighter or differently
@@ -414,6 +421,8 @@ TURKISH = {
         "Başlık bulunamadı, bu yüzden içindekiler tablosu yok.",
     "Start a .docx or .tex with a table of contents made from its headings":
         ".docx veya .tex dosyasını başlıklardan oluşan bir içindekiler tablosuyla başlat",
+    "Write colored text in a .docx or .tex in black":
+        ".docx veya .tex içindeki renkli metni siyah yaz",
     "\nCancelled.":
         "\nİşlem iptal edildi.",
     "Error: {error}":
@@ -602,6 +611,8 @@ def arguments():
                         help=say("Leave formulas in a .docx as OCR reads them, not as equations"))
     parser.add_argument("--no-figures", dest="figures", action="store_false",
                         help=say("Leave drawings and photographs out of a .docx"))
+    parser.add_argument("--no-colors", dest="colors", action="store_false",
+                        help=say("Write colored text in a .docx or .tex in black"))
     parser.add_argument("--contents", action="store_true",
                         help=say("Start a .docx or .tex with a table of contents made from its headings"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
@@ -1051,9 +1062,11 @@ def clear_of_print(points, ink):
         outward = np.array([along[1], -along[0]])  # the corners go clockwise
         distance = (xs - start[0]) * outward[0] + (ys - start[1]) * outward[1]
         out = next((out for out in range(40) if (np.abs(distance - out) < 1.5).sum() <= PRINT_ON_EDGE), 0)
-        lines.append((start + outward * (out + 2 if out else 0), along))
+        lines.append((start + outward * (out + 2 if out else 0), along, out))
+    if not any(out for *_, out in lines):
+        return points
     result = []
-    for (p, u), (q, v) in zip([lines[-1], *lines], lines):
+    for (p, u, _), (q, v, _) in zip([lines[-1], *lines], lines):
         cross = u[0] * v[1] - u[1] * v[0]
         result.append(p + u * ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / cross)
     return np.float32(result)
@@ -1864,7 +1877,7 @@ def turkish_words(path, words, sure, doubts, args, dpi):
         if trust < 0 and old == word[0]:
             continue
         bare = old.strip(".,;:!?()“”\"").replace("I", "ı").replace("İ", "i").lower()
-        if bare.isalpha() and len(bare) >= 4 and ODD_TURKISH.search(bare) and bare not in ODD_BUT_RIGHT:
+        if bare.isalpha() and len(bare) >= 4 and ODD_TURKISH.search(bare) and bare not in ODD_BUT_RIGHT and not bare.startswith("yüzyıl"):
             doubts.add(word[1:3])
         # No word starts with a digit and goes on in small letters.
         old = re.sub(r"^(\W?)1(?=[a-zçğıöşü]{4})", r"\1i", old)
@@ -2518,6 +2531,44 @@ def word_styles(rgb, view, words, tables=()):
     return styles[:len(words) - len(cells)]
 
 
+def word_colors(rgb, view, words, tables=()):
+    """For each word "", or the color of its ink like "2E4DB8". The lines in the cells of
+    `tables` get theirs as line["color"]."""
+    high, wide = view[1].shape
+    rows, columns = rgb.shape[:2]
+    cells = [line for table in tables for row in table["rows"] for cell in row for line, _ in cell["lines"]]
+    words = list(words) + [(line["text"], line["x0"] / wide, line["y0"] / high, (line["x1"] - line["x0"]) / wide,
+                            (line["y1"] - line["y0"]) / high, ("cell", number)) for number, line in enumerate(cells)]
+    measured = []
+    for text, x, y, width, height, _ in words:
+        piece = rgb[max(0, int(y * rows)):int((y + height) * rows) + 1, max(0, int(x * columns)):int((x + width) * columns) + 1]
+        piece = piece.reshape(-1, 3).astype(np.float32)
+        if len(piece) < 50 or not re.search(r"\w", FORMULA_MARKS.sub("", text)):
+            measured.append((0.0, 0.0))
+            continue
+        light = piece.sum(axis=1)
+        paper = np.median(piece[light >= np.percentile(light, 70)], axis=0)
+        ink = np.median(piece[light <= np.percentile(light, 6)], axis=0)
+        # Against its own paper: a yellow lamp colors both.
+        red, green, blue = np.clip(ink / np.maximum(paper, 1), 0, 1).tolist()
+        measured.append((max(red, green, blue) - min(red, green, blue), colorsys.rgb_to_hsv(red, green, blue)[0]))
+    colored = [strength >= COLORED_INK for strength, _ in measured]
+    # In the shade a color fades; the words beside it tell.
+    for step in (1, -1):
+        for i in range(len(words))[::step]:
+            j = i - step
+            if (not colored[i] and 0 <= j < len(words) and colored[j] and words[i][5] == words[j][5]
+                    and measured[i][0] > max(0.055, 0.5 * measured[j][0])
+                    and abs((measured[i][1] - measured[j][1] + 0.5) % 1 - 0.5) < 0.05):
+                colored[i] = True
+    # The same ink on every page, whatever the light: the nearest of a few.
+    colors = [min(INK_COLORS, key=lambda known: abs((360 * hue - known[0] + 180) % 360 - 180))[1] if known else ""
+              for (_, hue), known in zip(measured, colored)]
+    for line, color in zip(cells, colors[len(words) - len(cells):]):
+        line["color"] = color
+    return colors[:len(words) - len(cells)]
+
+
 def recognize_words(image, args, effective_dpi, formulas=()):
     """The words on the page, with a mark for each formula, and which of them are in doubt.
     Adds to the list of `formulas`."""
@@ -2619,6 +2670,9 @@ def recognize_words(image, args, effective_dpi, formulas=()):
     if formulas:
         letters = letters or 0.012 * size[1]
         words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
+    # Read without a doubt elsewhere on the page, a word is a word.
+    clear = {word[0].strip(".,;:()“”").lower() for word in words if word[1:3] not in doubts}
+    doubts -= {word[1:3] for word in words if len(word[0]) > 1 and word[0].strip(".,;:()“”").lower() in clear}
     return words, [word[1:3] in doubts and bool(re.search(r"\w", FORMULA_MARKS.sub("", word[0]))) for word in words]
 
 
@@ -2700,8 +2754,11 @@ def render_page(index, path, label, args):
                         messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
                     styles = [word_styles(rgb, *page) if page[0] else [""] * len(page[1])
                               for rgb, *page in zip(colors, views, words, tables)]
-                    # A question mark goes with the looks of a doubtful word.
-                    styles = [[style + "?" * doubt for style, doubt in zip(*page)] for page in zip(styles, doubts)]
+                    inks = [word_colors(rgb, *page) if page[0] else [""] * len(page[1])
+                            for rgb, *page in zip(colors, views, words, tables)]
+                    # 'b?#2B4082': bold, doubtful, blue.
+                    styles = [[style + "?" * doubt + ("#" + ink if ink else "") for style, doubt, ink in zip(*page)]
+                              for page in zip(styles, doubts, inks)]
                 if args.figures:
                     figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
                     if any(figures):
@@ -2853,7 +2910,7 @@ def text_lines(words, size, styles=()):
     grouped = {}
     for (text, left, top, width, height, key), style in itertools.zip_longest(words, styles, fillvalue=""):
         grouped.setdefault(key, []).append({
-            "text": text, "style": style.rstrip("?"), "doubt": "?" * style.endswith("?"), "x0": left * size[0], "y0": top * size[1],
+            "text": text, "style": re.match("[bi]*", style)[0], "doubt": "?" * ("?" in style), "color": style.partition("#")[2], "x0": left * size[0], "y0": top * size[1],
             "x1": (left + width) * size[0], "y1": (top + height) * size[1]})
     skew = page_skew(list(grouped.values()))
     for line in grouped.values():
@@ -2969,6 +3026,38 @@ def style_spans(text, words, key="style"):
     return spans
 
 
+def odd_places(text, formulas):
+    """What cannot be right whatever the words say: (start, end, "?") of brackets and quotes
+    without their other half, 'biri-NE', a bar after a full stop."""
+    found = [match.span() for match in re.finditer(r"\w*[a-zçğıöşü]-[A-ZÇĞİÖŞÜ]\w*|(?<=[.!?])\||(?<=[a-zçğıöşü] )O(?= [a-zçğıöşü])", text)]
+    opened, quoted = [], False
+    for place, ch in enumerate(text):
+        number = ord(ch) - FORMULA_MARK
+        inside = formulas[number][2] if 0 <= number < len(formulas) else ch
+        quoted = quoted or "`" in inside or ch in "“\"„«"
+        if ch == "”" and not quoted or inside != ch and re.search(r'"|\\prime \\prime|”', inside) and not quoted:
+            found.append((place, place + 1))
+        for bracket in re.findall(r"[()\[\]]", re.sub(r"\\(?:left|right) ?[()\[\]]", "", inside)):
+            if bracket in "([":
+                opened.append(place)
+            elif opened:
+                opened.pop()
+            # 'a)' and '1)' count something.
+            elif not re.search(r"(?:^|\s)\w{1,3}$", text[:place]):
+                found.append((place, place + 1))
+    return [(start, end, "?") for start, end in found + [(place, place + 1) for place in opened]]
+
+
+def merged_doubts(*lists):
+    result = []
+    for start, end, _ in sorted(span for spans in lists for span in spans):
+        if result and start <= result[-1][1]:
+            result[-1] = (result[-1][0], max(end, result[-1][1]), "?")
+        else:
+            result.append((start, end, "?"))
+    return result
+
+
 def word_box(words, size):
     """Where these words stand on the page, in fractions of it."""
     return [min(word["x0"] for word in words) / size[0], min(word["y0"] for word in words) / size[1],
@@ -3022,7 +3111,7 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
         for row in table["rows"]:
             cells = []
             for cell in row:
-                texts, spans, doubts, boxes = [], [], [], []
+                texts, spans, doubts, boxes, inks = [], [], [], [], []
                 for line, wraps in cell["lines"]:
                     if texts and wraps:
                         cut = re.search(r"\w-$", texts[-1]) and re.match(r"[a-zçğıöşü]", line["text"])
@@ -3032,14 +3121,17 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
                         spans.append([])
                         doubts.append([])
                         boxes.append([1.0, 1.0, 0.0, 0.0])
+                        inks.append([])
                     if line["text"]:
                         boxes[-1] = [side(old, line[name] * grain / full) for side, old, name, full in
                                      zip((min, min, max, max), boxes[-1], ("x0", "y0", "x1", "y1"), (size[0], size[1]) * 2)]
+                    if line["text"] and line.get("color"):
+                        inks[-1].append((len(texts[-1]) - len(line["text"]), len(texts[-1]), line["color"]))
                     if line["text"] and line.get("doubt"):
                         doubts[-1].append((len(texts[-1]) - len(line["text"]), len(texts[-1]), "?"))
                     if line["text"] and line.get("style"):
                         spans[-1].append((len(texts[-1]) - len(line["text"]), len(texts[-1]), line["style"]))
-                cells.append(dict(cell, texts=texts, styles=spans, doubts=doubts, boxes=boxes, align=None))
+                cells.append(dict(cell, texts=texts, styles=spans, doubts=doubts, boxes=boxes, colors=inks, align=None))
             rows.append(cells)
         # Columns line up at one side or in the middle; a header may differ from them.
         for column in range(len(widths)):
@@ -3394,6 +3486,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     for paragraph, source in zip(result, paragraphs):
         paragraph["styles"] = style_spans(paragraph["text"], source["words"])
         paragraph["doubts"] = style_spans(paragraph["text"], source["words"], "doubt")
+        paragraph["doubts"] = merged_doubts(paragraph["doubts"], odd_places(paragraph["text"], formulas))
+        paragraph["colors"] = style_spans(paragraph["text"], source["words"], "color")
+        inks = collections.Counter(word["color"] for word in source["words"] if re.search(r"\w", word["text"]))
+        if paragraph["heading"] and inks and max(inks) and 2 * inks[""] <= sum(inks.values()):
+            # A heading has one color, even where the light took it.
+            paragraph["colors"] = [(0, len(paragraph["text"]), max((ink for ink in inks if ink), key=inks.get))]
         paragraph["box"] = word_box(source["words"], size)
     tops = [paragraph["top"] for paragraph in paragraphs]
     for top, paragraph in blocks(text_left, text_right)[::-1]:
@@ -3407,7 +3505,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     for zone, text, align, found in running:
         result.append({"text": text, "heading": 0, "formulas": formulas, "align": align, "left": 0,
                        "first": 0, "before": 0, "tabs": [], "zone": zone, "styles": style_spans(text, found),
-                       "doubts": style_spans(text, found, "doubt"), "box": word_box(found, size)})
+                       "doubts": style_spans(text, found, "doubt"), "colors": style_spans(text, found, "color"), "box": word_box(found, size)})
     return result
 
 
@@ -3469,18 +3567,107 @@ def docx_table(paragraph, page_break=False, section=""):
                               for edge in ("top", "left", "bottom", "right"))
             merge = "<w:vMerge/>" if cell["merged"] else '<w:vMerge w:val="restart"/>' if below and below["merged"] else ""
             width = sum(table["widths"][cell["column"]:cell["column"] + cell["span"]])
-            content = "".join(docx_paragraph({"text": text, "styles": spans, "heading": 0, "formulas": paragraph["formulas"], "tabs": [],
+            content = "".join(docx_paragraph({"text": text, "styles": spans, "colors": inks, **({"tight": paragraph["tight"]} if "tight" in paragraph else {}), "heading": 0, "formulas": paragraph["formulas"], "tabs": [],
                                               "align": cell["align"], "left": 0, "first": 0, "before": 0})
-                              for text, spans in zip(cell["texts"], cell["styles"]))
+                              for text, spans, inks in zip(cell["texts"], cell["styles"], cell["colors"]))
             row.append(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>'
                        + (f'<w:gridSpan w:val="{cell["span"]}"/>' if cell["span"] > 1 else "")
                        + f'{merge}<w:tcBorders>{borders}</w:tcBorders></w:tcPr>{content or "<w:p/>"}</w:tc>')
         rows.append(f'<w:tr><w:trPr><w:cantSplit/></w:trPr>{"".join(row)}</w:tr>')
     grid = "".join(f'<w:gridCol w:w="{width}"/>' for width in table["widths"])
     place = '<w:jc w:val="center"/>' if side == "center" else f'<w:tblInd w:w="{paragraph["left"]}" w:type="dxa"/>'
-    return (hairline.format("<w:pageBreakBefore/>" if page_break else "", 20 * paragraph["before"], "")
+    return (hairline.format("<w:pageBreakBefore/>" if page_break else "", round(20 * paragraph["before"] * paragraph.get("tight", TIGHTER[0])[1]), "")
             + f'<w:tbl><w:tblPr><w:tblW w:w="{sum(table["widths"])}" w:type="dxa"/>{place}<w:tblLayout w:type="fixed"/>'
             f'</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(rows)}</w:tbl>' + hairline.format("", 0, section))
+
+
+# Size, space above and below of the three headings, in points.
+HEADING_LOOKS = {1: (18, 12, 6), 2: (14, 12, 4), 3: (12, 8, 3)}
+# How a page that would spill over is tightened, step by step: line spacing (240 is
+# single), what is left of the room between paragraphs, and the letters in points.
+TIGHTER = ((276, 1.0, 11), (258, 0.7, 11), (240, 0.6, 11), (240, 0.45, 10.5), (240, 0.4, 10), (240, 0.35, 9.5), (240, 0.3, 9))
+# Points of text between the margins, less a line's worth of doubt: Word and LibreOffice
+# do not break every line alike.
+DOCX_ROOM = (DOCX_PAGE[1] - 2 * DOCX_MARGIN) / 20 - 12
+
+
+def formula_room(latex, size):
+    """About how wide and tall an equation gets, in points."""
+    rows = 1 + max([part.count("\\\\") for part in re.findall(r"\\begin.*?\\end", latex)], default=0)
+    tall = 2.1 if "frac" in latex else 2.4 if re.search(r"\\(?:sum|prod|bigcup|bigcap)|binom", latex) else 1.0
+    # The longer half of a fraction is what counts.
+    simple = re.compile(r"\\frac *\{([^{}]*)\} *\{([^{}]*)\}")
+    latex = tidy_latex(latex)
+    while simple.search(latex):
+        latex = simple.sub(lambda parts: max(parts.groups(), key=len), latex)
+    signs = len(re.findall(r"\\(?:in|notin|cap|cup|wedge|vee|lor|land|to|mid|cdot|subseteq|approx|leq?|geq?|neq)\b|[=<>+]", latex))
+    plain = re.sub(r"\\[A-Za-z]+|[{}^_\\ ]", "", latex)
+    return pdfmetrics.stringWidth(plain, "Times-Italic", size) + signs * 0.8 * size, max(tall, 1.25 * rows if rows > 1 else 1) * 1.2 * size
+
+
+def text_height(paragraph, width, tight):
+    """The height of a paragraph's lines, in points."""
+    line, _, size = tight
+    heading = paragraph["heading"]
+    size = HEADING_LOOKS[heading][0] if heading else size
+    font = "Times-Bold" if heading else "Times-Roman"
+    single = 1.15 * size * line / 240
+    formulas = paragraph["formulas"]
+    lines, across = [single], paragraph["first"] / 20
+    for word in re.findall(r"\t|[^\s]+", paragraph["text"]):
+        if word == "\t":
+            across += 2 * size
+            continue
+        wide, tall = 0, single
+        for piece in FORMULA_MARKS.split(word):
+            number = ord(piece) - FORMULA_MARK if len(piece) == 1 else -1
+            if 0 <= number < len(formulas):
+                more, high = formula_room(formulas[number][2], size)
+                wide, tall = wide + more, max(tall, 1.15 * single if high < 1.5 * size else high * line / 240)
+            elif piece:
+                plain = "".join(ch for ch in unicodedata.normalize("NFD", piece.replace("ı", "i")) if ord(ch) < 0x250)
+                wide += pdfmetrics.stringWidth(plain, font, size)
+        if across + wide > width and across > 0:
+            lines.append(single)
+            across = 0
+            while wide > width:  # equations break in the middle
+                lines.append(tall)
+                wide -= width
+        lines[-1] = max(lines[-1], tall)
+        across += wide + size / 4
+    return sum(lines)
+
+
+def page_height(paragraphs, tight=TIGHTER[0]):
+    """About how much of a page these paragraphs fill, in points."""
+    total = 0
+    for paragraph in paragraphs:
+        if "zone" in paragraph:
+            continue
+        total += paragraph["before"] * tight[1]
+        if "table" in paragraph:
+            widths = paragraph["table"]["widths"]
+            total += 2
+            for row in paragraph["table"]["rows"]:
+                total += max(sum(text_height({"text": text, "heading": 0, "formulas": paragraph["formulas"], "first": 0},
+                                             sum(widths[cell["column"]:cell["column"] + cell["span"]]) / 20 - 11, tight)
+                                 for text in cell["texts"] or [""]) for cell in row) + 0.5
+        elif "pictures" in paragraph:
+            total += max(picture["size"][1] for picture in paragraph["pictures"]) / 20 + 3
+        else:
+            if paragraph["heading"]:
+                _, above, below = HEADING_LOOKS[paragraph["heading"]]
+                total += (above * (not paragraph["before"]) + below) * tight[1]
+            total += text_height(paragraph, (DOCX_TEXT_WIDTH - paragraph["left"]) / 20, tight)
+    return total
+
+
+def fitted(paragraphs):
+    """The page, tightened just enough to stay one page. What is far too long stays as it is."""
+    for tight in TIGHTER:
+        if page_height(paragraphs, tight) <= DOCX_ROOM:
+            return [dict(paragraph, tight=tight) for paragraph in paragraphs] if tight != TIGHTER[0] else paragraphs
+    return paragraphs
 
 
 def docx_contents(entries, page_break=False, section=""):
@@ -3518,8 +3705,16 @@ def docx_paragraph(paragraph, page_break=False, section=""):
         stops = "".join(f'<w:tab w:val="{kind}"' + (f' w:leader="{leader}"' if leader else "")
                         + f' w:pos="{position}"/>' for kind, position, leader in paragraph["tabs"])
         properties.append(f"<w:tabs>{stops}</w:tabs>")
-    if paragraph["before"]:
-        properties.append(f'<w:spacing w:before="{paragraph["before"] * 20}"/>')
+    line, room, size = paragraph.get("tight", TIGHTER[0])
+    tight = "tight" in paragraph
+    if paragraph["before"] or tight:
+        above, below = paragraph["before"], 0
+        if paragraph["heading"]:
+            _, usual, below = HEADING_LOOKS[paragraph["heading"]]
+            above = above or usual
+        properties.append(f'<w:spacing w:before="{round(20 * above * room)}"'
+                          + (f' w:after="{round(20 * below * room)}" w:line="{line}" w:lineRule="auto"' if tight else "") + "/>")
+    small = f'<w:sz w:val="{round(2 * size)}"/>' if size != DOCX_FONT_PT and not paragraph["heading"] else ""
     if paragraph["left"] or paragraph["first"]:
         first = paragraph["first"]
         extra = f' w:hanging="{-first}"' if first < 0 else f' w:firstLine="{first}"' if first else ""
@@ -3541,7 +3736,7 @@ def docx_paragraph(paragraph, page_break=False, section=""):
             f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext {extent}/></a:xfrm>'
             '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
             '</wp:inline></w:drawing></w:r>')
-    cuts = {cut for start, end, _ in paragraph.get("styles", ()) for cut in (start, end)}
+    cuts = {cut for key in ("styles", "colors") for start, end, _ in paragraph.get(key, ()) for cut in (start, end)}
     end = 0
     for piece in re.split("([\t\ue000-\uf8ff])", paragraph["text"]):
         start, end = end, end + len(piece)
@@ -3549,7 +3744,7 @@ def docx_paragraph(paragraph, page_break=False, section=""):
             runs.append("<w:r><w:tab/></w:r>")
         elif FORMULA_MARKS.fullmatch(piece) and ord(piece) - FORMULA_MARK < len(paragraph["formulas"]):
             _, alone, latex, confidence = paragraph["formulas"][ord(piece) - FORMULA_MARK]
-            equation = formula_xml(latex, confidence)
+            equation = formula_xml(latex, confidence, small)
             if alone and paragraph["text"] == piece and equation.startswith("<m:"):
                 side = paragraph["align"] or "left"
                 equation = f'<m:oMathPara><m:oMathParaPr><m:jc m:val="{side}"/></m:oMathParaPr>{equation}</m:oMathPara>'
@@ -3560,6 +3755,8 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 style = next((style for low, high, style in paragraph.get("styles", ()) if low <= left < high), "")
                 # A heading is bold as it is.
                 marks = "".join(f"<w:{kind}/>" for kind in style if kind != "b" or not paragraph["heading"])
+                ink = next((ink for low, high, ink in paragraph.get("colors", ()) if low <= left < high), "")
+                marks += (f'<w:color w:val="{ink}"/>' if ink else "") + small
                 words = xml_escape(XML_FORBIDDEN.sub("", paragraph["text"][left:right]))
                 runs.append("<w:r>" + (f"<w:rPr>{marks}</w:rPr>" if marks else "")
                             + f'<w:t xml:space="preserve">{words}</w:t></w:r>')
@@ -3576,6 +3773,7 @@ def picture_kind(data):
 
 def docx_bytes(pages, title, ocr_lang, contents=False):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
+    pages = [fitted(paragraphs) for paragraphs in pages]
     headings = [paragraph for paragraphs in pages for paragraph in paragraphs if paragraph["heading"] and heading_title(paragraph)]
     if contents and headings:
         for number, paragraph in enumerate(headings, 1):
@@ -3632,8 +3830,8 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
                         f'<w:spacing w:before="{before}" w:after="{after}"/>'
                         f'<w:outlineLvl w:val="{level - 1}"/></w:pPr>'
                         f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>'
-                        for level, size, before, after in ((1, 36, 240, 120), (2, 28, 240, 80),
-                                                           (3, 24, 160, 60)))
+                        for level, size, before, after in ((level, 2 * size, 20 * above, 20 * below)
+                                                           for level, (size, above, below) in HEADING_LOOKS.items()))
               # The title of the contents is no heading, or it would list itself.
               + '<w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/><w:basedOn w:val="Normal"/>'
               '<w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>'
@@ -3708,8 +3906,8 @@ FORMULA_CALL = re.compile(r"[A-Za-z]\([\w,+-]{1,7}\)")
 LOOKALIKE_LETTERS = str.maketrans("ıI1¢gG60", "iiicccoo")
 # Not Turkish as it is spelled: 'gösterildıgı', 'ıkemiz', 'elemani', 'özdeşligi'. The vowels
 # of a word go together, and between two of them stands a ğ.
-ODD_TURKISH = re.compile(r"[eiöü][^\Waeıioöuü]+ı|ı[^\Waeıioöuü]+(?!i$|ken|evi)[eiöü]|a[^\Waeıioöuükl]{1,2}i$|[aeıioöuü]g[ıiuü]$")
-ODD_BUT_RIGHT = set("yani hani dahi hali mali bari fani tabi tabii asgari".split())
+ODD_TURKISH = re.compile(r"[eiöü][^\Waeıioöuü]+ı|ı(?![^\Waeıioöuü]*(?:ken|evi))[^\Waeıioöuü]+(?!i$)[eiöü]|a[^\Waeıioöuüklf]{1,2}i$|[aeıioöuü]g[ıiuü]$")
+ODD_BUT_RIGHT = set("ınternet yani hani dahi hali mali bari fani tabi tabii asgari".split())
 TURKISH_ENDING = re.compile(r"(?:n?[ıiuü]n|y[ıiuü]|[dt][ıiuü]r|[dt][ae]n|ye|n[dt][ae]n?)[.,;:)]*")
 
 LATEX_SYMBOLS = dict(pair.split(":", 1) for pair in (
@@ -3770,12 +3968,12 @@ class LatexToWord:
     """LaTeX, as the reader writes it, to Office Math markup. Raises ValueError on
     anything unknown, so that a formula is never silently mangled."""
 
-    def __init__(self, latex, doubtful=False):
+    def __init__(self, latex, doubtful=False, small=""):
         latex = re.sub(r"` ?`", "“", re.sub(r"' ?'|\"", "”", latex))
         self.tokens = re.findall(r"\\[A-Za-z]+\*?|\\.|\S", latex)
         self.place = 0
         self.unmatched = set()
-        self.run_format = ('<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>'
+        self.run_format = ('<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/>' + small
                            + ('<w:highlight w:val="yellow"/>' if doubtful else "") + "</w:rPr>")
 
     def convert(self):
@@ -4114,13 +4312,13 @@ class LatexToWord:
         return self.with_scripts(base, "nary", bounds[0] + below, bounds[1] + above, stops), None
 
 
-def formula_xml(latex, confidence):
+def formula_xml(latex, confidence, small=""):
     """The equation, or the bare LaTeX when it holds something Word cannot show."""
     doubtful = confidence < FORMULA_DOUBT
     try:
-        return LatexToWord(latex, doubtful).convert()
+        return LatexToWord(latex, doubtful, small).convert()
     except (ValueError, IndexError):
-        return ('<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr>'
+        return (f'<w:r><w:rPr>{small}<w:highlight w:val="yellow"/></w:rPr>'
                 f'<w:t xml:space="preserve">{xml_escape(latex)}</w:t></w:r>')
 
 
@@ -4781,6 +4979,23 @@ def unwritten(source, formulas):
     return text, formulas, sorted(styles), len(heading[1]) if heading else 0
 
 
+def moved_spans(old, new, spans):
+    """The spans of the old text in the new one: a corrected word keeps its color."""
+    if not spans or old == new:
+        return list(spans)
+    steps = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+
+    def moved(place, last):
+        # What was put in between belongs to neither side.
+        for _, a, b, c, d in steps:
+            if a < place <= b if last else a <= place < b:
+                return d if place == b else c + min(place - a, d - c)
+        return len(new)
+
+    places = [(moved(start, False), moved(end, True), value) for start, end, value in spans]
+    return [(start, end, value) for start, end, value in places if start < end]
+
+
 def corrected(paragraphs, fixes):
     """The paragraphs with a person's corrections, and the corrections that found no place.
 
@@ -4823,10 +5038,11 @@ def corrected(paragraphs, fixes):
             table = result[number][0]
             cell.setdefault("spots", []).insert(0, (place, source, now, len(lines) if now is not None else 1, cell["boxes"][i]))
             if now is not None:
-                parts = []
+                parts, before, inks = [], cell["texts"][i], cell["colors"][i]
                 for line in lines:
                     text, table["formulas"], styles, _ = unwritten(line, table["formulas"])
                     parts.append((text, styles))
+                cell["colors"][i:i + 1] = [moved_spans(before, text, inks) for text, _ in parts]
                 cell["texts"][i:i + 1] = [text for text, _ in parts]
                 cell["styles"][i:i + 1] = [styles for _, styles in parts]
                 cell["doubts"][i:i + 1] = [[] for _ in parts]
@@ -4836,7 +5052,8 @@ def corrected(paragraphs, fixes):
             result[number] = []
             for line in lines or [""]:
                 text, formulas, styles, heading = unwritten(line, paragraph["formulas"])
-                result[number].append(dict(paragraph, text=text, formulas=formulas, styles=styles, heading=heading, doubts=[]))
+                result[number].append(dict(paragraph, text=text, formulas=formulas, styles=styles, heading=heading, doubts=[],
+                                           colors=moved_spans(paragraph["text"], text, paragraph.get("colors", ()))))
         for part in result[number]:
             part["spot"] = (place, source, now)
     return [paragraph for number in sorted(result) for paragraph in result[number]], lost
@@ -5139,9 +5356,9 @@ def numbered_items(paragraphs):
         yield label[1] if listed else None, paragraph, label.end() if listed else 0
 
 
-def cut_front(paragraph, start):
+def cut_front(paragraph, start, key="styles"):
     """Its text and styles without the first letters."""
-    return paragraph["text"][start:], [(max(0, a - start), b - start, style) for a, b, style in paragraph.get("styles", ()) if b > start]
+    return paragraph["text"][start:], [(max(0, a - start), b - start, style) for a, b, style in paragraph.get(key, ()) if b > start]
 
 
 def markdown_document(pages, picture):
@@ -5222,10 +5439,18 @@ def latex_document(pages, picture, title, ocr_lang, contents):
         known = flat_formula(latex)
         return f"${known}$" if known else f"\\texttt{{{escape(latex)}}}"
 
-    signs = {"b": (r"\textbf{", "}"), "i": (r"\textit{", "}"), "bi": (r"\textbf{\textit{", "}}")}
+    signs = {"": ("", ""), "b": (r"\textbf{", "}"), "i": (r"\textit{", "}"), "bi": (r"\textbf{\textit{", "}}")}
 
-    def inline(text, formulas, styles, signs=signs):
-        return marked(text, formulas, styles, escape, formula, signs)
+    def inline(text, formulas, styles, colors=(), signs=signs):
+        cuts = sorted({0, len(text)} | {cut for start, end, _ in [*styles, *colors] for cut in (start, end)})
+        spans, looks = [], {}
+        for start, end in zip(cuts, cuts[1:]):
+            style, ink = (next((value for low, high, value in given if low <= start < high), "") for given in (styles, colors))
+            if ink or signs.get(style, ("",))[0]:
+                opening, closing = signs.get(style, ("", ""))
+                looks[style, ink] = (f"\\textcolor[HTML]{{{ink}}}{{{opening}", closing + "}") if ink else (opening, closing)
+                spans.append((start, end, (style, ink)))
+        return marked(text, formulas, spans, escape, formula, looks)
 
     def table(paragraph):
         rows, widths = paragraph["table"]["rows"], paragraph["table"]["widths"]
@@ -5253,7 +5478,7 @@ def latex_document(pages, picture, title, ocr_lang, contents):
             lines.append(rules(row, "top") or (rules(above, "bottom") if above else ""))
             cells = []
             for cell in row:
-                content = r"\newline ".join(inline(text, paragraph["formulas"], styles) for text, styles in zip(cell["texts"], cell["styles"]))
+                content = r"\newline ".join(inline(text, paragraph["formulas"], *looks) for text, *looks in zip(cell["texts"], cell["styles"], cell["colors"]))
                 plain = cell["span"] == 1 and shape(cell) == usual[cell["column"]]
                 cells.append(guarded(content) if plain else f"\\multicolumn{{{cell['span']}}}{{{shape(cell)}}}{{{content}}}")
             lines.append(" & ".join(cells) + r" \\")
@@ -5282,23 +5507,24 @@ def latex_document(pages, picture, title, ocr_lang, contents):
                     for one in paragraph["pictures"]) + "\n\\end{center}")
                 continue
             text, styles = cut_front(paragraph, start)
+            colors = cut_front(paragraph, start, "colors")[1]
             if not text.strip():
                 continue
             alone = FORMULA_MARKS.fullmatch(text.strip())
             known = alone and flat_formula(paragraph["formulas"][ord(alone.group()) - FORMULA_MARK][2])
             if paragraph["heading"]:
                 command = ("section", "subsection", "subsubsection")[paragraph["heading"] - 1]
-                body.append(f"\\{command}{{\\texorpdfstring{{{inline(' '.join(text.split(chr(9))), paragraph['formulas'], styles, {})}}}"
+                body.append(f"\\{command}{{\\texorpdfstring{{{inline(' '.join(text.split(chr(9))), paragraph['formulas'], styles, colors, {'': ('', '')})}}}"
                             f"{{{escape(heading_title(paragraph))}}}}}")
             elif label:
-                body.append(r"\item" + ("" if label == "•" else f"[{escape(label)}]") + " " + guarded(inline(text, paragraph["formulas"], styles)))
+                body.append(r"\item" + ("" if label == "•" else f"[{escape(label)}]") + " " + guarded(inline(text, paragraph["formulas"], styles, colors)))
             elif known:
                 body.append(f"\\[\n{known}\n\\]")
             elif any(leader == "dot" for *_, leader in paragraph["tabs"]):
                 title_part, _, last = text.rpartition("\t")
-                body.append(rf"\noindent {inline(title_part, paragraph['formulas'], styles)}\dotfill {escape(last)}\par")
+                body.append(rf"\noindent {inline(title_part, paragraph['formulas'], styles, colors)}\dotfill {escape(last)}\par")
             else:
-                content = inline(text, paragraph["formulas"], styles)
+                content = inline(text, paragraph["formulas"], styles, colors)
                 body.append(f"\\begin{{center}}\n{content}\n\\end{{center}}" if paragraph["align"] == "center" else content)
     if listing:
         body.append(r"\end{itemize}")
@@ -5306,7 +5532,7 @@ def latex_document(pages, picture, title, ocr_lang, contents):
     head = [r"\documentclass[11pt,a4paper]{article}", r"\usepackage[T1]{fontenc}", r"\usepackage[utf8]{inputenc}",
             # Turkish babel turns = and ! into commands, which breaks other packages.
             f"\\usepackage[{','.join(languages)},shorthands=off]{{babel}}" if languages else "",
-            r"\usepackage{amsmath,amssymb,mathtools,graphicx,array}", r"\usepackage[margin=2cm]{geometry}", r"\usepackage[hidelinks]{hyperref}",
+            r"\usepackage{amsmath,amssymb,mathtools,graphicx,array,xcolor}", r"\usepackage[margin=2cm]{geometry}", r"\usepackage[hidelinks]{hyperref}",
             # The headings bring their own numbers.
             r"\setcounter{secnumdepth}{0}", f"\\title{{{escape(title)}}}", r"\begin{document}"]
     if contents:
@@ -5340,6 +5566,7 @@ main{display:grid;grid-template-columns:1fr 1fr;min-height:0}
 .p:hover,.p.on{background:var(--spot)}.p.fixed{border-left-color:var(--done)}.p.gone{color:var(--quiet);font-style:italic}
 .h1{font-size:1.5em;font-weight:700}.h2{font-size:1.25em;font-weight:700}.h3{font-weight:700}.zone{color:var(--quiet);font-size:.9em}.center{text-align:center}.right{text-align:right}
 mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.on{outline:2px solid var(--act)}
+.ink{color:var(--ink-color)}@media (prefers-color-scheme:dark){.ink{color:color-mix(in srgb,var(--ink-color),#fff 50%)}}
 .over{border-top:1px solid;margin-inline:1px;padding-top:1px}.under{border-bottom:1px solid}
 .p img{max-width:100%;max-height:340px;background:#fff}
 .scroll{overflow-x:auto;margin:10px 0}table{border-collapse:collapse}td{border:1px solid var(--line);vertical-align:top;padding:2px 4px;min-width:3em}td .p{margin:0;padding:1px 6px}
@@ -5395,9 +5622,9 @@ pages().then(()=>go(Math.min(list.length,Math.max(1,parseInt(location.hash.slice
 '''
 
 
-def text_html(text, formulas, styles, doubts):
+def text_html(text, formulas, styles, doubts, colors=()):
     """Text of a paragraph or cell for the check page, with its doubtful places marked."""
-    cuts = sorted({0, len(text)} | {cut for start, end, _ in [*styles, *doubts] for cut in (start, end)}
+    cuts = sorted({0, len(text)} | {cut for start, end, _ in [*styles, *doubts, *colors] for cut in (start, end)}
                   | {i + side for i, ch in enumerate(text) if FORMULA_MARKS.match(ch) for side in (0, 1)})
     result = []
     for start, end in zip(cuts, cuts[1:]):
@@ -5411,6 +5638,8 @@ def text_html(text, formulas, styles, doubts):
             style = next((style for low, high, style in styles if low <= start < high), "")
             for kind in style:
                 piece = f"<{kind}>{piece}</{kind}>"
+            ink = next((ink for low, high, ink in colors if low <= start < high), "")
+            piece = f'<span class="ink" style="--ink-color:#{ink}">{piece}</span>' if ink else piece
         result.append(f"<mark>{piece}</mark>" if doubtful else piece)
     return re.sub("</mark>(\\s*)<mark>", r"\1", "".join(result))
 
@@ -5441,7 +5670,7 @@ def sheet_html(paragraphs):
                 for cell in row:
                     lines, parts = 0, []
                     for spot in cell.get("spots", ()):
-                        texts = zip(cell["texts"][lines:lines + spot[3]], cell["styles"][lines:], cell["doubts"][lines:])
+                        texts = zip(cell["texts"][lines:lines + spot[3]], cell["styles"][lines:], cell["doubts"][lines:], cell["colors"][lines:])
                         parts.append(spot_html(spot, "\n".join(text_html(text, first["formulas"], *found) for text, *found in texts), box=spot[4]))
                         lines += spot[3]
                     cells.append(f'<td colspan="{cell["span"]}">{"".join(parts)}</td>')
@@ -5455,7 +5684,7 @@ def sheet_html(paragraphs):
         else:
             looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
-            content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"]) for part in group)
+            content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"]) for part in group)
             result.append(spot_html(first["spot"], content, looks, first["box"]))
     return "".join(result)
 
@@ -5620,6 +5849,14 @@ def default_output(inputs):
     return f"{name}.pdf"
 
 
+def in_black(paragraphs):
+    for paragraph in paragraphs:
+        paragraph["colors"] = []
+        for cell in (cell for row in paragraph["table"]["rows"] for cell in row) if "table" in paragraph else ():
+            cell["colors"] = [[] for _ in cell["texts"]]
+    return paragraphs
+
+
 def picture_folder(output):
     """Where the pictures of a .md or .tex go."""
     return output.with_name(f"{output.stem}-images")
@@ -5767,7 +6004,7 @@ def write_output(sheets, output, args):
                 paragraphs, lost = corrected(page_paragraphs(words, size, *found), fixes) if words or fixes else ([], [])
                 homeless += len(lost)
                 if kind != ".pdf":
-                    texts.append(paragraphs)
+                    texts.append(paragraphs if args.colors else in_black(paragraphs))
                 else:
                     level = add_bookmarks(pdf, paragraphs, layout, drawn, level)
                     draw_page(pdf, image, plain_words(words, found[0]), layout, source_format, args)

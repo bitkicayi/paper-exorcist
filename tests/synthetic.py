@@ -205,6 +205,25 @@ def make_photo(path, lines, rotate=0, quality=90):
     return path
 
 
+def make_colored_photo(path):
+    """Print in black, blue and red under a yellow lamp that fades towards the right."""
+    page = make_page([], size=(1240, 900))
+    draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 34)
+    black, blue, red = (20, 20, 20), (50, 70, 165), (180, 40, 35)
+    for i, line in enumerate(([(blue, "EXAMPLE 7"), (black, "Show that the lazy dog sleeps until the")], [(black, "evening comes and nobody wakes it before the")],
+                              [(black, "next morning.")], [], [(blue, "Solution:"), (black, "The dog is lazy, and it has"), (red, "never"), (black, "been seen")],
+                              [(black, "awake by anyone who was asked about it so far.")])):
+        x = 90
+        for color, text in line:
+            draw.text((x, 120 + 60 * i), text, fill=color, font=font)
+            x += draw.textlength(text + " ", font=font)
+    light = np.linspace(1.0, 0.7, page.width)[None, :, None] * (0.98, 0.93, 0.78)
+    photo = cv2.GaussianBlur(np.asarray(page).astype(np.float32) * light, (0, 0), 0.8)
+    photo += np.random.default_rng(4).normal(0, 3, photo.shape)
+    Image.fromarray(photo.clip(0, 255).astype(np.uint8)).save(path)
+    return path
+
+
 def make_shaded_page(lines):
     """A page that fills the photo but for some desk at the top, and gets darker right
     behind its last line of text. Returns the photo and the bottom of that line."""

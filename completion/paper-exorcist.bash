@@ -61,7 +61,7 @@ _paper_exorcist() {
             -j --jobs -k --keep-going --book --check --reread --debug-dir --crop --no-auto-crop --strict --split --no-dewarp --min-area
             --mode --compression --jpeg-quality --rotate --paper --dpi --margin-mm
             --zip-max-mb --zip-max-files --ocr --no-ocr --ocr-lang --ocr-psm
-            --ocr-preprocess --ocr-timeout --no-formulas --no-figures --contents --version" -- "$cur")
+            --ocr-preprocess --ocr-timeout --no-formulas --no-figures --no-colors --contents --version" -- "$cur")
         return
     fi
 

@@ -25,7 +25,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
-                       make_open_table_page, make_shaded_page,
+                       make_colored_photo, make_open_table_page, make_shaded_page,
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
 
@@ -893,7 +893,7 @@ class PaperExorcistTest(unittest.TestCase):
             return dict({"text": text, "heading": 0, "formulas": formulas, "styles": [], "tabs": [], "align": None}, **more)
 
         def cell(column, *texts, **more):
-            return dict({"column": column, "span": 1, "texts": texts, "styles": [[]] * len(texts), "align": None, "merged": False,
+            return dict({"column": column, "span": 1, "texts": texts, "styles": [[]] * len(texts), "colors": [[]] * len(texts), "align": None, "merged": False,
                          "top": True, "bottom": True, "left": False, "right": False}, **more)
 
         table = {"widths": [3000, 3000], "rows": [[cell(0, "A | B", span=2, align="center")], [cell(0, "[1] " + mark), cell(1, "two", "lines")]]}
@@ -944,6 +944,72 @@ class PaperExorcistTest(unittest.TestCase):
             shutil.rmtree(self.work / "notes-images")
         self.run_script("--no-ocr", "-o", self.work / "x.md", page, expect=1)
 
+    def test_colored_words_keep_their_color(self):
+        photo = make_colored_photo(self.work / "colored.png")
+
+        def colors(output, *options):
+            self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-f", "-o", output, *options, photo)
+            with zipfile.ZipFile(output) as archive:
+                document = ElementTree.fromstring(archive.read("word/document.xml"))
+            return [("".join(run.itertext()).strip(), color.get(f"{WORD}val")) for run in document.iter(f"{WORD}r")
+                    for color in run.iter(f"{WORD}color")]
+
+        output = self.work / "colored.docx"
+        self.assertEqual(colors(output), [("EXAMPLE 7", "2F4FA8"), ("Solution:", "2F4FA8"), ("never", "B3261E")])
+        self.assertEqual(colors(output, "--no-colors"), [])
+        tex = self.work / "colored.tex"
+        self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", tex, photo)
+        text = tex.read_text(encoding="utf-8")
+        self.assertIn(r"\textcolor[HTML]{B3261E}{never}", text)
+        self.assertIn("xcolor", text)
+
+    def test_colors_stay_with_their_words_when_corrected(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        old, new = "Solution: The d0g is lazy", "The Solution: The dog is very lazy"
+        spans = engine["moved_spans"](old, new, [(0, 9, "blue"), (14, 17, "red"), (21, 25, "green")])
+        self.assertEqual([(new[start:end], color) for start, end, color in spans], [("Solution:", "blue"), ("dog", "red"), ("lazy", "green")])
+        self.assertEqual(engine["moved_spans"](old, "", [(0, 9, "blue")]), [])
+
+    def test_what_cannot_be_right_is_marked(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        formulas = [((0, 0, 0, 0), False, latex, 1.0) for latex in ('x \\in B "', "( ( x )", "f ( x )", "\\left( y \\right)")]
+        for text, expected in (("birine (iki) “üç” 1) dört a) beş", []), ("biri-NE ve oldu-Bundan", ["biri-NE", "oldu-Bundan"]),
+                               ("De Morgan-Yasası (açık", ["Morgan-Yasası", "("]), ("her ikisi) var.| Son", [")", "|"]),
+                               ("\ue000, veya", ["\ue000"]), ("“\ue000 veya", []), ("\ue001 ve \ue002, \ue003", ["\ue001"]),
+                               ("belirtmek için O kullanılır. O geldi", ["O"])):
+            with self.subTest(text=text):
+                spans = sorted(engine["odd_places"](text, formulas))
+                self.assertEqual([text[start:end] for start, end, _ in spans], expected)
+
+    def test_a_photo_stays_one_page(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        words = "The quick brown fox jumps over the lazy dog and keeps running until the evening comes. "
+
+        def page(count):
+            return [{"text": "A heading", "heading": 2, "formulas": [], "align": None, "left": 0, "first": 0, "before": 0, "tabs": [], "styles": []}] + [
+                {"text": words * 3 + "\ue000", "heading": 0, "formulas": [((0, 0, 0, 0), False, r"\frac { 1 } { 2 }", 1.0)], "align": "both",
+                 "left": 0, "first": 0, "before": 6, "tabs": [], "styles": []} for _ in range(count)]
+
+        def spacing(count):
+            with zipfile.ZipFile(io.BytesIO(engine["docx_bytes"]([page(count)], "x", "eng"))) as archive:
+                document = archive.read("word/document.xml").decode()
+            return set(re.findall(r'w:line="(\d+)"', document)), set(re.findall(r'<w:sz w:val="(\d+)"', document))
+
+        height, room = engine["page_height"], engine["DOCX_ROOM"]
+        fits = max(count for count in range(1, 40) if height(page(count)) <= room)
+        self.assertEqual(spacing(fits), (set(), set()))
+        # A little too long: closer lines, letters as they were. More so: smaller ones too.
+        self.assertEqual(spacing(fits + 1)[1], set())
+        self.assertEqual(len(spacing(fits + 1)[0]), 1)
+        self.assertEqual(spacing(round(fits * 1.35))[0], {"240"})
+        self.assertEqual(len(spacing(round(fits * 1.35))[1]), 1)
+        # Hopeless: then two proper pages.
+        self.assertEqual(spacing(3 * fits), (set(), set()))
+
     def test_text_survives_the_way_through_the_editor(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
@@ -964,7 +1030,7 @@ class PaperExorcistTest(unittest.TestCase):
         exec(compile(engine_source(), "engine", "exec"), engine)
 
         def page(*texts):
-            cell = {"texts": ["cel1", "two"], "styles": [[], []], "doubts": [[(0, 4, "?")], []], "boxes": [[0, 0, 1, 1]] * 2, "column": 0, "span": 1}
+            cell = {"texts": ["cel1", "two"], "styles": [[], []], "doubts": [[(0, 4, "?")], []], "boxes": [[0, 0, 1, 1]] * 2, "colors": [[], []], "column": 0, "span": 1}
             return [{"text": text, "formulas": [], "styles": [], "doubts": [(0, 1, "?")], "heading": 0} for text in texts] + [
                 {"text": "", "formulas": [], "table": {"rows": [[cell]]}}]
 

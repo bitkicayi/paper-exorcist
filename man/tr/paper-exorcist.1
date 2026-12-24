@@ -37,8 +37,9 @@ olan bir çıktı PDF yerine düzenlenebilir metin verir: tanınan sözcükler
 paragraflara, başlıklara, madde işaretli listelere ve noktalı çizgili, sağa
 dayalı sayfa numaralı içindekiler satırlarına yeniden dizilir; satır sonunda
 bölünmüş sözcükler birleşir, girintiler eşitlenir.
-Her fotoğraf yeni bir sayfada başlar.
-Kalın ve italik sözcükler öyle kalır, sütunları arasında çizgi olsun olmasın
+Her fotoğraf yeni bir sayfada başlar ve gerekirse biraz sıkıştırılarak tek
+sayfada kalır.
+Kalın, italik ve renkli sözcükler öyle kalır, sütunları arasında çizgi olsun olmasın
 tablolar Word tablosu olur.
 Çizimler ve fotoğraflar metindeki yerlerine resim olarak konur.
 Yalnızca PDF sayfasını biçimlendiren seçenekler etkisizdir.
@@ -246,6 +247,9 @@ Varsayılan: 5000.
 .TP
 .BR \-h ", " \-\-help
 Örnekli kısa yardım.
+.TP
+.B \-\-no\-colors
+\&.docx ya da .tex içindeki renkli metni siyah yaz.
 .TP
 .B \-\-contents
 \&.docx ya da .tex dosyasını başlıklardan oluşan bir içindekiler tablosuyla başlat;
