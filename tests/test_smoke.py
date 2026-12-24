@@ -23,10 +23,10 @@ from xml.etree import ElementTree
 import zipfile
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
+from synthetic import (FONT, make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
                        make_colored_photo, make_open_table_page, make_shaded_page,
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
@@ -1020,10 +1020,6 @@ class PaperExorcistTest(unittest.TestCase):
     @unittest.skipUnless(ctypes.util.find_library("hunspell-1.7"), "libhunspell is not installed")
     def test_a_dictionary_puts_accents_back(self):
         words = "çok güzel bir öğle uykusu gölgesinde ağaçların sonra akşam oldu herkes evine döndü üzere tıp tip özdeşliği kedi".split()
-        folder = self.work / "dictionaries"
-        folder.mkdir()
-        (folder / "tr_TR.aff").write_text("SET UTF-8\nLANG tr_TR\n", encoding="utf-8")
-        (folder / "tr_TR.dic").write_text("\n".join([str(len(words)), *words]) + "\n", encoding="utf-8")
         prose = " ".join(words[:14]) + ". " + " ".join(words[:14]) + ". "
 
         def spelled(text, doubtful=(), language="tur+eng"):
@@ -1036,7 +1032,7 @@ class PaperExorcistTest(unittest.TestCase):
             return (result["text"][len(prose):], [result["text"][start:end] for start, end, _ in result["doubts"]],
                     " ".join(word[0] for word in hidden)[len(prose):])
 
-        with unittest.mock.patch.dict(os.environ, {"PAPER_EXORCIST_DICTIONARIES": str(folder)}):
+        with self.small_dictionary(words):
             # One known word but for the accents; two of them, or a name, settle nothing.
             self.assertEqual(spelled("uzere, ozdesligi tip Rosen"), ("üzere, özdeşliği tip Rosen", [], "üzere, özdeşliği tip Rosen"))
             # Nearly a word is marked; a word is not, whatever OCR thought of it.
@@ -1046,6 +1042,50 @@ class PaperExorcistTest(unittest.TestCase):
             self.assertEqual(spelled("the uzere " + "nobody expects words from elsewhere " * 9)[0][:9], "the uzere")
         with unittest.mock.patch.dict(os.environ, {"PAPER_EXORCIST_DICTIONARIES": "/nonexistent"}):
             self.assertEqual(spelled("uzere", ["uzere"])[:2], ("uzere", ["uzere"]))
+
+    def small_dictionary(self, words):
+        folder = self.work / "dictionaries"
+        folder.mkdir()
+        (folder / "tr_TR.aff").write_text("SET UTF-8\nLANG tr_TR\n", encoding="utf-8")
+        (folder / "tr_TR.dic").write_text("\n".join([str(len(words)), *words]) + "\n", encoding="utf-8")
+        return unittest.mock.patch.dict(os.environ, {"PAPER_EXORCIST_DICTIONARIES": str(folder)})
+
+    @unittest.skipUnless(ctypes.util.find_library("hunspell-1.7"), "libhunspell is not installed")
+    def test_the_photo_tells_two_words_apart(self):
+        printed = [["son", "yirmi", "yılda", "tıp,", "hukuk,", "makine", "için"], ["onun", "önü", "kısa", "bir", "taş", "gibi", "şimdi"],
+                   ["yedi", "aynı", "kitabın", "kabı", "olmuş", "gölge", "çiçek"], ["silik", "tıp", "bir", "şimdi", "için", "yedi", "gibi"]]
+        page = Image.new("RGB", (1240, 700), "white")
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 40)
+        words = []
+        for row, line in enumerate(printed):
+            x = 80
+            for text in line:
+                left, top, right, bottom = draw.textbbox((x, 100 + 110 * row), text, font=font)
+                draw.text((x, 100 + 110 * row), text, fill="black", font=font)
+                words.append((text, left / 1240, top / 700, (right - left) / 1240, (bottom - top) / 700, ("1", "1", "1", str(row))))
+                x += draw.textlength(text + " ", font=font)
+        rgb = np.asarray(page).copy()
+        # In the last line the light has eaten what stands above the letters.
+        rgb[430:447] = 255
+        known = sorted({word.strip(",") for line in printed for word in line} | {"tip", "onu", "tas", "ayni", "kabi", "olmus", "kişa"})
+
+        def misread(**wrong):
+            place = {int(number[1:]): text for number, text in wrong.items()}
+            read = [(place.get(number, word[0]), *word[1:]) for number, word in enumerate(words)]
+            return engine["other_spellings"](rgb, read, "tur+eng")
+
+        with self.small_dictionary(known):
+            engine = {"__name__": "engine"}
+            exec(compile(engine_source(), "engine", "exec"), engine)
+            engine["load_dependencies"]()
+            # Nothing to say against what is right.
+            self.assertEqual(misread(), {})
+            # A dot too many, tails and dots missing.
+            self.assertEqual(misread(_3="tip,", _11="tas", _15="ayni"), {3: "tıp,", 11: "taş", 15: "aynı"})
+            # A dot nobody can see there proves nothing.
+            self.assertEqual(misread(_22="tip"), {})
+            # One of two readings that are both words is wanted, no word at all is for the dictionary.
+            self.assertEqual(misread(_8="onü"), {})
 
     def test_sentences_go_on_over_the_end_of_a_page(self):
         engine = {"__name__": "engine"}
@@ -1245,6 +1285,20 @@ class PaperExorcistTest(unittest.TestCase):
         # Read again, all of it still holds.
         self.run_script(*common, "--reread", "-f", "-o", output, photos)
         self.assertEqual(sum("fox" in text for text in texts()), 1)
+
+    def test_a_hint_is_one_click_away(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        text = "son yılda tip, hukuk"
+        page = engine["text_html"](text, [], [(0, 14, "b")], [(10, 14, "?")], (), [(10, 14, "tıp,")])
+        self.assertEqual(page, '<b>son yılda </b><mark><b>tip,</b></mark><button class="hint" data-number="0">tıp?</button> hukuk')
+        words = [(word, 0.1 + i / 10, 0.2, 0.08, 0.02, ("1",) * 4) for i, word in enumerate(text.split())]
+        paragraph = engine["page_paragraphs"](words, (1000, 1000), styles=["b", "", "?#2F4FA8~tıp,", ""])[0]
+        self.assertEqual((paragraph["hints"], paragraph["doubts"], paragraph["colors"]),
+                         ([(10, 14, "tıp,")], [(10, 14, "?")], [(10, 14, "2F4FA8")]))
+        # Once a person has said something the hint is gone.
+        fixed = engine["corrected"]([paragraph], [{"sheet": 0, "place": 0, "was": engine["written"](text, [], paragraph["styles"]), "now": text}])[0][0]
+        self.assertEqual((fixed["text"], fixed["hints"], fixed["doubts"]), (text, [], []))
 
     def test_corrected_words_stay_in_place(self):
         engine = {"__name__": "engine"}

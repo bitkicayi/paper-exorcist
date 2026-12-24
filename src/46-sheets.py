@@ -185,9 +185,11 @@ def render_page(index, path, label, args):
                               for rgb, *page in zip(colors, views, words, tables)]
                     inks = [word_colors(rgb, *page) if page[0] else [""] * len(page[1])
                             for rgb, *page in zip(colors, views, words, tables)]
-                    # 'b?#2B4082': bold, doubtful, blue.
-                    styles = [[style + "?" * doubt + ("#" + ink if ink else "") for style, doubt, ink in zip(*page)]
-                              for page in zip(styles, doubts, inks)]
+                    spellings = [other_spellings(rgb, found, args.ocr_lang) if found else {} for rgb, found in zip(colors, words)]
+                    # 'b?#2B4082~tıp': bold, doubtful, blue, and by its marks another word.
+                    styles = [[style + "?" * doubt + ("#" + ink if ink else "") + ("~" + others[number] if number in others else "")
+                               for number, (style, doubt, ink) in enumerate(zip(*page))]
+                              for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
                     figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
                     if any(figures):

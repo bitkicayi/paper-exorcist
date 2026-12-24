@@ -156,7 +156,7 @@ def corrected(paragraphs, fixes):
             result[number] = []
             for line in lines or [""]:
                 text, formulas, styles, heading = unwritten(line, paragraph["formulas"])
-                result[number].append(dict(paragraph, text=text, formulas=formulas, styles=styles, heading=heading, doubts=[],
+                result[number].append(dict(paragraph, text=text, formulas=formulas, styles=styles, heading=heading, doubts=[], hints=[],
                                            colors=moved_spans(paragraph["text"], text, paragraph.get("colors", ()))))
         for part in result[number]:
             part["spot"] = (place, source, now)

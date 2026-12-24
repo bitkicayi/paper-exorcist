@@ -4,9 +4,9 @@
 CHECK_PAGE = r'''@check-page.html@'''
 
 
-def text_html(text, formulas, styles, doubts, colors=()):
+def text_html(text, formulas, styles, doubts, colors=(), hints=()):
     """Text of a paragraph or cell for the check page, with its doubtful places marked."""
-    cuts = sorted({0, len(text)} | {cut for start, end, _ in [*styles, *doubts, *colors] for cut in (start, end)}
+    cuts = sorted({0, len(text)} | {cut for start, end, _ in [*styles, *doubts, *colors, *hints] for cut in (start, end)}
                   | {i + side for i, ch in enumerate(text) if FORMULA_MARKS.match(ch) for side in (0, 1)})
     result = []
     for start, end in zip(cuts, cuts[1:]):
@@ -22,7 +22,10 @@ def text_html(text, formulas, styles, doubts, colors=()):
                 piece = f"<{kind}>{piece}</{kind}>"
             ink = next((ink for low, high, ink in colors if low <= start < high), "")
             piece = f'<span class="ink" style="--ink-color:#{ink}">{piece}</span>' if ink else piece
+        number = next((number for number, (_, high, _) in enumerate(hints) if high == end), None)
         result.append(f"<mark>{piece}</mark>" if doubtful else piece)
+        if number is not None:
+            result.append(f'<button class="hint" data-number="{number}">{html.escape(hints[number][2].strip(".,;:!?"))}?</button>')
     return re.sub("</mark>(\\s*)<mark>", r"\1", "".join(result))
 
 
@@ -68,7 +71,7 @@ def sheet_html(paragraphs):
         else:
             looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
-            content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"]) for part in group)
+            content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"], part.get("hints", ())) for part in group)
             result.append(spot_html(first["spot"], content, looks, first["box"]))
     return "".join(result)
 
@@ -111,18 +114,23 @@ class Checker:
         # corrections without a place. And words that shall not be corrected elsewhere.
         self.seen, self.spots, self.lost, self.refused = {}, {}, {}, set()
 
-    def sheet(self, index):
-        """The text of a sheet as HTML, and how many doubtful places are left in it."""
+    def paragraphs(self, index):
+        """A sheet as it was read, with the corrections."""
         entry, number = self.places[index]
         sheet = self.book.record(entry["name"])["sheets"][number]
         words, *found = self.book.found(sheet)
         fixes = [fix for fix in self.book.corrections(entry["name"]) if fix["sheet"] == number]
         paragraphs, self.lost[index] = corrected(spelled(page_paragraphs(words, sheet["size"], *found), self.args.ocr_lang), fixes)
+        self.spots[index] = sheet_spots(paragraphs)
+        return paragraphs
+
+    def sheet(self, index):
+        """The text of a sheet as HTML, and how many doubtful places are left in it."""
+        paragraphs = self.paragraphs(index)
         content = sheet_html(paragraphs)
         head = next((re.search(r"(?<!\S)\d{1,4}(?!\S)", paragraph["text"]) for paragraph in paragraphs if "zone" in paragraph), None)
         self.seen[index] = content.count("<mark>"), head and head.group()
-        self.spots[index] = sheet_spots(paragraphs)
-        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(entry.get("hidden"))}
+        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden"))}
 
     def look_ahead(self):
         for index in range(len(self.places)):
@@ -216,6 +224,12 @@ class Checker:
                 second = re.sub(r"^#+ +", "", second)
                 cut = re.search(r"\w-$", first) and second[:1].islower()
                 self.keep(index, {before[:2]: first[:-1] + second if cut else f"{first} {second}", (place, was): ""})
+            elif kind == "hint":
+                # Take the word that the marks on the letters speak for.
+                paragraph = next(one for one in self.paragraphs(index) if one.get("spot", ())[:2] == (place, was))
+                start, end, word = paragraph["hints"][wish["number"]]
+                text = paragraph["text"][:start] + word + paragraph["text"][end:]
+                self.keep(index, {(place, was): written(text, paragraph["formulas"], paragraph["styles"], paragraph["heading"])})
             elif kind == "fix" and (wish["now"] is None or isinstance(wish["now"], str)):
                 self.keep(index, {(place, was): wish["now"]})
             else:

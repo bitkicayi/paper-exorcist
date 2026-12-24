@@ -100,6 +100,8 @@ def spelled(paragraphs, ocr_lang):
             # Marks on this word alone, or on it and its punctuation.
             others = [span for span in marks[mark] if not (span[0] <= start and end <= span[1]
                                                            and re.fullmatch(r"\W*", text[span[0]:start] + text[end:span[1]]))]
+            if holder is marks and any(low <= start < high for low, high, _ in holder.get("hints", ())):
+                continue  # the photo has something to say about this one
             if SPELLED_WELL.match(word) or any(speller.knows(word) for speller in dictionaries):
                 # A real word is hardly ever a misread one.
                 marks[mark] = others

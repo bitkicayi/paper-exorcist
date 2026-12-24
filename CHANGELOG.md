@@ -4,6 +4,7 @@ the rectangle's medical history.
 
 ## unreleased
 
+- `tip` or `tıp`: where both are turkish words, the marks on the letters are counted in the photo, and the check page offers the other word when they speak for it.
 - the source lives in `src/` now, cut into files by topic. `make build` makes the one script out of them, which is still all you need to download.
 - **Exorcise to Word** in the right-click menu. run `make install-nautilus` again to get it.
 - the check page finds the same mistake elsewhere and offers to correct all of them, joins paragraphs, takes out pictures and leaves out pages. corrections reach the hidden text of a pdf as well.

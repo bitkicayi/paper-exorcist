@@ -146,7 +146,9 @@ corrections are saved at once, in the book, and end up in every `.docx`, `.md` a
 
 correct a word that no dictionary knows, and it asks about the same word everywhere else in the book: a list of the places, one button for all of them, one for none. it never asks about words that are words.
 
-**not every mistake is yellow, and not everything yellow is a mistake.** it catches broken words, lonely brackets and what the ocr itself doubted. it walks right past `tip` for `tıp`, because both are words. a page that matters deserves a real look.
+**not every mistake is yellow, and not everything yellow is a mistake.** it catches broken words, lonely brackets and what the ocr itself doubted. it can still walk past a wrong word that is a word. a page that matters deserves a real look.
+
+`tip` or `tıp`? both are words, so no dictionary can tell. the photo can: the dots above the letters and the tails below them are counted, and where they speak for the other word, a button offers it. on fourteen real pages it never argued with a word that was right. when 243 such words were misspelled on purpose, it found 190 and never made a third word out of them. it only suggests, needs `hunspell-tr`, and gives up where the print is too faint.
 
 you can correct text, formulas, headings and table cells, join a paragraph to the one before it, take out a picture that is none, and leave out a whole page. all of it can be undone. you can't move paragraphs around or change the shape of a table; that is what word is for.
 

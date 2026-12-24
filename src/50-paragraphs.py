@@ -93,7 +93,8 @@ def text_lines(words, size, styles=()):
     grouped = {}
     for index, ((text, left, top, width, height, key), style) in enumerate(itertools.zip_longest(words, styles, fillvalue="")):
         grouped.setdefault(key, []).append({
-            "index": index, "text": text, "style": re.match("[bi]*", style)[0], "doubt": "?" * ("?" in style), "color": style.partition("#")[2], "x0": left * size[0], "y0": top * size[1],
+            "index": index, "text": text, "style": re.match("[bi]*", style)[0], "doubt": "?" * ("?" in style.partition("~")[0]), "color": style.partition("~")[0].partition("#")[2],
+            "hint": style.partition("~")[2], "x0": left * size[0], "y0": top * size[1],
             "x1": (left + width) * size[0], "y1": (top + height) * size[1]})
     skew = page_skew(list(grouped.values()))
     for line in grouped.values():
@@ -670,7 +671,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     for paragraph, source in zip(result, paragraphs):
         paragraph["styles"] = style_spans(paragraph["text"], source["words"])
         paragraph["doubts"] = style_spans(paragraph["text"], source["words"], "doubt")
-        paragraph["doubts"] = merged_doubts(paragraph["doubts"], odd_places(paragraph["text"], formulas))
+        paragraph["hints"] = style_spans(paragraph["text"], source["words"], "hint")
+        paragraph["doubts"] = merged_doubts(paragraph["doubts"], odd_places(paragraph["text"], formulas),
+                                            [(start, end, "?") for start, end, _ in paragraph["hints"]])
         paragraph["colors"] = style_spans(paragraph["text"], source["words"], "color")
         inks = collections.Counter(word["color"] for word in source["words"] if re.search(r"\w", word["text"]))
         if paragraph["heading"] and inks and max(inks) and 2 * inks[""] <= sum(inks.values()):
