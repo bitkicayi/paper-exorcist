@@ -196,6 +196,10 @@ class PaperExorcistTest(unittest.TestCase):
                 self.assertIn("tam görüntü", result.stderr)
                 self.assertEqual(page_count(pdf), 1)
 
+    def test_the_script_is_what_its_source_makes_of_it(self):
+        result = subprocess.run([sys.executable, str(ROOT / "src/build.py"), "--check"], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+
     def test_speaks_english_unless_the_locale_is_turkish(self):
         for language, expected, help_word in (("C.UTF-8", "Done: ", "examples:"),
                                               ("en_US.UTF-8", "document cropped", "usage:"),

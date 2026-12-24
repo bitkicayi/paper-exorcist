@@ -4,6 +4,7 @@ the rectangle's medical history.
 
 ## unreleased
 
+- the source lives in `src/` now, cut into files by topic. `make build` makes the one script out of them, which is still all you need to download.
 - **Exorcise to Word** in the right-click menu. run `make install-nautilus` again to get it.
 - the check page finds the same mistake elsewhere and offers to correct all of them, joins paragraphs, takes out pictures and leaves out pages. corrections reach the hidden text of a pdf as well.
 - with hunspell's dictionaries installed (`hunspell-tr`, `hunspell-en-us`; most desktops have them), words that only lost their accents are put right: `uzere` is `üzere`. what is nearly a word is marked on the check page, what is one is not marked anymore. on fourteen real pages it mended five words, all correctly.

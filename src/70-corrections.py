@@ -1,0 +1,221 @@
+# ---------------------------------------------------------------------------
+# Paragraphs as text that a person can edit, and back: # for headings, ** for bold,
+# * for italic, $ around formulas. Corrections are kept in this form.
+
+def tidy_latex(latex):
+    r"""'\\frac { 1 } { 1 8 }' as people write it: '\\frac{1}{18}'."""
+    result = ""
+    for token in latex.split():
+        # Only a command needs a space, to keep it apart from a letter.
+        result += " " * bool(re.search(r"\\[A-Za-z]+$", result) and token[0].isalpha()) + token
+    return result
+
+
+def marked(text, formulas, styles, escape, formula, signs):
+    """Text with its bold and italic between `signs`, its formulas by `formula`, the rest by `escape`."""
+    opening, closing = {}, {}
+    for start, end, style in styles:
+        while start < end and text[start].isspace():
+            start += 1
+        while end > start and text[end - 1].isspace():
+            end -= 1
+        if style in signs and start < end:
+            opening[start], closing[end] = signs[style]
+    result, plain = [], 0
+    for place in range(len(text) + 1):
+        number = ord(text[place]) - FORMULA_MARK if place < len(text) else -1
+        special = 0 <= number < len(formulas)
+        if special or place in opening or place in closing or place == len(text):
+            result += [escape(text[plain:place]), closing.get(place, ""), opening.get(place, "")]
+            plain = place
+        if special:
+            result.append(formula(formulas[number][2]))
+            plain = place + 1
+    return "".join(result)
+
+
+MARKDOWN_SIGNS = {"b": ("**", "**"), "i": ("*", "*"), "bi": ("***", "***")}
+# Bold is what headings are anyway.
+HEADING_SIGNS = {"i": ("*", "*"), "bi": ("*", "*")}
+
+
+def written(text, formulas, styles=(), heading=0):
+    """A paragraph or a table cell as editable text."""
+    result = marked(text, formulas, styles, lambda plain: re.sub(r"([\\*$])", r"\\\1", plain),
+                    lambda latex: f"${tidy_latex(latex)}$", HEADING_SIGNS if heading else MARKDOWN_SIGNS)
+    if text.startswith("#"):
+        result = result.replace("#", "\\#", 1)
+    return "#" * heading + " " * bool(heading) + result
+
+
+def unwritten(source, formulas):
+    """What `written` made: (text, formulas, styles, heading). New formulas join the list."""
+    formulas = list(formulas)
+    heading = re.match(r"(#{1,3}) +", source)
+    source = source[heading.end():] if heading else source
+    text, styles, opened = "", [], {}
+    # A lone star or dollar is just that.
+    for piece in re.findall(r"\\[\\*$#]|\$[^$\n]+\$|\*{1,3}|.", source, re.DOTALL):
+        if len(piece) > 2 and piece[0] == piece[-1] == "$":
+            latex = piece[1:-1].strip()
+            number = next((i for i, formula in enumerate(formulas) if tidy_latex(formula[2]) == tidy_latex(latex)), len(formulas))
+            if number == len(formulas):
+                formulas.append(((0, 0, 0, 0), True, latex, 1.0))
+            text += chr(FORMULA_MARK + number)
+        elif set(piece) == {"*"}:
+            style = ("i", "b", "bi")[len(piece) - 1]
+            if style in opened:
+                styles.append((opened.pop(style), len(text), style))
+            else:
+                opened[style] = len(text)
+        else:
+            text += piece[1] if len(piece) == 2 else piece
+    # Never closed: stars that belong to the text.
+    for style, place in sorted(opened.items(), key=lambda item: -item[1]):
+        stars = "*" * {"i": 1, "b": 2, "bi": 3}[style]
+        text = text[:place] + stars + text[place:]
+        styles = [tuple(side + len(stars) * (side >= place) for side in span[:2]) + span[2:] for span in styles]
+    return text, formulas, sorted(styles), len(heading[1]) if heading else 0
+
+
+def moved_spans(old, new, spans):
+    """The spans of the old text in the new one: a corrected word keeps its color."""
+    if not spans or old == new:
+        return list(spans)
+    steps = difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+
+    def moved(place, last):
+        # What was put in between belongs to neither side.
+        for _, a, b, c, d in steps:
+            if a < place <= b if last else a <= place < b:
+                return d if place == b else c + min(place - a, d - c)
+        return len(new)
+
+    places = [(moved(start, False), moved(end, True), value) for start, end, value in spans]
+    return [(start, end, value) for start, end, value in places if start < end]
+
+
+def corrected(paragraphs, fixes):
+    """The paragraphs with a person's corrections, and the corrections that found no place.
+
+    A correction knows what it corrects by its text. Should a later reading differ a
+    little, the most similar paragraph gets it. Each paragraph and cell learns its
+    "source", and "fixed" when a person has seen it.
+    """
+    spots = []
+    for number, paragraph in enumerate(paragraphs):
+        if "table" in paragraph:
+            for row in paragraph["table"]["rows"]:
+                for cell in row:
+                    spots += [(number, cell, i, written(text, paragraph["formulas"], spans))
+                              for i, (text, spans) in enumerate(zip(cell["texts"], cell["styles"]))]
+        elif "pictures" in paragraph:
+            spots += [(number, picture, i, "![]") for i, picture in enumerate(paragraph["pictures"])]
+        else:
+            spots.append((number, None, 0, written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
+    chosen, lost = {}, []
+    for exact in (True, False):
+        rest, lost = (fixes if exact else lost), []
+        for fix in rest:
+            free = [i for i in range(len(spots)) if i not in chosen]
+            if exact:
+                same = [i for i in free if spots[i][3] == fix["was"]]
+                place = min(same, key=lambda i: abs(i - fix["place"]), default=None)
+            else:
+                alike = [(difflib.SequenceMatcher(None, fix["was"], spots[i][3], autojunk=False).ratio(), -abs(i - fix["place"]), i)
+                         for i in free if len(fix["was"]) >= 12]
+                place = max(alike)[2] if alike and max(alike)[0] > 0.8 else None
+            if place is None:
+                lost.append(fix)
+            else:
+                chosen[place] = fix["now"]
+    result = {number: [paragraph] for number, paragraph in enumerate(paragraphs)}
+    # From the end, so that a line added to a cell moves none still to come.
+    for place in reversed(range(len(spots))):
+        number, cell, i, source = spots[place]
+        now = chosen.get(place)
+        lines = [line for line in now.split("\n") if line.strip()] if now is not None else ()
+        if cell is not None and "data" in cell:
+            cell["spot"] = (place, source, now)
+            continue
+        if cell is not None:
+            table = result[number][0]
+            cell.setdefault("spots", []).insert(0, (place, source, now, len(lines) if now is not None else 1, cell["boxes"][i]))
+            if now is not None:
+                parts, before, inks = [], cell["texts"][i], cell["colors"][i]
+                for line in lines:
+                    text, table["formulas"], styles, _ = unwritten(line, table["formulas"])
+                    parts.append((text, styles))
+                cell["colors"][i:i + 1] = [moved_spans(before, text, inks) for text, _ in parts]
+                cell["texts"][i:i + 1] = [text for text, _ in parts]
+                cell["styles"][i:i + 1] = [styles for _, styles in parts]
+                cell["doubts"][i:i + 1] = [[] for _ in parts]
+            continue
+        paragraph = result[number][0]
+        if now is not None:
+            result[number] = []
+            for line in lines or [""]:
+                text, formulas, styles, heading = unwritten(line, paragraph["formulas"])
+                result[number].append(dict(paragraph, text=text, formulas=formulas, styles=styles, heading=heading, doubts=[],
+                                           colors=moved_spans(paragraph["text"], text, paragraph.get("colors", ()))))
+        for part in result[number]:
+            part["spot"] = (place, source, now)
+    return [paragraph for number in sorted(result) for paragraph in result[number]], lost
+
+
+def is_removed(spot):
+    return spot[2] is not None and not spot[2].strip()
+
+
+def without_removed(paragraphs):
+    """What a person took out is gone from the document, not an empty line in it."""
+    result = []
+    for paragraph in paragraphs:
+        if "pictures" in paragraph:
+            pictures = [picture for picture in paragraph["pictures"] if not is_removed(picture.get("spot", ("", "", None)))]
+            if pictures:
+                result.append(dict(paragraph, pictures=pictures))
+        elif not is_removed(paragraph.get("spot", ("", "", None))):
+            result.append(paragraph)
+    return result
+
+
+def corrected_words(words, formulas, paragraphs):
+    """The words of a page with the corrections, for the hidden text of a PDF: a new word
+    stands where the old one was."""
+    texts = [plain_text(word[0], formulas) for word in words]
+
+    def replace(indices, now):
+        if not indices:
+            return
+        new = now.split()
+        for step, a, b, c, d in difflib.SequenceMatcher(None, [texts[i] for i in indices], new, autojunk=False).get_opcodes():
+            if step == "equal":
+                continue
+            if b - a == d - c:
+                for i, text in zip(indices[a:b], new[c:d]):
+                    texts[i] = text
+            elif a < b:
+                for i in indices[a:b]:
+                    texts[i] = ""
+                texts[indices[a]] = " ".join(new[c:d])
+            else:
+                beside = indices[max(0, a - 1)]
+                texts[beside] = " ".join([texts[beside], *new[c:d]] if a else [*new[c:d], texts[beside]])
+
+    for _, group in itertools.groupby((paragraph for paragraph in paragraphs if "words" in paragraph),
+                                      key=lambda paragraph: paragraph["spot"][0] if "spot" in paragraph else id(paragraph)):
+        group = list(group)
+        if "table" in group[0]:
+            for cell in (cell for row in group[0]["table"]["rows"] for cell in row):
+                line = 0
+                for _, _, now, count, box in cell.get("spots", ()):
+                    if now is not None:
+                        inside = [i for i in group[0]["words"] if box[0] <= words[i][1] + words[i][3] / 2 <= box[2]
+                                  and box[1] <= words[i][2] + words[i][4] / 2 <= box[3]]
+                        replace(sorted(inside, key=lambda i: words[i][1]), " ".join(
+                            plain_text(text, group[0]["formulas"]) for text in cell["texts"][line:line + count]))
+                    line += count
+        elif "spot" in group[0] and group[0]["spot"][2] is not None:
+            replace(group[0]["words"], " ".join(plain_text(part["text"], part["formulas"]) for part in group))
+    return [(text, *word[1:]) for text, word in zip(texts, words) if text]

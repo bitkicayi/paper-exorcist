@@ -18,9 +18,13 @@ FINDER := $(FORMULA_SITE)/pix2text-mfd-1.5/resolve/f470a885e0fca1d3d2bfa2a54991d
 READER := $(FORMULA_SITE)/pix2text-mfr-1.5/resolve/1cef9f0bdcd6a4c63df7de1311fb0894593340cc
 PYTHON ?= /usr/bin/python3
 
-.PHONY: install install-nautilus install-formulas uninstall lint test demo
+.PHONY: build install install-nautilus install-formulas uninstall lint test demo
 
-install:
+# One file to download and run, many to work on.
+build:
+	python3 src/build.py
+
+install: build
 	install -Dm755 paper-exorcist.sh $(BIN)
 	install -Dm644 man/paper-exorcist.1 $(MAN)/man1/paper-exorcist.1
 	install -Dm644 man/tr/paper-exorcist.1 $(MAN)/tr/man1/paper-exorcist.1
@@ -53,6 +57,7 @@ uninstall:
 
 # The Python engine lives in a heredoc; lint it as the file it pretends not to be.
 lint:
+	python3 src/build.py --check
 	shellcheck paper-exorcist.sh nautilus/exorcise-to-pdf completion/paper-exorcist.bash
 	sed -n "/^exec .*<<'PYTHON'$$/,/^PYTHON$$/p" paper-exorcist.sh | sed '1d;$$d' | python3 -m pyflakes
 

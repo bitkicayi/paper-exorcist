@@ -1,0 +1,223 @@
+def find_figures(view, rgb, words, formulas=(), tables=()):
+    """Drawings and photographs on a page: (box in page fractions, picture file, labels).
+
+    Whatever is too big to be a letter and is neither a rule nor a table starts a
+    figure; the marks and short labels close to it belong to it as well.
+    """
+    small, clean, letter, scale = view
+    rows, columns = small.shape[:2]
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+
+    # Photographs: patches much darker than the paper around them, with all that is
+    # not paper connected to them. Shadows and the desk reach the rim; pictures do not.
+    quarter = cv2.resize(small, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA)
+    window = max(3, round(30 * letter / 4)) | 1
+    paper = cv2.morphologyEx(quarter, cv2.MORPH_CLOSE, np.ones((window, window), np.uint8))
+    paper = cv2.blur(paper, (9, 9))
+    paper_gray = cv2.resize(cv2.cvtColor(paper, cv2.COLOR_RGB2GRAY), (columns, rows), interpolation=cv2.INTER_LINEAR)
+    shade = gray / np.maximum(paper_gray, 1).astype(np.float32)
+    brush = np.ones((max(3, round(1.2 * letter)),) * 2, np.uint8)
+    dim = cv2.morphologyEx((shade < 0.86).astype(np.uint8), cv2.MORPH_OPEN, brush)
+    dark = cv2.morphologyEx((shade < 0.55).astype(np.uint8), cv2.MORPH_OPEN, brush)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(dim, 8)
+    left, top, wide, tall, area = stats.T
+    pictures = np.minimum(wide, tall) >= 4 * letter
+    pictures &= (left > 0) & (top > 0) & (left + wide < columns) & (top + tall < rows)
+    pictures &= np.bincount(labels[dark > 0], minlength=len(stats)) >= 0.05 * area
+    pictures[0] = False
+    photos = pictures[labels]
+
+    ink = ((clean < 170) | photos).astype(np.uint8)
+    for table in tables:
+        x0, y0, x1, y1 = table["box"]
+        air = round(0.5 * letter)
+        ink[max(0, round(y0 * rows) - air):round(y1 * rows) + air, max(0, round(x0 * columns) - air):round(x1 * columns) + air] = 0
+    boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
+    # A word is a label unless it stands in a row of others: that is a sentence.
+    lines = {}
+    for word, box in zip(words, boxes):
+        lines.setdefault(word[5], []).append((box, word[0]))
+    prose = np.zeros((rows, columns), np.uint8)
+    label_boxes = []
+    for line in lines.values():
+        line.sort()
+        runs = [[line[0]]]
+        for item in line[1:]:
+            if item[0][0] - runs[-1][-1][0][2] > 2 * letter:
+                runs.append([])
+            runs[-1].append(item)
+        for run in runs:
+            caption = FIGURE_CAPTION.match(run[0][1]) or (run is not runs[0] and FIGURE_CAPTION.match(runs[0][0][1]))
+            if len(run) > 3 or caption:
+                x0, y0 = (min(box[i] for box, _ in run) for i in (0, 1))
+                x1, y1 = (max(box[i] for box, _ in run) for i in (2, 3))
+                cv2.rectangle(prose, (int(x0), int(y0)), (int(x1), int(y1)), 1, -1)
+            else:
+                label_boxes += [box for box, _ in run]
+    covered = np.zeros((rows, columns), np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        cv2.rectangle(covered, (int(x0) - 2, int(y0) - 2), (int(x1) + 2, int(y1) + 2), 1, -1)
+    for (x0, y0, x1, y1), alone, *_ in formulas:
+        if not alone:
+            continue  # already among the words
+        cv2.rectangle(prose, (int(x0 * columns) - 3, int(y0 * rows) - 3), (int(x1 * columns) + 3, int(y1 * rows) + 3), 1, -1)
+
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    left, top, wide, tall, area = stats.T
+    counted = np.maximum(area, 1)
+    in_word = np.bincount(labels[covered > 0], minlength=len(stats)) / counted
+    in_prose = np.bincount(labels[prose > 0], minlength=len(stats)) / counted
+    big = (np.maximum(wide, tall) >= 2.5 * letter) & ((in_word < 0.6) | (tall > 3 * letter)) & (in_prose < 0.5)
+    rule = (tall <= 0.6 * letter + 0.03 * wide) & (wide > 8 * letter) | (wide <= 0.6 * letter + 0.03 * tall) & (tall > 12 * letter)
+    seeds = big & ~rule
+    seeds[0] = False
+    loose = (area >= 3) & (in_prose < 0.3) & ~rule
+    loose[0] = False
+    # Near neighbors melt into one figure.
+    mass = (loose[labels] & (ink > 0)).astype(np.uint8)
+    for x0, y0, x1, y1 in label_boxes:
+        cv2.rectangle(mass, (int(x0), int(y0)), (int(x1), int(y1)), 1, -1)
+    mass[prose > 0] = 0
+    reach = max(3, round(2.2 * letter)) | 1
+    near = cv2.dilate(mass, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (reach, reach)))
+    _, groups = cv2.connectedComponents(near, connectivity=8)
+    started = seeds[labels] & (mass > 0)
+    found = []
+    for group in np.unique(groups[started]):
+        inside = (groups == group) & (mass > 0)
+        ys, xs = np.nonzero(inside)
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        width, tall = x1 - x0, y1 - y0
+        start = started & inside
+        if (min(width, tall) < 4 * letter or max(width, tall) < 8 * letter
+                # Fingers and shadows come in from the side; big letters are a title.
+                or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
+                or covered[start].mean() > 0.6
+                # A frame around sentences is a definition in a box, not a drawing.
+                or prose[y0:y1, x0:x1].mean() > 0.25):
+            continue
+        labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
+                         if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
+                         prose[min(rows - 1, int((b + d) / 2)), min(columns - 1, int((a + c) / 2))]]
+        # Air around a drawing; a photograph loses its soft edge instead.
+        photo = photos[y0:y1, x0:x1].mean() > 0.5
+        pad = -round(0.15 * letter) if photo else round(0.4 * letter)
+        x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(columns, x1 + pad), min(rows, y1 + pad)
+        crop = rgb[round(y0 / scale):round(y1 / scale), round(x0 / scale):round(x1 / scale)]
+        shrink = min(1.0, FIGURE_MOST_PX / max(crop.shape[:2]))
+        size = max(1, round(crop.shape[1] * shrink)), max(1, round(crop.shape[0] * shrink))
+        crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+        if not photo:
+            # Back on white paper, colors and shaded areas kept; what shows through is not.
+            around = paper[y0 // 4:math.ceil(y1 / 4) + 1, x0 // 4:math.ceil(x1 / 4) + 1]
+            crop = cv2.divide(crop, np.maximum(cv2.resize(around, size, interpolation=cv2.INTER_LINEAR), 1), scale=280)
+        file = io.BytesIO()
+        with Image.fromarray(crop) as picture:
+            if photo:
+                picture.save(file, "JPEG", quality=88)
+            else:
+                picture.quantize(32).save(file, "PNG", optimize=True)
+        found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
+    return found
+
+
+def word_styles(rgb, view, words, tables=()):
+    """For each word "", "b", "i" or "bi", from the slant and the weight of its strokes.
+
+    Tesseract does not tell. Slanted letters stand straight once the word is sheared
+    back: then its columns are sharpest. Bold ones have more ink for the same outline.
+    The lines in the cells of `tables` get theirs as line["style"].
+    """
+    scale = min(1.0, view[3] * STYLE_LETTER_PX / view[2])
+    gray = scan_image(cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA))
+    high, wide = view[1].shape
+    cells = [line for table in tables for row in table["rows"] for cell in row for line, _ in cell["lines"]]
+    words = list(words) + [(line["text"], line["x0"] / wide, line["y0"] / high, (line["x1"] - line["x0"]) / wide,
+                            (line["y1"] - line["y0"]) / high, ("cell", number)) for number, line in enumerate(cells)]
+    rows, columns = gray.shape
+    shears = np.arange(-0.10, 0.51, 0.025)
+    measured = []
+    for text, x, y, width, height, _ in words:
+        x0, x1 = max(0, int(x * columns) - 2), min(columns, int((x + width) * columns) + 3)
+        y0, y1 = max(0, int(y * rows) - 2), min(rows, int((y + height) * rows) + 3)
+        piece = 255 - gray[y0:y1, x0:x1].astype(np.float32)
+        if min(piece.shape) < 6 or FORMULA_MARKS.search(text):
+            measured.append((0.0, 0.0, 0.0))
+            continue
+        piece[piece < 60] = 0
+        tall = piece.shape[0]
+        piece = cv2.copyMakeBorder(piece, 2, 2, tall // 2, tall // 2, cv2.BORDER_CONSTANT, value=0)
+        sharp = []
+        for shear in shears:
+            turn = np.float32([[1, shear, -shear * piece.shape[0] / 2], [0, 1, 0]])
+            profile = cv2.warpAffine(piece, turn, piece.shape[::-1]).sum(axis=0)
+            sharp.append(float(np.square(np.diff(profile)).sum()))
+        edges = np.hypot(cv2.Sobel(piece, cv2.CV_32F, 1, 0, scale=0.125), cv2.Sobel(piece, cv2.CV_32F, 0, 1, scale=0.125))
+        steep = np.percentile(edges[edges > 4], 95) if (edges > 4).any() else 1.0
+        blur = float(np.percentile(piece[piece > 0], 90) / steep) if piece.any() else 0.0
+        measured.append((float(shears[int(np.argmax(sharp))]), float(piece.sum() / max(1.0, edges.sum())), blur))
+    letters = [sum(ch.isalnum() for ch in word[0]) for word in words]
+    whole = [i for i, count in enumerate(letters) if count >= 4 and measured[i][1]]
+    if len(whole) < 20:
+        return [""] * (len(words) - len(cells))
+    usual = statistics.median(measured[i][1] for i in whole)
+    sharpness = statistics.median(measured[i][2] for i in whole)
+    slanted = [slant for slant, _, _ in measured]
+    # Out of focus every stroke looks thicker, and its edge wider with it.
+    heavy = [weight / max(0.7 * usual, usual + 0.35 * (blur - sharpness)) for _, weight, blur in measured]
+    sure = {"b": [count >= 3 and ratio >= 1.16 for count, ratio in zip(letters, heavy)],
+            # v, y and 7 lean further than italics do.
+            "i": [sum(ch.isalpha() for ch in word[0]) >= 4 and 0.13 <= slant <= 0.33 for word, slant in zip(words, slanted)]}
+    leaning = {"b": [ratio >= (1.1 if count >= 4 else 1.2) for count, ratio in zip(letters, heavy)],
+               "i": [0.13 <= slant <= 0.33 for slant in slanted]}
+    styles = [""] * len(words)
+    for kind in "bi":
+        marked = sure[kind]
+        # Too short to tell by themselves: like the words beside them.
+        for alone in (True, False):
+            beside = [(i > 0 and words[i - 1][5] == word[5] and marked[i - 1],
+                       i + 1 < len(words) and words[i + 1][5] == word[5] and marked[i + 1]) for i, word in enumerate(words)]
+            marked = [known or (any(sides) and leaning[kind][i] if alone else all(sides) and letters[i] < 4)
+                      for i, (known, sides) in enumerate(zip(marked, beside))]
+        styles = [style + kind * known for style, known in zip(styles, marked)]
+    for line, style in zip(cells, styles[len(words) - len(cells):]):
+        line["style"] = style
+    return styles[:len(words) - len(cells)]
+
+
+def word_colors(rgb, view, words, tables=()):
+    """For each word "", or the color of its ink like "2E4DB8". The lines in the cells of
+    `tables` get theirs as line["color"]."""
+    high, wide = view[1].shape
+    rows, columns = rgb.shape[:2]
+    cells = [line for table in tables for row in table["rows"] for cell in row for line, _ in cell["lines"]]
+    words = list(words) + [(line["text"], line["x0"] / wide, line["y0"] / high, (line["x1"] - line["x0"]) / wide,
+                            (line["y1"] - line["y0"]) / high, ("cell", number)) for number, line in enumerate(cells)]
+    measured = []
+    for text, x, y, width, height, _ in words:
+        piece = rgb[max(0, int(y * rows)):int((y + height) * rows) + 1, max(0, int(x * columns)):int((x + width) * columns) + 1]
+        piece = piece.reshape(-1, 3).astype(np.float32)
+        if len(piece) < 50 or not re.search(r"\w", FORMULA_MARKS.sub("", text)):
+            measured.append((0.0, 0.0))
+            continue
+        light = piece.sum(axis=1)
+        paper = np.median(piece[light >= np.percentile(light, 70)], axis=0)
+        ink = np.median(piece[light <= np.percentile(light, 6)], axis=0)
+        # Against its own paper: a yellow lamp colors both.
+        red, green, blue = np.clip(ink / np.maximum(paper, 1), 0, 1).tolist()
+        measured.append((max(red, green, blue) - min(red, green, blue), colorsys.rgb_to_hsv(red, green, blue)[0]))
+    colored = [strength >= COLORED_INK for strength, _ in measured]
+    # In the shade a color fades; the words beside it tell.
+    for step in (1, -1):
+        for i in range(len(words))[::step]:
+            j = i - step
+            if (not colored[i] and 0 <= j < len(words) and colored[j] and words[i][5] == words[j][5]
+                    and measured[i][0] > max(0.055, 0.5 * measured[j][0])
+                    and abs((measured[i][1] - measured[j][1] + 0.5) % 1 - 0.5) < 0.05):
+                colored[i] = True
+    # The same ink on every page, whatever the light: the nearest of a few.
+    colors = [min(INK_COLORS, key=lambda known: abs((360 * hue - known[0] + 180) % 360 - 180))[1] if known else ""
+              for (_, hue), known in zip(measured, colored)]
+    for line, color in zip(cells, colors[len(words) - len(cells):]):
+        line["color"] = color
+    return colors[:len(words) - len(cells)]

@@ -1,0 +1,244 @@
+def recognize_words(image, args, effective_dpi, formulas=()):
+    """The words on the page, with a mark for each formula, and which of them are in doubt.
+    Adds to the list of `formulas`."""
+    # Resize only the recognition input; the PDF's visible image is unchanged.
+    # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
+    # photos of a table of contents the big dot leaders broke its lines into
+    # garbage, and shrunken messenger photos run their letters together.
+    with image.convert("L") as gray:
+        height = letter_height(np.asarray(gray))
+    pixels, letters = None, None
+    scale = min(2.0, max(1.0, 300 / effective_dpi))
+    if height is not None and height > OCR_LETTER_PX:
+        scale = max(0.25, OCR_LETTER_PX / height)
+    size = (max(2, round(image.width * scale)), max(2, round(image.height * scale)))
+    if min(size) < 10:
+        return [], []
+    # Where the words stand that a human had better look at.
+    doubts = set()
+    with tempfile.TemporaryDirectory(prefix="paper-exorcist-ocr-") as directory:
+        # Uncompressed: Tesseract reads it right back, and PNG encoding took
+        # about as long as recognition itself.
+        path = Path(directory) / "page.pnm"
+        # Recognition must not depend on the chosen visible PDF color mode.
+        # Clean shadows before upscaling, just as --mode scan does for the image.
+        recognition = image
+        if args.ocr_preprocess == "scan" and args.mode not in ("scan", "bw"):
+            rgb = np.asarray(image.convert("RGB"))
+            recognition = Image.fromarray(even_ink(rgb, height) if height else scan_image(rgb))
+        if height is not None:
+            # Leaders are looked for at reading size: at 38 px a dot is a soft
+            # blot that melts into its neighbors and the paper's grain.
+            with recognition.convert("L") as gray:
+                pixels = np.asarray(gray)
+                if size != recognition.size:
+                    pixels = np.asarray(gray.resize(size, getattr(Image, "Resampling", Image).LANCZOS))
+                letters = height * scale
+                pixels = erase_rim(erase_leaders(pixels, letters), letters)
+            if formulas:
+                # Fractions and sums on lines of their own only confuse the page layout.
+                pixels = pixels.copy()
+                for (x0, y0, x1, y1), alone, _, _ in formulas:
+                    if alone or (y1 - y0) * size[1] > 4 * letters:
+                        pixels[int(y0 * size[1]):math.ceil(y1 * size[1]),
+                               int(x0 * size[0]):math.ceil(x1 * size[0])] = 255
+            if recognition is not image:
+                recognition.close()
+            recognition = Image.fromarray(pixels)
+        try:
+            if size == recognition.size:
+                recognition.save(path, format="PPM")
+            else:
+                with recognition.resize(size, getattr(Image, "Resampling", Image).LANCZOS) as enlarged:
+                    enlarged.save(path, format="PPM")
+        finally:
+            if recognition is not image:
+                recognition.close()
+        with image.convert("L") as gray:
+            photo = np.asarray(gray if size == gray.size else gray.resize(size, getattr(Image, "Resampling", Image).BILINEAR))
+        words, doubted, trust = [], [], []
+        for text, left, top, width, tall, line, sure in run_tesseract(path, args, args.ocr_psm, effective_dpi * scale):
+            right, bottom = min(size[0], left + width), min(size[1], top + tall)
+            if right <= left or bottom <= top:
+                continue
+            # Normalize boxes so resizing, crop, rotation, A4 fitting and margins
+            # all share the same mapping into the final page coordinates.
+            # The edge of the page, read as a word standing on its side.
+            if letters and len(text) > 1 and tall > max(3 * letters, 2 * width):
+                continue
+            # Evening out the ink can turn the shade of a crease into '(o'. The palest real
+            # words are 0.2 darker than their paper; there is nothing under these.
+            spot = np.percentile(photo[top:bottom, left:right], (2, 85))
+            if text != "|" and spot[0] > 0.9 * spot[1]:
+                continue
+            # Smudges and wood grain come back as a letter or two that Tesseract itself
+            # doubts. A real word among them gets a second look below.
+            crumb = sure < 45 and DOUBTFUL_CRUMB.fullmatch(text) and text not in BULLETS
+            # No word starts right behind a closing quote: 12"den is 12'den.
+            text = re.sub(r"(?<=[\d)])[\"”](?=[a-zçğıöşü]{2})", "’", text)
+            (doubted if crumb else words).append((text, left / size[0], top / size[1], (right - left) / size[0],
+                                                  (bottom - top) / size[1], line))
+            if not crumb:
+                trust.append(sure)
+        if pixels is not None:
+            doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
+            words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
+            words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
+            again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
+            words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
+                abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
+    if args.formulas and args.docx:
+        # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
+        boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
+                  (y + height) * image.height, False)
+                 for text, x, y, width, height, _ in words if FORMULA_LIKE.match(text) and not any(
+                     x0 < x + width and x < x1 and y0 < y + height / 2 < y1 for (x0, y0, x1, y1), *_ in formulas)]
+        if boxes:
+            formulas += [found for found in page_formulas(np.asarray(image.convert("RGB")), args, boxes)
+                         if FORMULA_CALL.fullmatch(re.sub(r"\\math[a-z]+|[\s{}]", "", found[2]))]
+    if formulas:
+        letters = letters or 0.012 * size[1]
+        words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
+    # Read without a doubt elsewhere on the page, a word is a word.
+    clear = {word[0].strip(".,;:()“”").lower() for word in words if word[1:3] not in doubts}
+    doubts -= {word[1:3] for word in words if len(word[0]) > 1 and word[0].strip(".,;:()“”").lower() in clear}
+    return words, [word[1:3] in doubts and bool(re.search(r"\w", FORMULA_MARKS.sub("", word[0]))) for word in words]
+
+
+def draw_ocr_layer(pdf, words, args, origin_x, origin_y, image_width, image_height):
+    ascent, descent = pdfmetrics.getAscentDescent(args.ocr_font)
+    lines = {}
+    for word in words:
+        lines.setdefault(word[5], []).append(word)
+    for line in lines.values():
+        # Glyph boxes have different heights (capitals, descenders, punctuation).
+        # A shared baseline prevents PDF readers from reordering one sentence
+        # into several rows when copying text from a slightly curved book page.
+        line_height = float(np.median([word[4] for word in line])) * image_height
+        font_size = max(1.0, line_height * 1000 / (ascent - descent))
+        bottom = float(np.median([word[2] + word[4] for word in line]))
+        baseline = origin_y + image_height * (1 - bottom) - descent * font_size / 1000
+        text = pdf.beginText()
+        text.setFont(args.ocr_font, font_size)
+        text.setTextRenderMode(3)  # Invisible glyphs remain searchable/selectable.
+        for word, left, top, width, height, _ in line:
+            text_width = pdfmetrics.stringWidth(word, args.ocr_font, font_size)
+            if text_width <= 0:
+                continue
+            text.setTextOrigin(origin_x + left * image_width, baseline)
+            text.setHorizScale(100 * width * image_width / text_width)
+            text.textOut(word + " ")
+        pdf.drawText(text)
+
+
+def page_layout(image, args):
+    margin = args.margin_mm * 72 / 25.4
+    if args.paper == "image":
+        page_w = image.width * 72 / args.dpi + 2 * margin
+        page_h = image.height * 72 / args.dpi + 2 * margin
+    else:
+        page_w, page_h = A4 if args.paper == "a4" else LETTER
+        if image.width > image.height:
+            page_w, page_h = page_h, page_w
+    content_w, content_h = page_w - 2 * margin, page_h - 2 * margin
+    if min(content_w, content_h) <= 0:
+        raise ValueError(say("The margin is too large for the page."))
+    factor = min(content_w / image.width, content_h / image.height)
+    width, height = image.width * factor, image.height * factor
+    # Page size, image box (x, y, width, height) and the effective DPI for OCR.
+    return (page_w, page_h), ((page_w - width) / 2, (page_h - height) / 2, width, height), 72 / factor
+
+
+def render_page(index, path, label, args):
+    """Everything per page except PDF drawing; safe to run in a worker process."""
+    messages = []
+    try:
+        images, doubtful = process_page(index, path, label, args, messages)
+        try:
+            layouts = [page_layout(image, args) for image in images]
+            words = [None] * len(images)
+            formulas = [()] * len(images)
+            figures = [()] * len(images)
+            tables = [()] * len(images)
+            styles = [()] * len(images)
+            if args.ocr:
+                if args.formulas:
+                    formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
+                words, doubts = zip(*(recognize_words(image, args, layout[2], found)
+                                      for image, layout, found in zip(images, layouts, formulas)))
+                messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
+                                    count=" + ".join(str(len(found)) for found in words))
+                                if any(words)
+                                else say("Warning: OCR found no readable text on this page."))
+                if args.docx:
+                    colors = [np.asarray(image.convert("RGB")) for image in images]
+                    views = [reading_view(rgb) for rgb in colors]
+                    tables = []
+                    for rgb, view, found, equations, layout in zip(colors, views, words, formulas, layouts):
+                        # Only a page with something like a table needs to know this early.
+                        early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
+                        tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
+                                                  lambda number, early=early: "b" in early()[number]) if view else ())
+                    if any(tables):
+                        messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
+                    styles = [word_styles(rgb, *page) if page[0] else [""] * len(page[1])
+                              for rgb, *page in zip(colors, views, words, tables)]
+                    inks = [word_colors(rgb, *page) if page[0] else [""] * len(page[1])
+                            for rgb, *page in zip(colors, views, words, tables)]
+                    # 'b?#2B4082': bold, doubtful, blue.
+                    styles = [[style + "?" * doubt + ("#" + ink if ink else "") for style, doubt, ink in zip(*page)]
+                              for page in zip(styles, doubts, inks)]
+                if args.figures:
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
+                    if any(figures):
+                        messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
+                read = [confidence for found in formulas for *_, confidence in found]
+                if read:
+                    messages.append(say("Formulas: {count} turned into equations", count=len(read)))
+                    unsure = sum(confidence < FORMULA_DOUBT for confidence in read)
+                    if unsure:
+                        messages[-1] += say("; {count} of them unsure, marked yellow", count=unsure)
+        except BaseException:
+            for image in images:
+                image.close()
+            raise
+    except Exception as exc:
+        # OpenCV/Pillow errors may not survive pickling back to the parent.
+        raise ValueError(str(exc) or type(exc).__name__) from None
+    source_format = "JPEG" if path.suffix.lower() in HEIF_SUFFIXES else IMAGE_FORMATS[path.suffix.lower()]
+    return list(zip(images, words, layouts, formulas, figures, tables, styles)), source_format, messages, doubtful
+
+
+def add_bookmarks(pdf, paragraphs, layout, page, level):
+    """Bookmark the headings on the page about to be drawn. `level` is that of the last one."""
+    _, (_, origin_y, _, height), _ = layout
+    for number, paragraph in enumerate(paragraphs):
+        title = heading_title(paragraph) if paragraph["heading"] else ""
+        if title:
+            # A level further down than the last one at most: PDF allows no gaps.
+            level = min(paragraph["heading"] - 1, level + 1)
+            pdf.bookmarkPage(f"{page}-{number}", fit="XYZ", left=0, top=origin_y + height * (1 - paragraph["box"][1]) + 12, zoom=0)
+            pdf.addOutlineEntry(title, f"{page}-{number}", level)
+    return level
+
+
+def as_jpeg(image, source_format, args):
+    return image.mode != "1" and (args.compression == "jpeg" or (args.compression == "auto" and source_format == "JPEG"))
+
+
+def draw_page(pdf, image, words, layout, source_format, args):
+    (page_w, page_h), (origin_x, origin_y, width, height), _ = layout
+    pdf.setPageSize((page_w, page_h))
+    if isinstance(image, Path):
+        reader = ImageReader(str(image))  # from a book: compressed already
+    elif as_jpeg(image, source_format, args):
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=args.jpeg_quality, optimize=True)
+        buffer.seek(0)
+        reader = ImageReader(buffer)
+    else:
+        reader = ImageReader(image)
+    pdf.drawImage(reader, origin_x, origin_y, width=width, height=height)
+    if words:
+        draw_ocr_layer(pdf, words, args, origin_x, origin_y, width, height)
+    pdf.showPage()

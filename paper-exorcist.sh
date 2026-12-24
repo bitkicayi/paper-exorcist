@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Ubuntu 22.04: Bash entry point with an embedded Python image-processing engine.
+# Put together from src/ by `make build`: change it there, not here.
 set -euo pipefail
 
 python_bin="${PAPER_EXORCIST_PYTHON:-/usr/bin/python3}"
@@ -132,6 +133,7 @@ def interface_language():
 
 
 LANGUAGE = interface_language()
+
 
 # English is the source text; this is what the Turkish locale reads instead.
 TURKISH = {
@@ -1848,6 +1850,14 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
             continue
         found.append((text, x / columns, y / rows, width / columns, height / rows, (OVERLOOKED, str(i), "0", "0")))
     return found
+
+
+# What Tesseract takes for one another.
+LOOKALIKE_LETTERS = str.maketrans("ıI1¢gG60", "iiicccoo")
+# Not Turkish as it is spelled: 'gösterildıgı', 'ıkemiz', 'elemani', 'özdeşligi'. The vowels
+# of a word go together, and between two of them stands a ğ.
+ODD_TURKISH = re.compile(r"[eiöü][^\Waeıioöuü]+ı|ı(?![^\Waeıioöuü]*(?:ken|evi))[^\Waeıioöuü]+(?!i$)[eiöü]|a[^\Waeıioöuüklf]{1,2}i$|[aeıioöuü]g[ıiuü]$")
+ODD_BUT_RIGHT = set("ınternet yani hani dahi hali mali bari fani tabi tabii asgari".split())
 
 
 def letter_shapes(text):
@@ -3932,11 +3942,6 @@ FORMULA_MARK = 0xE000
 FORMULA_MARKS = re.compile("([\ue000-\uf8ff])")
 FORMULA_LIKE = re.compile(r"\(?[A-Za-z]\([^\s()]{1,3}\)(?:\W|$)")
 FORMULA_CALL = re.compile(r"[A-Za-z]\([\w,+-]{1,7}\)")
-LOOKALIKE_LETTERS = str.maketrans("ıI1¢gG60", "iiicccoo")
-# Not Turkish as it is spelled: 'gösterildıgı', 'ıkemiz', 'elemani', 'özdeşligi'. The vowels
-# of a word go together, and between two of them stands a ğ.
-ODD_TURKISH = re.compile(r"[eiöü][^\Waeıioöuü]+ı|ı(?![^\Waeıioöuü]*(?:ken|evi))[^\Waeıioöuü]+(?!i$)[eiöü]|a[^\Waeıioöuüklf]{1,2}i$|[aeıioöuü]g[ıiuü]$")
-ODD_BUT_RIGHT = set("ınternet yani hani dahi hali mali bari fani tabi tabii asgari".split())
 TURKISH_ENDING = re.compile(r"(?:n?[ıiuü]n|y[ıiuü]|[dt][ıiuü]r|[dt][ae]n|ye|n[dt][ae]n?)[.,;:)]*")
 
 LATEX_SYMBOLS = dict(pair.split(":", 1) for pair in (

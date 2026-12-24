@@ -265,7 +265,10 @@ this is still a coffee-powered script, not a resurrection service.
 
 ## poking the machine
 
+`paper-exorcist.sh` is one file, so that you can download it and run it. nobody should have to edit it like that: the source is in `src/`, cut by topic, and `make build` puts it together. change a file there, not the script; a test complains if the two disagree.
+
 ```bash
+make build  # src/ → paper-exorcist.sh
 make test   # fakes phone photos, runs the real script, reads the pdf back
 make lint   # shellcheck + pyflakes on the python hiding in the heredoc
 make demo   # redraws docs/demo.jpg and docs/demo.gif
