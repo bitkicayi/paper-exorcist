@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Nautilus script: select photos, right-click, Scripts → Exorcise to PDF.
-# Installed twice by `make install-nautilus`; the "(scan)" copy also evicts shadows.
+# Installed three times by `make install-nautilus`; the "(scan)" copy also evicts
+# shadows, and the "Word" copy makes an editable document.
 set -uo pipefail
 
 exorcist="${PAPER_EXORCIST:-$(command -v paper-exorcist || echo "$HOME/.local/bin/paper-exorcist")}"
@@ -42,8 +43,8 @@ else
     inputs=("$@")
 fi
 if [ "${#inputs[@]}" -eq 0 ]; then
-    complain "$(say "önce fotoğraf, zip ya da klasör seçin. boşluğu pdf'e çeviremiyorum; denedim." \
-        "select photos, a zip or a folder first. i can't turn nothing into a pdf; i tried.")"
+    complain "$(say "önce fotoğraf, zip ya da klasör seçin. boşluktan belge yapamıyorum; denedim." \
+        "select photos, a zip or a folder first. i can't make a document out of nothing; i tried.")"
     exit 1
 fi
 if [ ! -x "$exorcist" ]; then
@@ -53,11 +54,13 @@ if [ ! -x "$exorcist" ]; then
 fi
 
 options=(--keep-going --rotate auto)
+kind="pdf"
 case "$(basename -- "$0")" in
     *scan*) options+=(--mode scan) ;;
+    *Word*) kind="docx" ;;
 esac
 
-# One input names the pdf after itself; several get a timestamp. Never overwrite.
+# One input names the result after itself; several get a timestamp. Never overwrite.
 directory="$(cd -- "$(dirname -- "${inputs[0]}")" && pwd)"
 if [ "${#inputs[@]}" -eq 1 ]; then
     name="$(basename -- "${inputs[0]}")"
@@ -65,10 +68,10 @@ if [ "${#inputs[@]}" -eq 1 ]; then
 else
     name="exorcised-$(date +%Y%m%d-%H%M%S)"
 fi
-output="$directory/$name.pdf"
+output="$directory/$name.$kind"
 number=2
 while [ -e "$output" ]; do
-    output="$directory/$name ($number).pdf"
+    output="$directory/$name ($number).$kind"
     number=$((number + 1))
 done
 
@@ -81,6 +84,7 @@ progress() {
     local step="" last="" starting evicting
     starting="$(say "[başlıyor]" "[starting]")"
     evicting="$(say "gölgeler tahliye ediliyor..." "evicting the shadows...")"
+    [ "$kind" = "docx" ] && evicting="$(say "sözcükler dikdörtgenden çıkarılıyor..." "leading the words out of the rectangle...")"
     while kill -0 "$pid" 2>/dev/null; do
         step="$(grep -o '^\[[0-9]*/[0-9]*\]' "$log" | tail -n 1)"
         if [ -n "$step" ] && [ "$step" != "$last" ]; then
@@ -110,7 +114,13 @@ doubt="$(grep -m 1 -E '^(Warning: [0-9]+ of [0-9]+ photos|Uyarı: [0-9]+ fotoğr
 doubt="${doubt:+$'\n'$doubt}"
 
 case "$status" in
-    0) tell "$(basename -- "$output") $(say "hazır. gölgeler tahliye edildi." "is ready. shadows evicted.")$doubt" ;;
+    0)
+        if [ "$kind" = "docx" ]; then
+            tell "$(basename -- "$output") $(say "hazır. okuyup düzeltmeden kimseye güvenmeyin." "is ready. trust nobody before proofreading.")$doubt"
+        else
+            tell "$(basename -- "$output") $(say "hazır. gölgeler tahliye edildi." "is ready. shadows evicted.")$doubt"
+        fi
+        ;;
     2) tell "$(basename -- "$output") $(say "hazır, ama bazı sayfalar direndi. ayrıntılar:" \
         "is ready, but some pages resisted. details:") $log$doubt" ;;
     130 | 143) tell "$(say "iptal edildi. kağıt hâlâ perili." "cancelled. the paper is still haunted.")" ;;

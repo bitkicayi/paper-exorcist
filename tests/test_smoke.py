@@ -297,6 +297,7 @@ class PaperExorcistTest(unittest.TestCase):
                     "share/man/tr/man1/paper-exorcist.1",
                     "share/nautilus/scripts/Exorcise to PDF",
                     "share/nautilus/scripts/Exorcise to PDF (scan)",
+                    "share/nautilus/scripts/Exorcise to Word",
                 ])
         self.assertEqual([p for p in prefix.rglob("*") if p.is_file()], [])
         self.assertEqual([p.name for p in menu.iterdir()], ["Exorcise to PDF"])
@@ -1311,6 +1312,17 @@ class PaperExorcistTest(unittest.TestCase):
         result, _ = self.nautilus(photos / "receipt.jpg", self.photo)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(page_count(next(photos.glob("exorcised-*.pdf"))), 2)
+
+    def test_nautilus_word_variant_makes_a_document(self):
+        photos = self.work / "photos"
+        photos.mkdir()
+        shutil.copy(self.photo, photos / "letter.jpg")
+        for expected in ("letter.docx", "letter (2).docx"):
+            result, calls = self.nautilus(photos / "letter.jpg", script="Exorcise to Word")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"paper-exorcist {expected} hazır", calls)
+            with zipfile.ZipFile(photos / expected) as archive:
+                self.assertIn("haunted rectangle", archive.read("word/document.xml").decode())
 
     def test_nautilus_scan_variant_makes_grayscale_pages(self):
         result, _ = self.nautilus(self.photo, script="Exorcise to PDF (scan)")

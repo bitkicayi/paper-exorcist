@@ -6,7 +6,8 @@ COMPLETION := $(DESTDIR)$(PREFIX)/share/bash-completion/completions/paper-exorci
 # Everything follows PREFIX, so a trial `make install PREFIX=/tmp/x` never touches
 # the real menu. Files reads ~/.local/share/nautilus/scripts, the default here.
 NAUTILUS_DIR ?= $(PREFIX)/share/nautilus/scripts
-NAUTILUS_SCRIPTS := "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF" "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF (scan)"
+NAUTILUS_SCRIPTS := "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF" "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF (scan)" \
+	"$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to Word"
 
 # Optional, about 250 MB: two neural networks that find formulas and read them, and
 # the runtime they need, kept in a folder of their own. Pinned and checked, because
@@ -26,7 +27,7 @@ install:
 	install -Dm644 completion/paper-exorcist.bash $(COMPLETION)
 	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo "note: $(PREFIX)/bin is not in PATH yet";; esac
 
-# Right-click menu in Files: Scripts → Exorcise to PDF / Exorcise to PDF (scan).
+# Right-click menu in Files: Scripts → Exorcise to PDF / Exorcise to PDF (scan) / Exorcise to Word.
 install-nautilus: install
 	for script in $(NAUTILUS_SCRIPTS); do install -Dm755 nautilus/exorcise-to-pdf "$$script"; done
 

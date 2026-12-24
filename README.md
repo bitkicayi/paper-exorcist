@@ -38,11 +38,11 @@ make install-nautilus
 ```
 
 select photos, a zip or a folder in Files, right-click, **Scripts → Exorcise to PDF**.
-the **(scan)** one also evicts the shadows. a progress bar keeps you company, a notification tells you when it's over.
+the **(scan)** one also evicts the shadows, and **Exorcise to Word** makes an editable document. a progress bar keeps you company, a notification tells you when it's over.
 
-the pdf lands next to what you picked: one photo is named after itself, several get a timestamp, and nothing gets overwritten.
+the result lands next to what you picked: one photo is named after itself, several get a timestamp, and nothing gets overwritten.
 it turns sideways pages upright and skips the cursed ones. if things go badly, the error and the full log (`~/.cache/paper-exorcist/last-run.log`) come to you.
-closing the progress bar cancels the ritual cleanly. no half-born pdfs.
+closing the progress bar cancels the ritual cleanly. no half-born documents.
 
 ## feed it rectangles
 
