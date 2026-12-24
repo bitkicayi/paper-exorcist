@@ -768,6 +768,87 @@ class PaperExorcistTest(unittest.TestCase):
         positions = [text.index(f"number {n} speaking") for n in (1, 2, 10)]
         self.assertEqual(positions, sorted(positions))
 
+    def book_words(self, output):
+        """The first word of every page of a DOCX made from pages that say 'Word, ...'."""
+        with zipfile.ZipFile(output) as archive:
+            text = "".join(ElementTree.fromstring(archive.read("word/document.xml")).itertext())
+        return re.findall(r"(\w+), said the page", text)
+
+    def test_a_book_goes_on_grows_and_forgets_nothing(self):
+        photos, more, book, output = (self.work / name for name in ("photos", "more", "book", "story.docx"))
+        photos.mkdir()
+        more.mkdir()
+
+        def page(path, word):
+            make_page([f"{word}, said the page, and nothing", "else happened until the evening."], size=(800, 600)).save(path)
+
+        def run(*args, expect=0):
+            return self.run_script("--no-auto-crop", "--ocr-lang", "eng", "--book", book, "-f", "-o", output, *args, expect=expect)
+
+        page(photos / "p1.png", "Apple")
+        page(photos / "p3.png", "Cherry")
+        (photos / "p4.png").write_bytes(b"no picture at all")
+        # It breaks at the third photo; what was read by then is safe.
+        self.assertIn("0 fotoğraf daha önce okunmuş, 3 fotoğraf", run("-j", 1, photos, expect=1).stderr)
+        self.assertFalse(output.exists())
+        (photos / "p4.png").unlink()
+        self.assertIn("2 fotoğraf daha önce okunmuş, 0 fotoğraf", run(photos).stderr)
+        self.assertEqual(self.book_words(output), ["Apple", "Cherry"])
+        # The very same document as without a book.
+        kept = output.read_bytes()
+        self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-f", "-o", output, photos)
+        self.assertEqual(output.read_bytes(), kept)
+        # A photo between two others, then a second folder: only the new ones are read.
+        page(photos / "p2.png", "Banana")
+        self.assertIn("2 fotoğraf daha önce okunmuş, 1 fotoğraf", run(photos).stderr)
+        page(more / "a.png", "Damson")
+        self.assertIn("0 fotoğraf daha önce okunmuş, 1 fotoğraf", run(more).stderr)
+        self.assertEqual(self.book_words(output), ["Apple", "Banana", "Cherry", "Damson"])
+        # Known by its content: a renamed folder changes nothing.
+        photos = photos.rename(self.work / "renamed")
+        self.assertIn("3 fotoğraf daha önce okunmuş, 0 fotoğraf", run(photos).stderr)
+        # A better photo under the same name takes the old one's place.
+        page(photos / "p2.png", "Blueberry")
+        self.assertIn("2 fotoğraf daha önce okunmuş, 1 fotoğraf", run(photos).stderr)
+        self.assertEqual(self.book_words(output), ["Apple", "Blueberry", "Cherry", "Damson"])
+        self.assertEqual(len(list((book / "pages").glob("p2-*.json"))), 1)
+        # Without its photo a page leaves the document, but not the book.
+        away = (photos / "p1.png").rename(self.work / "p1.png")
+        self.assertIn("belgeden çıkarıldı: p1.png", run(photos).stderr)
+        self.assertEqual(self.book_words(output), ["Blueberry", "Cherry", "Damson"])
+        away.rename(photos / "p1.png")
+        self.assertIn("3 fotoğraf daha önce okunmuş, 0 fotoğraf", run(photos).stderr)
+        self.assertEqual(self.book_words(output), ["Apple", "Blueberry", "Cherry", "Damson"])
+        # What was read stays read, unless asked.
+        self.assertIn("1 fotoğraf başka seçeneklerle", run("--mode", "scan", photos / "p3.png").stderr)
+        self.assertIn("[1/1]", run("--mode", "scan", "--reread", photos / "p3.png").stderr)
+        self.assertNotIn("başka seçeneklerle", run("--mode", "scan", photos / "p3.png").stderr)
+        # No photos: the book alone, as a PDF this time.
+        pdf = self.work / "story.pdf"
+        self.run_script("--book", book, "-o", pdf)
+        text = page_text(pdf)
+        places = [text.index(word) for word in ("Apple", "Blueberry", "Cherry", "Damson")]
+        self.assertEqual((page_count(pdf), places), (4, sorted(places)))
+        # Never into a folder that holds something else.
+        self.assertIn("Kitap klasörü değil", self.run_script("--book", photos, "-o", pdf, "-f", photos, expect=1).stderr)
+        self.assertEqual(sorted(path.name for path in photos.iterdir()), ["p1.png", "p2.png", "p3.png"])
+        self.run_script("-o", pdf, expect=2)
+        self.run_script("--reread", "-o", pdf, photos, expect=2)
+        self.run_script("--no-ocr", "--book", book, "-o", pdf, photos, expect=2)
+
+    def test_new_pages_find_their_place_in_a_book(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        pages = {letter: {"name": letter} for letter in "abcdefxyz"}
+
+        def merged(known, given):
+            return "".join(page["name"] for page in engine["merged_order"](*([pages[letter] for letter in part] for part in (known, given))))
+
+        for known, given, expected in (("", "abc", "abc"), ("abc", "abc", "abc"), ("abc", "xyz", "abcxyz"), ("abc", "axbc", "axbc"),
+                                       ("abc", "xabcy", "xabcy"), ("abcd", "xyc", "abxycd"), ("abcd", "dxb", "adxcb"), ("abc", "bxy", "abxyc")):
+            with self.subTest(known=known, given=given):
+                self.assertEqual(merged(known, given), expected)
+
     def test_refuses_to_overwrite_without_force(self):
         output = self.work / "out.pdf"
         self.run_script("--no-ocr", "-o", output, self.photo)

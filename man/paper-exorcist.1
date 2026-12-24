@@ -6,7 +6,7 @@ paper-exorcist \- turn photos of paper into one clean, searchable PDF
 .SH SYNOPSIS
 .B paper-exorcist
 .RI [ options ]
-.IR image | zip | folder " ..."
+.RI [ image | zip | folder " ...]"
 .SH DESCRIPTION
 Your phone offered a haunted rectangle; this offers a PDF.
 .B paper-exorcist
@@ -60,6 +60,23 @@ in the current folder; several inputs need it.
 .TP
 .BR \-f ", " \-\-force
 Overwrite an existing PDF.
+.TP
+.BI \-\-book " DIR"
+Keep every page in this folder as soon as it is read.
+The same command again goes on after a stop and reads only photos that are new
+or changed; photos are known by their content, not by their name.
+A changed photo under the same name replaces its page, a new one follows the
+photo it comes after, and photos from another folder go to the end.
+A page whose photo is gone from a folder given again leaves the document, but
+not the book.
+Without any photos, the output is made from the book alone, as PDF or
+.IR .docx .
+Pages keep the options they were read with.
+.TP
+.B \-\-reread
+With
+.BR \-\-book ,
+read the given photos again even if nothing changed, with the options given now.
 .TP
 .BR \-\-paper " {" a4 | letter | image }
 Page size.

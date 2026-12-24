@@ -83,6 +83,9 @@ paper-exorcist -o notes.docx photos.zip
 # an open book, two pages per photo: cut at the gutter
 paper-exorcist --split --mode scan -o book.pdf spreads.zip
 
+# a whole book, over weeks: stop, go on, add pages, it reads each photo once
+paper-exorcist --book math -o math.docx ./photos
+
 # a folder, including its basement
 paper-exorcist --recursive --mode scan -o document.pdf ./photos
 
@@ -109,6 +112,25 @@ existing output? add `--force`. failed detection keeps the full image; `--strict
 
 it speaks english, or turkish when your locale is turkish: messages, `--help` and the man page alike.
 `PAPER_EXORCIST_LANG=tr` or `PAPER_EXORCIST_LANG=en` overrules the locale. the paper doesn't mind either way.
+
+## a whole book
+
+900 photos take hours. laptops close, batteries die, and next week there are 50 more pages.
+
+```bash
+paper-exorcist --book math -o math.docx ./photos      # first evening
+paper-exorcist --book math -f -o math.docx ./photos   # again: goes on, or reads only what is new
+paper-exorcist --book math -o math.pdf                # no photos at all: the same book as a pdf
+```
+
+`math/` keeps every page the moment it has been read, about 2 mb each. run the same command again and only new or changed photos are read; the rest comes out of the folder: 600 pages make a `.docx` in eight seconds and a pdf in a minute and a half.
+
+- a photo is known by its content, so renaming or moving the folder costs nothing.
+- a better photo under the old name replaces the page. a new photo lands after the one it follows in its folder; another folder goes to the end.
+- delete a photo and give its folder again, and the page leaves the document. it stays in the book, in case you change your mind.
+- a page keeps the options it was read with. `--reread --crop 120,80,1000,1400 IMG_7.HEIC` reads that one again.
+
+`-f` replaces the document, so don't edit the only copy of `math.docx` in word and then run it again.
 
 ## ocr
 

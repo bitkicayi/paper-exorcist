@@ -12,7 +12,7 @@ _paper_exorcist() {
             _filedir '@(pdf|docx)'
             return
             ;;
-        --debug-dir)
+        --debug-dir | --book)
             _filedir -d
             return
             ;;
@@ -58,7 +58,7 @@ _paper_exorcist() {
 
     if [[ $cur == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W "-h --help -o --output -r --recursive -f --force
-            -j --jobs -k --keep-going --debug-dir --crop --no-auto-crop --strict --split --no-dewarp --min-area
+            -j --jobs -k --keep-going --book --reread --debug-dir --crop --no-auto-crop --strict --split --no-dewarp --min-area
             --mode --compression --jpeg-quality --rotate --paper --dpi --margin-mm
             --zip-max-mb --zip-max-files --ocr --no-ocr --ocr-lang --ocr-psm
             --ocr-preprocess --ocr-timeout --no-formulas --no-figures --version" -- "$cur")

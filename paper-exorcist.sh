@@ -18,8 +18,10 @@ import collections
 import concurrent.futures
 import contextlib
 import csv
+import fcntl
 import functools
 import gc
+import hashlib
 import importlib.util
 import io
 import itertools
@@ -38,7 +40,7 @@ import tempfile
 import unicodedata
 import warnings
 import zipfile
-from xml.sax.saxutils import escape as xml_escape
+from xml.sax.saxutils import escape as xml_escape, unescape as xml_unescape
 
 VERSION = "1.8.0"
 IMAGE_FORMATS = {
@@ -112,8 +114,8 @@ TURKISH = {
         "Eksik Python bağımlılığı: {error}.\nKurulum: sudo apt install python3-opencv python3-pil python3-reportlab\nÖzel Python ortamı kullanıyorsanız PAPER_EXORCIST_PYTHON değişkenini kontrol edin.",
     "Crop must look like X,Y,WIDTH,HEIGHT; X/Y >= 0, width/height >= 2.":
         "Kırpma X,Y,GENİŞLİK,YÜKSEKLİK biçiminde olmalı; X/Y >= 0, genişlik/yükseklik >= 2.",
-    "examples:\n  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n  paper-exorcist --mode scan -o book.pdf pages.zip\n  paper-exorcist --rotate auto -k -o all.pdf ./photos\n  paper-exorcist -o notes.docx pages.zip       editable text, no photos\n\nexit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n130 cancelled.\nlanguage: turkish when the locale is turkish; PAPER_EXORCIST_LANG=en or tr\ndecides instead.\nmore: man paper-exorcist":
-        "örnekler:\n  paper-exorcist foto.jpg                      tek fotoğraf, tek pdf: foto.pdf\n  paper-exorcist --mode scan -o kitap.pdf sayfalar.zip\n  paper-exorcist --rotate auto -k -o hepsi.pdf ./fotograflar\n  paper-exorcist -o notlar.docx sayfalar.zip   düzenlenebilir metin, fotoğrafsız\n\nçıkış kodu: 0 tamam, 1 hata, 2 tamam ama sayfa atlandı (--keep-going),\n130 iptal.\ndil: yerel ayar Türkçeyse Türkçe; PAPER_EXORCIST_LANG=en veya tr ile\nseçilebilir.\nayrıntılar: man paper-exorcist",
+    "examples:\n  paper-exorcist photo.jpg                     one photo, one pdf: photo.pdf\n  paper-exorcist --mode scan -o book.pdf pages.zip\n  paper-exorcist --rotate auto -k -o all.pdf ./photos\n  paper-exorcist -o notes.docx pages.zip       editable text, no photos\n  paper-exorcist --book math -o math.docx ./photos   stop, go on, add pages\n\nexit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n130 cancelled.\nlanguage: turkish when the locale is turkish; PAPER_EXORCIST_LANG=en or tr\ndecides instead.\nmore: man paper-exorcist":
+        "örnekler:\n  paper-exorcist foto.jpg                      tek fotoğraf, tek pdf: foto.pdf\n  paper-exorcist --mode scan -o kitap.pdf sayfalar.zip\n  paper-exorcist --rotate auto -k -o hepsi.pdf ./fotograflar\n  paper-exorcist -o notlar.docx sayfalar.zip   düzenlenebilir metin, fotoğrafsız\n  paper-exorcist --book mat -o mat.docx ./fotograflar   dur, sürdür, sayfa ekle\n\nçıkış kodu: 0 tamam, 1 hata, 2 tamam ama sayfa atlandı (--keep-going),\n130 iptal.\ndil: yerel ayar Türkçeyse Türkçe; PAPER_EXORCIST_LANG=en veya tr ile\nseçilebilir.\nayrıntılar: man paper-exorcist",
     "Crop document photos, fix their perspective, add searchable text\nand bind them into one PDF, or retype their text into an editable DOCX.":
         "Belge fotoğraflarını kırp, perspektiflerini düzelt, aranabilir metin\nekle ve tek PDF'te topla, ya da metinlerini düzenlenebilir bir DOCX'e dök.",
     "Photos, ZIP archives or folders, in page order":
@@ -314,6 +316,34 @@ TURKISH = {
         "Hazır: {path} ({count} sayfa)",
     "Warning: {count} items skipped: {items}":
         "Uyarı: {count} öğe atlandı: {items}",
+    "Keep every page read in this folder: go on after a stop, add photos later":
+        "Okunan her sayfayı bu klasörde sakla: yarıda kalırsa sürdür, sonradan fotoğraf ekle",
+    "With --book: read these photos again, even if nothing changed":
+        "--book ile: değişmemiş olsalar da bu fotoğrafları yeniden oku",
+    "Give at least one photo, ZIP archive or folder.":
+        "En az bir fotoğraf, ZIP arşivi veya klasör verin.",
+    "--reread needs --book and the photos to read again.":
+        "--reread için --book ve yeniden okunacak fotoğraflar gerekir.",
+    "--book keeps what was read, so it needs OCR: drop --no-ocr.":
+        "--book okunanı saklar, bu yüzden OCR gerekir: --no-ocr'ı kaldırın.",
+    "The pages read so far are safe in {path}; the same command goes on from there.":
+        "Şimdiye dek okunan sayfalar {path} içinde duruyor; aynı komut kaldığı yerden sürdürür.",
+    "Not a book, and not empty: {path}. Give --book a folder of its own.":
+        "Kitap klasörü değil ve boş da değil: {path}. --book için ayrı bir klasör verin.",
+    "Another run is working on this book: {path}":
+        "Bu kitap üzerinde başka bir işlem çalışıyor: {path}",
+    "The book is damaged: {path}":
+        "Kitap kaydı bozuk: {path}",
+    "The book comes from another version of paper-exorcist: {path}":
+        "Kitap başka bir paper-exorcist sürümünden: {path}",
+    "The same photo twice, used once: {label}":
+        "Aynı fotoğraf iki kez verildi, bir kez kullanıldı: {label}",
+    "Book: {known} photos read before, {new} to read":
+        "Kitap: {known} fotoğraf daha önce okunmuş, {new} fotoğraf okunacak",
+    "Note: {count} photos were read with other options and stay as they are; --reread reads them again.":
+        "Not: {count} fotoğraf başka seçeneklerle okunmuştu, olduğu gibi kalıyor; --reread yeniden okur.",
+    "Left out, their photos are gone: {items}":
+        "Fotoğrafı artık olmadığı için belgeden çıkarıldı: {items}",
     "\nCancelled.":
         "\nİşlem iptal edildi.",
     "Error: {error}":
@@ -357,6 +387,7 @@ EPILOG = (
     "  paper-exorcist --mode scan -o book.pdf pages.zip\n"
     "  paper-exorcist --rotate auto -k -o all.pdf ./photos\n"
     "  paper-exorcist -o notes.docx pages.zip       editable text, no photos\n"
+    "  paper-exorcist --book math -o math.docx ./photos   stop, go on, add pages\n"
     "\n"
     "exit status: 0 done, 1 error, 2 done but pages were skipped (--keep-going),\n"
     "130 cancelled.\n"
@@ -440,7 +471,7 @@ def arguments():
         epilog=say(EPILOG),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("inputs", nargs="+", metavar=say("IMAGE_ZIP_DIR"),
+    parser.add_argument("inputs", nargs="*", metavar=say("IMAGE_ZIP_DIR"),
                         help=say("Photos, ZIP archives or folders, in page order"))
     parser.add_argument("-o", "--output", metavar=say("FILE"),
                         help=say("Output PDF, or .docx for editable text; for a single input defaults to INPUT_NAME.pdf here"))
@@ -450,6 +481,10 @@ def arguments():
                         help=say("Pages processed at once (default: cores, at most 4)"))
     parser.add_argument("-k", "--keep-going", action="store_true",
                         help=say("Skip pages that fail and build the PDF from the rest (exit status 2)"))
+    parser.add_argument("--book", metavar=say("DIR"),
+                        help=say("Keep every page read in this folder: go on after a stop, add photos later"))
+    parser.add_argument("--reread", action="store_true",
+                        help=say("With --book: read these photos again, even if nothing changed"))
     parser.add_argument("--debug-dir", metavar=say("DIR"),
                         help=say("Save the detected corners and the final page image in this folder"))
     crop = parser.add_mutually_exclusive_group()
@@ -499,6 +534,12 @@ def arguments():
                         help=say("Show the version and exit"))
     parser.set_defaults(docx=False)
     args = parser.parse_args()
+    if not args.inputs and not args.book:
+        parser.error(say("Give at least one photo, ZIP archive or folder."))
+    if args.reread and not (args.book and args.inputs):
+        parser.error(say("--reread needs --book and the photos to read again."))
+    if args.book and not args.ocr:
+        parser.error(say("--book keeps what was read, so it needs OCR: drop --no-ocr."))
     if not math.isfinite(args.min_area) or not 0.01 <= args.min_area < 0.95:
         parser.error(say("--min-area must be between 0.01 and 0.95 (0.95 excluded)."))
     if not 36 <= args.dpi <= 1200:
@@ -2567,11 +2608,16 @@ def render_page(index, path, label, args):
     return list(zip(images, words, layouts, formulas, figures, tables, styles)), source_format, messages, doubtful
 
 
+def as_jpeg(image, source_format, args):
+    return image.mode != "1" and (args.compression == "jpeg" or (args.compression == "auto" and source_format == "JPEG"))
+
+
 def draw_page(pdf, image, words, layout, source_format, args):
     (page_w, page_h), (origin_x, origin_y, width, height), _ = layout
     pdf.setPageSize((page_w, page_h))
-    use_jpeg = args.compression == "jpeg" or (args.compression == "auto" and source_format == "JPEG")
-    if use_jpeg and image.mode != "1":
+    if isinstance(image, Path):
+        reader = ImageReader(str(image))  # from a book: compressed already
+    elif as_jpeg(image, source_format, args):
         buffer = io.BytesIO()
         image.save(buffer, format="JPEG", quality=args.jpeg_quality, optimize=True)
         buffer.seek(0)
@@ -3349,6 +3395,10 @@ def docx_paragraph(paragraph, page_break=False, section=""):
     return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
 
+def picture_kind(data):
+    return "jpeg" if data[:2] == b"\xff\xd8" else "png"
+
+
 def docx_bytes(pages, title, ocr_lang):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
     namespace = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
@@ -3362,7 +3412,7 @@ def docx_bytes(pages, title, ocr_lang):
     for picture in (picture for paragraphs in pages for paragraph in paragraphs
                     for picture in paragraph.get("pictures", ())):
         picture["number"] = len(media) + 1
-        media[f"picture{picture['number']}"] = ("jpeg" if picture["data"][:2] == b"\xff\xd8" else "png", picture["data"])
+        media[f"picture{picture['number']}"] = (picture_kind(picture["data"]), picture["data"])
     # Running heads differ from page to page, which in Word takes a section per page.
     sections = any("zone" in paragraph for paragraphs in pages for paragraph in paragraphs)
 
@@ -3884,6 +3934,15 @@ def formula_xml(latex, confidence):
                 f'<w:t xml:space="preserve">{xml_escape(latex)}</w:t></w:r>')
 
 
+def plain_words(words, formulas):
+    """The words with their formulas written out, for searching."""
+    def text(mark):
+        number = ord(mark.group()) - FORMULA_MARK
+        equation = formula_xml(formulas[number][2], 1.0) if number < len(formulas) else ""
+        return xml_unescape(re.sub("<[^>]*>", "", equation.replace("</m:num>", "/")))
+    return [(FORMULA_MARKS.sub(text, word[0]), *word[1:]) for word in words] if formulas else words
+
+
 def load_formula_models(directory, threads):
     """ONNX sessions for finding formulas and reading them as LaTeX."""
     import onnxruntime
@@ -4349,13 +4408,13 @@ def worker_init():
     os.environ["OMP_THREAD_LIMIT"] = "1"
 
 
-def rendered_pages(pages, args):
-    """Yield (page, result or exception) in input order, rendering ahead in parallel."""
+def rendered_pages(pages, args, work):
+    """Yield (page, result or exception) of `work` in input order, working ahead in parallel."""
     args.page_jobs = max(1, min(args.jobs, len(pages)))
     if args.jobs == 1 or len(pages) <= 1:
         for index, (path, label) in enumerate(pages):
             try:
-                yield (path, label), render_page(index, path, label, args)
+                yield (path, label), work(index, path, label, args)
             except Exception as exc:
                 yield (path, label), exc
         return
@@ -4368,7 +4427,7 @@ def rendered_pages(pages, args):
         upcoming = iter(enumerate(pages))
         # Finished pages wait here as raw pixels, so keep the window just past the workers.
         for index, (path, label) in upcoming:
-            queue.append(((path, label), pool.submit(render_page, index, path, label, args)))
+            queue.append(((path, label), pool.submit(work, index, path, label, args)))
             if len(queue) > args.jobs:
                 break
         while queue:
@@ -4378,11 +4437,264 @@ def rendered_pages(pages, args):
             except Exception as exc:
                 outcome = exc
             for index, (path, label) in upcoming:
-                queue.append(((path, label), pool.submit(render_page, index, path, label, args)))
+                queue.append(((path, label), pool.submit(work, index, path, label, args)))
                 break
             yield page, outcome
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
+
+
+# ---------------------------------------------------------------------------
+# Books: once read, a page stays in a folder, so that a long job can stop and go on
+# and a book can grow for weeks. book.json has the pages in order; pages/ has one
+# .json for each photo with all that was read, beside its pictures.
+BOOK_FORMAT = 1
+# Page images are kept at most this long: about 340 dpi on A4.
+BOOK_IMAGE_PX = 4000
+# The options that shape a reading. A page keeps its own; others only touch new pages.
+BOOK_SETTINGS = ("crop", "no_auto_crop", "split", "dewarp", "min_area", "mode", "rotate",
+                 "ocr_lang", "ocr_psm", "ocr_preprocess", "figures")
+
+
+def write_safely(path, data):
+    """All of it or nothing, even when the power goes out halfway."""
+    temporary = path.with_name(f".{path.name}.part")
+    with open(temporary, "wb") as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, path)
+
+
+def as_json(value):
+    # NumPy's numbers find their way into boxes and flags.
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=lambda number: number.item()).encode("utf-8")
+
+
+def photo_origin(path, label):
+    """The file a page came from, and its name in there when that is a ZIP."""
+    if label == str(path):
+        return os.path.realpath(path), ""
+    cut = label.lower().index(".zip!") + 4
+    return os.path.realpath(label[:cut]), label[cut + 1:]
+
+
+def photo_settings(args):
+    settings = {name: getattr(args, name) for name in BOOK_SETTINGS}
+    # As they will come back from the file.
+    return json.loads(as_json(dict(settings, formulas=bool(args.formulas))))
+
+
+def photo_entry(path, label, digest, args):
+    """What a book remembers of a photo."""
+    file, member = photo_origin(path, label)
+    status = os.stat(path)
+    stem = re.sub(r"[^\w.-]+", "_", Path(label.replace("\\", "/")).stem)[:40]
+    return {"name": f"{stem}-{digest[:10]}", "file": file, "member": member, "sha256": digest,
+            "bytes": status.st_size, "modified": status.st_mtime_ns,
+            "settings": photo_settings(args)}
+
+
+def file_digest(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as file:
+        while chunk := file.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def keep_page(index, path, label, args):
+    """render_page for a book: what was read goes to the folder before anything else can
+    happen. Returns (the book's entry, messages, whether the photo looks poor)."""
+    entry = photo_entry(path, label, file_digest(path), args)
+    sheets, source_format, messages, doubtful = render_page(index, path, label, args)
+    folder, name = Path(args.book) / "pages", entry["name"]
+    kept, files = [], {f"{name}.json"}
+
+    def keep(file, data):
+        write_safely(folder / file, data)
+        files.add(file)
+        return file
+
+    for number, (image, words, _, formulas, figures, tables, styles) in enumerate(sheets, 1):
+        with image:
+            size = image.size
+            jpeg = as_jpeg(image, source_format, args)
+            if max(size) > BOOK_IMAGE_PX and image.mode != "1":
+                image.thumbnail((BOOK_IMAGE_PX, BOOK_IMAGE_PX), getattr(Image, "Resampling", Image).LANCZOS)
+            buffer = io.BytesIO()
+            image.save(buffer, **({"format": "JPEG", "quality": args.jpeg_quality} if jpeg else {"format": "PNG"}))
+        pictures = [(box, keep(f"{name}-{number}-figure{i}.{picture_kind(data)}", data), labels)
+                    for i, (box, data, labels) in enumerate(figures, 1)]
+        # The glyphs that made the lines of a table are of no use anymore.
+        plain = [dict(table, rows=[[{key: value if key != "lines" else [
+            ({part: line[part] for part in line if part != "marks"}, wraps) for line, wraps in value]
+            for key, value in cell.items() if key != "first"} for cell in row] for row in table["rows"]]) for table in tables]
+        kept.append({"image": keep(f"{name}-{number}.{'jpg' if jpeg else 'png'}", buffer.getvalue()), "size": size,
+                     "words": words, "formulas": formulas, "figures": pictures, "tables": plain, "styles": styles})
+    write_safely(folder / f"{name}.json", as_json(dict(entry, format=BOOK_FORMAT, sheets=kept)))
+    for old in folder.glob(f"{name}-*"):
+        if old.name not in files:
+            old.unlink()
+    return entry, messages, doubtful
+
+
+def merged_order(known, given):
+    """Put the pages given now into the book's order. Those it knows trade places among
+    themselves if need be; a new one follows the page it was given after."""
+    given_ids = set(map(id, given))
+    old = {id(entry) for entry in known} & given_ids
+    again = iter([entry for entry in given if id(entry) in old])
+    order = [next(again) if id(entry) in old else entry for entry in known]
+    before = None
+    waiting = []
+    for entry in given:
+        if id(entry) in old:
+            place = next(i for i, other in enumerate(order) if other is entry)
+            order[place:place] = waiting
+            waiting = []
+        elif before is None:
+            # Nothing before it yet: ahead of the first page that has a place.
+            waiting.append(entry)
+            continue
+        else:
+            order.insert(next(i for i, other in enumerate(order) if other is before) + 1, entry)
+        before = entry
+    return order + waiting
+
+
+class Book:
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.pages, self.index = self.folder / "pages", self.folder / "book.json"
+        if not self.index.is_file():
+            if self.folder.exists() and (not self.folder.is_dir() or any(self.folder.iterdir())):
+                raise ValueError(say("Not a book, and not empty: {path}. Give --book a folder of its own.", path=self.folder))
+            self.folder.mkdir(exist_ok=True)
+        # Two runs would overwrite each other's order. The lock goes when the program ends.
+        self.lock = os.open(self.folder, os.O_RDONLY)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(say("Another run is working on this book: {path}", path=self.folder)) from exc
+        except OSError:
+            pass  # some network folders know no locks
+        self.pages.mkdir(exist_ok=True)
+        self.entries = []
+        if self.index.is_file():
+            try:
+                content = json.loads(self.index.read_text(encoding="utf-8"))
+                self.entries = [entry for entry in content["pages"] if (self.pages / f"{entry['name']}.json").is_file()]
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(say("The book is damaged: {path}", path=self.index)) from exc
+            if content.get("format") != BOOK_FORMAT:
+                raise ValueError(say("The book comes from another version of paper-exorcist: {path}", path=self.folder))
+        # Read, but the run ended before the order was written.
+        listed = {entry["name"] for entry in self.entries}
+        for path in sorted(self.pages.glob("*.json"), key=natural_key):
+            if path.stem not in listed:
+                record = self.record(path.stem)
+                self.entries.append({key: value for key, value in record.items() if key not in ("sheets", "format")})
+        self.save()
+
+    def record(self, name):
+        path = self.pages / f"{name}.json"
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            record["sheets"]
+            return record
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(say("The book is damaged: {path}", path=path)) from exc
+
+    def settled(self):
+        """The pages that were read. One still to be read is not in; the one it replaces is until then."""
+        return [entry if "name" in entry else entry["old"] for entry in self.entries if "name" in entry or entry["old"]]
+
+    def save(self):
+        write_safely(self.index, json.dumps({"format": BOOK_FORMAT, "pages": self.settled()}, ensure_ascii=False, indent=1).encode("utf-8"))
+
+    def read(self, pages, args):
+        """Read the photos that are new or changed, and put all of them in order."""
+        taken, given, photos = set(), [], []
+        for path, label in pages:
+            file, member = photo_origin(path, label)
+            place = next((entry for entry in self.entries if (entry["file"], entry["member"]) == (file, member)), None)
+            status = os.stat(path)
+            untouched = place and (place["bytes"], place["modified"]) == (status.st_size, status.st_mtime_ns)
+            digest = place["sha256"] if untouched else file_digest(path)
+            if digest in taken:
+                print(say("The same photo twice, used once: {label}", label=label), file=sys.stderr)
+                continue
+            taken.add(digest)
+            # By its content, wherever it lies now.
+            entry = next((entry for entry in self.entries if entry["sha256"] == digest), None)
+            if entry:
+                entry.update(file=file, member=member, bytes=status.st_size, modified=status.st_mtime_ns)
+                entry.pop("gone", None)
+            given.append(entry)
+            photos.append((path, label, file, member))
+        # Another picture under the same name takes the place of the old one.
+        for i, (_, _, file, member) in enumerate(photos):
+            if given[i] is None:
+                old = next((entry for entry in self.entries if (entry["file"], entry["member"]) == (file, member)
+                            and entry["sha256"] not in taken), None)
+                given[i] = {"old": old}
+                self.entries = [given[i] if entry is old else entry for entry in self.entries] if old else self.entries
+        self.entries = merged_order(self.entries, given)
+        self.leave_out(set(map(id, given)), args)
+        self.save()
+        unread = [i for i, entry in enumerate(given) if "name" not in entry or args.reread]
+        known = [entry for i, entry in enumerate(given) if i not in unread]
+        if photos:
+            print(say("Book: {known} photos read before, {new} to read", known=len(known), new=len(unread)), file=sys.stderr)
+        settings = photo_settings(args)
+        other = sum(entry["settings"] != settings for entry in known)
+        if other:
+            print(say("Note: {count} photos were read with other options and stay as they are; "
+                      "--reread reads them again.", count=other), file=sys.stderr)
+        with contextlib.closing(finished_pages([photos[i][:2] for i in unread], args, keep_page)) as results:
+            for place, (entry, *_) in results:
+                before = given[unread[place]]
+                self.entries = [entry if other is before else other for other in self.entries]
+                self.save()
+                old = before.get("old") or before
+                if old.get("name", entry["name"]) != entry["name"]:
+                    self.forget(old["name"])
+
+    def forget(self, name):
+        for path in [self.pages / f"{name}.json", *self.pages.glob(f"{name}-*")]:
+            path.unlink(missing_ok=True)
+
+    def leave_out(self, present, args):
+        """Pages whose photo is gone from a folder or ZIP given now leave the document.
+        What was read stays, in case the photo comes back."""
+        gone = []
+        given = [os.path.realpath(Path(name).expanduser()) for name in args.inputs]
+        skipped = {os.path.realpath(label) for label in args.skipped}
+        for entry in self.entries:
+            if id(entry) in present or "name" not in entry or entry.get("gone"):
+                continue
+            file = entry["file"]
+            missing = not os.path.exists(file) and any(
+                os.path.dirname(file) == folder or args.recursive and file.startswith(folder + os.sep) for folder in given)
+            if missing or entry["member"] and file in given and file not in skipped:
+                entry["gone"] = True
+                gone.append(os.path.basename(entry["member"] or file))
+        if gone:
+            print(say("Left out, their photos are gone: {items}", items=", ".join(gone)), file=sys.stderr)
+
+    def sheets(self, args):
+        """The sheets for write_output, as they were read."""
+        for entry in self.settled():
+            if entry.get("gone"):
+                continue
+            for sheet in self.record(entry["name"])["sheets"]:
+                words = [(*word[:5], tuple(word[5])) for word in sheet["words"]]
+                figures = [(box, (self.pages / file).read_bytes(), labels) for box, file, labels in sheet["figures"]]
+                size = sheet["size"]
+                layout = page_layout(argparse.Namespace(width=size[0], height=size[1]), args)
+                yield (self.pages / sheet["image"], size, words, layout, None,
+                       (sheet["formulas"], figures, sheet["tables"], sheet["styles"]))
 
 
 def default_output(inputs):
@@ -4398,7 +4710,7 @@ def default_output(inputs):
 
 def formula_directory(args, output):
     """Where the formula models are, or None when they are not needed or not installed."""
-    if not args.formulas or output.suffix.lower() != ".docx":
+    if not args.formulas or output.suffix.lower() != ".docx" and not args.book:
         return None
     data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     directory = os.environ.get("PAPER_EXORCIST_FORMULAS") or os.path.join(data, "paper-exorcist", "formulas")
@@ -4416,9 +4728,15 @@ def formula_directory(args, output):
 
 def create_output(args):
     files = collect_inputs(args.inputs, args.recursive)
-    output = Path(args.output or default_output(args.inputs)).expanduser().absolute()
+    if args.book:
+        args.book = str(Path(args.book).expanduser().absolute())
+        # The book may lie among the photos.
+        files = [path for path in files if Path(os.path.realpath(args.book)) not in path.resolve().parents]
+    output = Path(args.output or (f"{Path(args.book).name}.pdf" if args.book else default_output(args.inputs)))
+    output = output.expanduser().absolute()
     args.formulas = formula_directory(args, output)
-    args.docx = output.suffix.lower() == ".docx"
+    # A book can become either, so it keeps all there is to know.
+    args.docx = output.suffix.lower() == ".docx" or bool(args.book)
     args.figures = args.figures and args.docx
     if output.suffix.lower() not in (".pdf", ".docx"):
         raise ValueError(say("The output must end in .pdf or .docx."))
@@ -4437,7 +4755,7 @@ def create_output(args):
     if args.debug_dir:
         args.debug_dir = str(Path(args.debug_dir).expanduser().absolute())
         Path(args.debug_dir).mkdir(parents=True, exist_ok=True)
-    args.skipped = []
+    args.skipped, args.doubtful = [], 0
     with tempfile.TemporaryDirectory(prefix="paper-exorcist-zip-") as directory:
         pages = expand_archives(files, Path(directory), args)
         if not args.pillow_heif and args.heif_convert is None and any(
@@ -4445,10 +4763,47 @@ def create_output(args):
             raise ValueError(say("HEIC/HEIF images need pillow-heif or heif-convert.\n"
                                  "Install: pip install --user pillow-heif (reads newer iPhones too)\n"
                                  "or: sudo apt install libheif-examples"))
-        return write_output(pages, output, args)
+        args.total = len(pages)
+        if not args.book:
+            return write_output(fresh_sheets(pages, args), output, args)
+        book = Book(args.book)
+        book.read(pages, args)
+        return write_output(book.sheets(args), output, args)
 
 
-def write_output(pages, output, args):
+def finished_pages(pages, args, work):
+    """Say how each page went; yield (its place, what `work` made of it)."""
+    total = len(pages)
+    # closing() stops the worker pool promptly when a page aborts the run.
+    with contextlib.closing(rendered_pages(pages, args, work)) as results:
+        for place, ((path, label), outcome) in enumerate(results):
+            prefix = f"[{place + 1}/{total}]"
+            if isinstance(outcome, Exception):
+                if not args.keep_going:
+                    raise ValueError(say("Could not process: {label}: {error}", label=label, error=outcome))
+                skip_page(label, outcome, args, f"{prefix} ")
+                continue
+            messages, suspicious = outcome[-2:]
+            print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
+            for message in messages[1:]:
+                print(f"    {message}", file=sys.stderr)
+            args.doubtful += suspicious
+            yield place, outcome
+
+
+def fresh_sheets(pages, args):
+    """The sheets for write_output, straight from the photos."""
+    with contextlib.closing(finished_pages(pages, args, render_page)) as results:
+        for _, (sheets, source_format, *_) in results:
+            for image, words, layout, *found in sheets:
+                with image:
+                    yield image, image.size, words, layout, source_format, found
+            # ReportLab's readers sit in reference cycles, each holding a page's raw pixels.
+            gc.collect()
+
+
+def write_output(sheets, output, args):
+    """Make the PDF or DOCX of these (image, size, words, layout, source format, rest)."""
     # Build alongside the destination, then publish only the finished file.
     docx = output.suffix.lower() == ".docx"
     fd, temporary = tempfile.mkstemp(prefix=".paper-exorcist-", suffix=output.suffix.lower(),
@@ -4460,7 +4815,7 @@ def write_output(pages, output, args):
     # FAT/exFAT and some network mounts refuse chmod; the mount decides there.
     with contextlib.suppress(OSError):
         os.chmod(temporary, 0o666 & ~umask)
-    drawn = doubtful = 0
+    drawn = 0
     try:
         if docx:
             texts = []
@@ -4468,30 +4823,13 @@ def write_output(pages, output, args):
             pdf = canvas.Canvas(temporary, pagesize=A4, pageCompression=1)
             pdf.setTitle(output.stem)
             pdf.setCreator(f"paper-exorcist {VERSION}")
-        total = len(pages)
-        # closing() stops the worker pool promptly when a page aborts the run.
-        with contextlib.closing(rendered_pages(pages, args)) as results:
-            for number, ((path, label), outcome) in enumerate(results, 1):
-                prefix = f"[{number}/{total}]"
-                if isinstance(outcome, Exception):
-                    if not args.keep_going:
-                        raise ValueError(say("Could not process: {label}: {error}", label=label, error=outcome))
-                    skip_page(label, outcome, args, f"{prefix} ")
-                    continue
-                sheets, source_format, messages, suspicious = outcome
-                print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
-                for message in messages[1:]:
-                    print(f"    {message}", file=sys.stderr)
-                for image, words, layout, formulas, figures, tables, styles in sheets:
-                    with image:
-                        if docx:
-                            texts.append(page_paragraphs(words, image.size, formulas, figures, tables, styles))
-                        else:
-                            draw_page(pdf, image, words, layout, source_format, args)
-                    drawn += 1
-                doubtful += suspicious
-                # ReportLab's readers sit in reference cycles, each holding a page's raw pixels.
-                gc.collect()
+        with contextlib.closing(sheets):
+            for image, size, words, layout, source_format, found in sheets:
+                if docx:
+                    texts.append(page_paragraphs(words, size, *found))
+                else:
+                    draw_page(pdf, image, plain_words(words, found[0]), layout, source_format, args)
+                drawn += 1
         if not drawn:
             raise ValueError(say("No page could be processed; nothing was written."))
         if docx:
@@ -4515,10 +4853,10 @@ def write_output(pages, output, args):
                 os.replace(temporary, output)
         print(say("Done: {path} ({count} page)" if drawn == 1 else "Done: {path} ({count} pages)",
                   path=output, count=drawn))
-        if doubtful:
+        if args.doubtful:
             # The right-click menu repeats this line in its notification.
             print(say("Warning: {count} of {total} photos look too small or blurry for good OCR; "
-                      "the warnings above say why.", count=doubtful, total=total), file=sys.stderr)
+                      "the warnings above say why.", count=args.doubtful, total=args.total), file=sys.stderr)
         if args.skipped:
             print(say("Warning: {count} items skipped: {items}",
                       count=len(args.skipped), items=", ".join(args.skipped)), file=sys.stderr)
@@ -4545,6 +4883,9 @@ def main():
         return create_output(args)
     except KeyboardInterrupt:
         print(say("\nCancelled."), file=sys.stderr)
+        if args.book:
+            print(say("The pages read so far are safe in {path}; the same command goes on from there.",
+                      path=args.book), file=sys.stderr)
         return 130
     except Exception as exc:
         print(say("Error: {error}", error=exc), file=sys.stderr)

@@ -6,7 +6,7 @@ paper-exorcist \- kâğıt fotoğraflarını tek, temiz, aranabilir bir PDF'e ç
 .SH KULLANIM
 .B paper-exorcist
 .RI [ seçenekler ]
-.IR resim | zip | klasör " ..."
+.RI [ resim | zip | klasör " ...]"
 .SH AÇIKLAMA
 Telefonunuz perili bir dikdörtgen sundu; bu araç bir PDF sunar.
 .B paper-exorcist
@@ -61,6 +61,23 @@ birden fazla girdide zorunludur.
 .TP
 .BR \-f ", " \-\-force
 Var olan PDF'in üzerine yaz.
+.TP
+.BI \-\-book " KLASÖR"
+Okunan her sayfayı hemen bu klasörde sakla.
+Aynı komut yeniden çalışınca kaldığı yerden sürer ve yalnızca yeni ya da
+değişmiş fotoğrafları okur; fotoğraf adından değil içeriğinden tanınır.
+Aynı adla gelen başka bir fotoğraf sayfasının yerine geçer, yeni fotoğraf
+ardından geldiği sayfayı izler, başka klasördekiler sona eklenir.
+Yeniden verilen bir klasörden fotoğrafı silinmiş sayfa belgeden çıkar ama
+kitapta kalır.
+Fotoğraf verilmezse çıktı yalnızca kitaptan, PDF ya da
+.I .docx
+olarak üretilir.
+Her sayfa okunduğu seçenekleri korur.
+.TP
+.B \-\-reread
+.B \-\-book
+ile: verilen fotoğrafları değişmemiş olsalar da şimdiki seçeneklerle yeniden oku.
 .TP
 .BR \-\-paper " {" a4 | letter | image }
 Sayfa boyutu.
