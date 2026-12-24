@@ -162,7 +162,7 @@ invisible, selectable text follows the recognized lines so copying a sentence do
 
 give `-o` a name ending in `.docx` and you get the text instead of the picture: paragraphs, headings, bulleted lists and tables of contents, typed out straight as if somebody had retyped the page in word. the photo was crooked; the document isn't. running heads and page numbers move into word's own header and footer, so they stop interrupting the sentences.
 
-- lines that only wrap become one paragraph again, `yön-` and `lendirmiştir` become one word, and justified prose comes back justified.
+- lines that only wrap become one paragraph again, `yön-` and `lendirmiştir` become one word, and justified prose comes back justified. a word cut in two by the end of a page is put together as well; markdown and latex have no pages, so there the whole paragraph runs on.
 - bigger letters with room around them, a line sticking out to the left, or a short line in bold from end to end, become headings: real word headings, so the navigation pane lists them.
 - **bold** and *italic* words stay bold and italic. tesseract has no opinion on that, so the slant and the thickness of the strokes are measured on the photo; blur that fattens the letters is taken into account. words of one or two letters are too short to measure and go along with their neighbors.
 - **colored** words keep their color, more or less: the ink is compared with the paper around it and becomes the nearest of eight colors. blue has been tried on real photos, the other seven only on made-up ones. `--no-colors` writes everything in black.

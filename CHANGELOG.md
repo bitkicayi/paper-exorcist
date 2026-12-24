@@ -4,6 +4,7 @@ the rectangle's medical history.
 
 ## unreleased
 
+- a word cut in two by the end of a page is whole again in a docx; in markdown and latex the whole paragraph runs on. not when the printed page numbers say that a page is missing.
 - `--book FOLDER` keeps every page as soon as it is read. an interrupted run goes on where it stopped, photos can be added over weeks, a better photo replaces its page, and the same book becomes a docx or a pdf without reading anything twice. `--reread` insists.
 - `--check` opens the book in the browser: photo and text side by side, doubtful words marked, equations drawn as equations. corrections go to the book and into every docx made from it, and they survive a better photo as long as the paragraph still reads much the same.
 - `-o notes.md` and `-o notes.tex` write markdown and latex: headings, lists, tables, formulas as latex, pictures in a folder beside the file.

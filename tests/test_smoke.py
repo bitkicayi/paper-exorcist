@@ -1010,6 +1010,39 @@ class PaperExorcistTest(unittest.TestCase):
         # Hopeless: then two proper pages.
         self.assertEqual(spacing(3 * fits), (set(), set()))
 
+    def test_sentences_go_on_over_the_end_of_a_page(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        old, new = ([((0, 0, 0, 0), False, latex, 1.0)] for latex in ("x", "y"))
+
+        def text(words, formulas=(), **more):
+            return dict({"text": words, "formulas": formulas, "heading": 0, "align": "both", "left": 0, "first": 0,
+                         "styles": [], "doubts": [], "colors": []}, **more)
+
+        def head(number):
+            return text(f"Rules {number}", zone="header")
+
+        def joined(*pages, whole):
+            return [[paragraph["text"] for paragraph in page if "zone" not in paragraph] for page in engine["joined_pages"](pages, whole)]
+
+        cut = [head(76), text("Before."), text("It is \ue000 for the tea-", old, styles=[(16, 20, "b")])]
+        rest = [head(77), text("chers, and \ue000 stays. More.", new, styles=[(0, 6, "b"), (18, 23, "i")]), text("After.")]
+        # A page of its own gets the whole word, running text the whole paragraph.
+        self.assertEqual(joined(cut, rest, whole=False), [["Before.", "It is \ue000 for the teachers,"], ["and \ue000 stays. More.", "After."]])
+        pages = engine["joined_pages"]([cut, rest], True)
+        paragraph = pages[0][-1]
+        self.assertEqual(paragraph["text"], "It is \ue000 for the teachers, and \ue001 stays. More.")
+        self.assertEqual([formula[2] for formula in paragraph["formulas"]], ["x", "y"])
+        self.assertEqual([(paragraph["text"][a:b], style) for a, b, style in paragraph["styles"]], [("tea", "b"), ("chers,", "b"), (". Mor", "i")])
+        # Not when the book says that a page is missing, nor when something new begins.
+        self.assertEqual(joined(cut, [head(79), *rest[1:]], whole=True)[1][0], rest[1]["text"])
+        for first in (text("Chers and more."), text("chers", heading=2), text("a)\tchers"), text("chers", first=300)):
+            self.assertEqual(joined(cut, [head(77), first], whole=True)[1], [first["text"]])
+        self.assertEqual(joined([text("It ends here.")], [text("and this is odd")], whole=True), [["It ends here."], ["and this is odd"]])
+        # No hyphen: the paragraph runs on, but no word was cut.
+        self.assertEqual(joined([text("One evening the")], [text("page went on.")], whole=False), [["One evening the"], ["page went on."]])
+        self.assertEqual(joined([text("One evening the")], [text("page went")], [text("on.")], whole=True), [["One evening the page went on."], [], []])
+
     def test_text_survives_the_way_through_the_editor(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
