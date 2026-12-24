@@ -3,7 +3,8 @@
 i wanted a pdf. my phone offered a haunted rectangle.
 
 so i put python inside a bash script and told the shadows to find a job.
-it crops document photos, corrects perspective, flattens curved book pages, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text, or retypes the page into a word document you can edit.
+it crops document photos, corrects perspective, flattens curved book pages, reduces shadows, and turns images or zip archives into one pdf. now the words can leave the rectangle too: ocr adds searchable, selectable text, or retypes the page into a word, markdown or latex file you can edit. for a whole book it remembers what it read, and lets you proofread it next to the photos.
+it makes mistakes. [how many](#how-good-is-it-really) is written down below.
 it comes with a man page, tab completion and two languages, because even exorcists need documentation.
 
 ![a tilted, shadowed photo of a page next to the clean pdf page it became](docs/demo.jpg)
@@ -26,6 +27,8 @@ make install
 `make install` puts it in `~/.local/bin`, with a man page (`man paper-exorcist`) and tab completion for options, their choices and photos. open a new terminal for the tab to wake up.
 if your terminal still forgets the command, add `$HOME/.local/bin` to its `PATH`.
 `make uninstall` sends it back. you can also skip installation and run `bash paper-exorcist.sh` with the same options.
+
+the clone is ahead of the last release: `--book`, `--check`, markdown, latex, colors and tables without rules came after 1.8.0.
 
 ## or don't open a terminal at all
 
@@ -115,7 +118,7 @@ it speaks english, or turkish when your locale is turkish: messages, `--help` an
 
 ## a whole book
 
-900 photos take hours. laptops close, batteries die, and next week there are 50 more pages.
+900 photos take hours: on a four-core laptop, 14 pages took two and a half minutes, and pages full of formulas half a minute each. laptops close, batteries die, and next week there are 50 more pages.
 
 ```bash
 paper-exorcist --book math -o math.docx ./photos      # first evening
@@ -123,12 +126,12 @@ paper-exorcist --book math -f -o math.docx ./photos   # again: goes on, or reads
 paper-exorcist --book math -o math.pdf                # no photos at all: the same book as a pdf
 ```
 
-`math/` keeps every page the moment it has been read, about 2 mb each. run the same command again and only new or changed photos are read; the rest comes out of the folder: 600 pages make a `.docx` in eight seconds and a pdf in a minute and a half.
+`math/` keeps every page the moment it has been read, about 2 mb each, with its picture at 4000 px at most (some 340 dpi on a4). run the same command again and only new or changed photos are read; the rest comes out of the folder: 600 pages make a `.docx` in eight seconds and a pdf in a minute and a half.
 
 - a photo is known by its content, so renaming or moving the folder costs nothing.
 - a better photo under the old name replaces the page. a new photo lands after the one it follows in its folder; another folder goes to the end.
 - delete a photo and give its folder again, and the page leaves the document. it stays in the book, in case you change your mind.
-- a page keeps the options it was read with. `--reread --crop 120,80,1000,1400 IMG_7.HEIC` reads that one again.
+- a page keeps the options it was read with, and the mistakes of the version that read it. after an update, `--reread` with the photos reads them again; your corrections stay. `--reread --crop 120,80,1000,1400 IMG_7.HEIC` reads that one again.
 
 ### proofreading
 
@@ -138,9 +141,11 @@ paper-exorcist --book math --check
 
 opens the book in your browser: the photo on the left, the text on the right, with everything the ocr had doubts about in yellow. press `n` to jump from one to the next. click a paragraph or a table cell to correct it; `$x^2$` is a formula, `**bold**`, `*italic*`, `## heading`. "right as it is" takes the yellow away.
 
-corrections are saved at once, in the book, and end up in every `.docx` made from it. they survive a better photo of the page. a pdf shows the photo itself, and the hidden text under it stays as it was read.
+corrections are saved at once, in the book, and end up in every `.docx`, `.md` and `.tex` made from it. they find their paragraph again after a better photo or a new reading, as long as it still reads much the same; if one doesn't, the log says so. a pdf shows the photo itself, and the hidden text under it stays as it was read.
 
-not every mistake is yellow. ocr can be wrong with a straight face, so a page that matters deserves a real look.
+**not every mistake is yellow, and not everything yellow is a mistake.** it catches broken words, lonely brackets and what the ocr itself doubted. it walks right past `uzere` for `üzere` and `tip` for `tıp`. a page that matters deserves a real look.
+
+you can correct text, formulas, headings and table cells. you can't move paragraphs, change the shape of a table or throw out a picture there; that is what word is for.
 
 the page is served by your own computer to your own computer, under an address nobody can guess. `ctrl+c` closes the shop.
 
@@ -160,13 +165,13 @@ give `-o` a name ending in `.docx` and you get the text instead of the picture: 
 - lines that only wrap become one paragraph again, `yön-` and `lendirmiştir` become one word, and justified prose comes back justified.
 - bigger letters with room around them, a line sticking out to the left, or a short line in bold from end to end, become headings: real word headings, so the navigation pane lists them.
 - **bold** and *italic* words stay bold and italic. tesseract has no opinion on that, so the slant and the thickness of the strokes are measured on the photo; blur that fattens the letters is taken into account. words of one or two letters are too short to measure and go along with their neighbors.
-- **colored** words keep their color, blue headings and all, whatever the lamp did to the photo. `--no-colors` writes everything in black.
-- every photo stays one page. one that would spill over by a few lines gets them a little closer together; smaller letters are the last resort.
+- **colored** words keep their color, more or less: the ink is compared with the paper around it and becomes the nearest of eight colors. blue has been tried on real photos, the other seven only on made-up ones. `--no-colors` writes everything in black.
+- a photo that would spill onto a second page by a few lines gets its lines a little closer together, then its letters a little smaller. how much fits is an estimate, checked in libreoffice; word may disagree by a line or two. what is far too long takes two pages.
 - bullets come back as bullets with a hanging indent, even when tesseract read the tiny `■` as an `m`.
 - a table of contents keeps its dot leaders and right-aligned page numbers as a tab stop, and the garbage tesseract reads from the dots (`....ssscessseec`) goes in the bin.
 - indents are snapped to each other, so things that were meant to line up do. each photo starts a new page.
 
-`--contents` puts a table of contents in front: word's own, clickable, made from the headings. it shows no page numbers, because one photo can fill two pages and only word knows. a pdf gets its headings as bookmarks without asking.
+`--contents` puts a table of contents in front: word's own, clickable, made from the headings. it shows no page numbers, because a long photo can still fill two pages and only word knows. a pdf gets its headings as bookmarks without asking.
 
 ### formulas
 
@@ -178,7 +183,7 @@ after that, formulas in a `.docx` become real word equations: fractions, sums, r
 
 two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, about half a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
 
-on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect a bit less from yours. matrices, big sums, floor brackets and truth tables were not on those pages; they have yet to meet a real photo. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
+on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect less from yours. matrices, big sums, floor brackets and truth tables were not on them and have yet to meet a real photo. on a made-up photo a matrix and a sum came out right, `⌊x⌋` and a big union did not. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
 
 the ones it isn't sure about are marked yellow. **it can also be wrong with great confidence**, so check the formulas against the photo before you hand in homework. `--no-formulas` turns it off.
 
@@ -192,7 +197,7 @@ definitions in a box are text, not pictures. a figure the page edge cuts through
 
 a table with ruled lines becomes a real word table: same columns, same borders, merged cells merged, numbers lined up on the right if they were. rows don't need rules between them; the lines of text tell them apart. every cell is read a second time by itself, because next to its neighbors `9.1, 9.3, 9.5` tends to come out as `9493505`.
 
-tables without rules between the columns count too, as long as the same gaps run down through every line: rules only above and below, or nothing but white space. those need three columns, or two under bold headings, because two bare columns are more often a list. contents pages keep their dots.
+tables without rules between the columns count too, as long as the same gaps run down through every line: rules only above and below, or nothing but white space. those need three columns, or two under bold headings, because two bare columns are more often a list. contents pages keep their dots. this one has met a single table in a real book; the rest of its education is synthetic.
 
 ### markdown and latex
 
@@ -203,15 +208,35 @@ paper-exorcist -o notes.tex photos.zip     # overleaf
 
 the same paragraphs, headings, tables, lists and formulas, only written differently. formulas stay latex, `$\frac{7}{18}$` and all. pictures go to `notes-images/` beside the file. works with `--book` too, corrections included.
 
-the `.tex` uses common packages only and brings its own preamble. it has been checked for balanced braces and good manners, but never compiled on mine: there is no latex here. if it chokes, open an issue.
+the `.tex` uses common packages only and brings its own preamble. **it has never been compiled**: there is no latex where it was written, so only its braces have been counted. if it chokes, open an issue. markdown carries no colors.
 
 ### what stays behind
 
-fonts and letter sizes (apart from headings). and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.
+fonts and letter sizes (apart from headings). and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice after every change; an earlier version was opened in microsoft word and google docs, where one human found it good, not perfect.
+
+## how good is it, really
+
+measured on photos of one turkish discrete math textbook, taken with a phone by hand, compared with text typed off the page:
+
+| | |
+| :--- | :--- |
+| letters right, three pages full of formulas | 99.4% to 99.9% |
+| formulas exactly right, same three pages | 130 of 131 |
+| words in the right place, four pages of prose and contents | 98.6% |
+| pages that kept all their lines after cropping | 14 of 14 |
+
+now the small print, which is not small:
+
+- it is **one book, one language, one kind of phone photo**, and the rules were adjusted while looking at these pages. they are the best case, not the average. yours will do worse, and nobody has measured by how much.
+- 99.4% of the letters still means some fifteen wrong ones on a full page. proofread what you hand in.
+- the crop used to cut the last line off one of those pages, and it took a human to notice. there is a rule and a test against it now. look at the bottom of your pages anyway.
+- not tried on real photos: two-column articles, handwriting, exam sheets, receipts longer than a page, right-to-left or vertical scripts, languages other than turkish and english. handwriting won't work; the others might surprise either of us.
+- bold, headings and paragraphs are guesses from sizes and gaps. a heading that looks like text becomes text.
+- the check page was tested in brave only. its equations need a browser from 2023 or later.
 
 ## when the exorcism fails
 
-**the crop ate half the page.** the rectangle had ambitions. run with `--debug-dir debug/` and look at `debug/0001-*-detect.jpg`: green is what it believed was paper. the log also prints a `--crop` suggestion you can adjust and reuse.
+**the crop ate half the page.** the rectangle had ambitions. `--no-auto-crop` keeps everything. run with `--debug-dir debug/` and look at `debug/0001-*-detect.jpg`: green is what it believed was paper. the log also prints a `--crop` suggestion you can adjust and reuse.
 
 **it kept the whole photo instead of the page.** on purpose, probably. a desk glowing under a purple led strip, or light wood, can look as bright as paper; when the edge of what it found isn't the page's own color, it refuses to call it paper rather than bend your text. move the page onto something darker, or show it where the page is with `--crop`.
 
@@ -231,7 +256,7 @@ fonts and letter sizes (apart from headings). and the docx is only as good as th
 
 **tab does nothing, or `man` says no manual entry.** open a new terminal first. tab needs the `bash-completion` package (ubuntu has it unless someone removed it) and the default `make install`; with another `PREFIX`, point `XDG_DATA_DIRS` at it. `man` finds the page through `~/.local/bin` being in your `PATH`.
 
-**it's slow.** ocr is most of the time. `--jobs` uses more cores, `--no-ocr` skips the reading entirely.
+**it's slow.** reading is most of the time: ocr, a second look at turkish pages, and formulas above all. `--no-formulas` saves the most, `--jobs` uses more cores, `--no-ocr` skips the reading entirely. with `--book` you only wait once.
 
 this is still a coffee-powered script, not a resurrection service.
 

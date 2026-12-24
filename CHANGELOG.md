@@ -5,7 +5,7 @@ the rectangle's medical history.
 ## unreleased
 
 - `--book FOLDER` keeps every page as soon as it is read. an interrupted run goes on where it stopped, photos can be added over weeks, a better photo replaces its page, and the same book becomes a docx or a pdf without reading anything twice. `--reread` insists.
-- `--check` opens the book in the browser: photo and text side by side, doubtful words marked, equations drawn as equations. corrections go to the book and into every docx made from it, and they survive a better photo.
+- `--check` opens the book in the browser: photo and text side by side, doubtful words marked, equations drawn as equations. corrections go to the book and into every docx made from it, and they survive a better photo as long as the paragraph still reads much the same.
 - `-o notes.md` and `-o notes.tex` write markdown and latex: headings, lists, tables, formulas as latex, pictures in a folder beside the file.
 - headings become bookmarks in a pdf. `--contents` starts a docx with word's own clickable table of contents.
 - tables without rules between their columns become word tables too: rules only above and below, or white space alone. a heading over two columns spans them. contents pages, lists and steps with remarks stay text.
@@ -13,10 +13,10 @@ the rectangle's medical history.
 - turkish pages are read a second time in turkish only, and the two readings settle it word by word: `¢ikar` is `çıkar` again, faded words come back, icons in the margin stop posing as letters.
 - faded formulas the finder overlooked (`p(#)`) get read after all, and formulas broken into grains by glare are smoothed first.
 - a formula in the middle of the page no longer jumps ahead of the short line above it.
-- colored print keeps its color in a docx, a tex and on the check page: measured against its own paper, so a yellow lamp fools nobody. `--no-colors` turns it off.
-- a photo stays one page in a docx. what would spill over by a few lines is set a little tighter.
+- colored print keeps its color in a docx, a tex and on the check page: the ink is measured against the paper around it and becomes the nearest of eight colors. `--no-colors` turns it off.
+- a page that would spill over by a few lines in a docx is set a little tighter and stays one page. on fourteen real pages, three used to spill; none does now, in libreoffice.
 - better marks on the check page: brackets and quotes without their other half, `biri-NE` and the like are marked; words that were read without a doubt elsewhere on the page are not.
-- fixed: shading behind the last line of a page could pass for its edge, and the crop went right through the text. no side of a crop crosses print anymore.
+- fixed: shading behind the last line of a page could pass for its edge, and the crop went right through the text. on one of fourteen real pages it did. an edge that crosses print is refused or moved out now.
 - words tesseract sees in a crease, with no ink under them, are left out.
 
 ## 1.8.0
