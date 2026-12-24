@@ -224,6 +224,48 @@ def make_colored_photo(path):
     return path
 
 
+def make_logic_page(path, hand=False):
+    """A frame with a truth table on the left and a Karnaugh map on the right, prose around it,
+    and maybe a finger that holds the page."""
+    size = (1240, 1300)
+    page = make_page(["The table on the left and the map on the right show", "the same function, hem 0 hem 1 olabilir, and nothing else."], size=size)
+    draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 30)
+    draw.rectangle((150, 260, 1090, 860), outline="black", width=2)
+    draw.line((620, 260, 620, 860), fill="black", width=2)
+    left, top, wide, tall = 200, 330, 90, 52
+    for i in range(10):
+        draw.line((left, top + i * tall, left + 4 * wide, top + i * tall), fill="black", width=2)
+    for i in range(5):
+        draw.line((left + i * wide, top, left + i * wide, top + 9 * tall), fill="black", width=2)
+    rows = ["xyzf"] + [f"{i:03b}{int(i in (1, 3, 7))}" for i in range(8)]
+    for i, row in enumerate(rows):
+        for j, text in enumerate(row):
+            draw.text((left + j * wide + 36, top + i * tall + 8), text, fill="black", font=font)
+    x, y, cell = 760, 420, 70
+    draw.line((x - 60, y - 60, x, y), fill="black", width=2)
+    for i in range(3):
+        draw.line((x - 60, y + i * cell, x + 4 * cell, y + i * cell), fill="black", width=2)
+    for i in range(5):
+        draw.line((x + i * cell, y - 60, x + i * cell, y + 2 * cell), fill="black", width=2)
+    for j, text in enumerate(("00", "01", "11", "10")):
+        draw.text((x + j * cell + 16, y - 46), text, fill="black", font=font)
+    for i, row in enumerate(("0110", "0010")):
+        draw.text((x - 34, y + i * cell + 16), str(i), fill="black", font=font)
+        for j, text in enumerate(row):
+            draw.text((x + j * cell + 26, y + i * cell + 16), text, fill="black", font=font)
+    draw.rounded_rectangle((x + cell + 8, y + 8, x + 3 * cell - 8, y + cell - 8), 20, outline="black", width=4)
+    for i, line in enumerate(("Below the frame the prose goes on, and every word", "of it has to be there in the end.")):
+        draw.text((90, 920 + 51 * i), line, fill="black", font=ImageFont.truetype(FONT, 34))
+    if hand:
+        draw.ellipse((-160, 1020, 70, 1240), fill=(196, 138, 112), outline=(120, 70, 55), width=4)
+        for i in range(4):
+            draw.arc((-150, 1060 + 30 * i, 50, 1120 + 30 * i), 200, 340, fill=(130, 80, 62), width=4)
+    photo = cv2.GaussianBlur(np.asarray(page).astype(np.float32) * 0.9, (0, 0), 0.8)
+    photo += np.random.default_rng(5).normal(0, 2, photo.shape)
+    Image.fromarray(photo.clip(0, 255).astype(np.uint8)).save(path)
+    return path
+
+
 def make_shaded_page(lines):
     """A page that fills the photo but for some desk at the top, and gets darker right
     behind its last line of text. Returns the photo and the bottom of that line."""

@@ -83,6 +83,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         if pixels is not None:
             doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
             words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
+            words = lone_signs(words, (letters / size[0], letters / size[1]))
             words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
@@ -99,6 +100,14 @@ def recognize_words(image, args, effective_dpi, formulas=()):
     if formulas:
         letters = letters or 0.012 * size[1]
         words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
+    strange = off_page(np.asarray(image.convert("RGB")))
+    beside = [word for word in words if share_in(strange, (word[1], word[2], word[1] + word[3], word[2] + word[4])) >= 0.6]
+    # Real words are never thrown away, whatever the light makes of the paper there.
+    real = [word for word in beside if re.search(r"[^\W\d_]{4}", word[0])]
+    known = [word for word in real if any(speller.knows(re.sub(r"\W", "", word[0])) for speller in spellers(args.ocr_lang).values())]
+    if len(real) < 4 or spellers(args.ocr_lang) and len(known) < 0.5 * len(real):
+        words = [word for word in words if word not in beside]
+    words = without_neighbors(words)
     # Read without a doubt elsewhere on the page, a word is a word.
     clear = {word[0].strip(".,;:()“”").lower() for word in words if word[1:3] not in doubts}
     doubts -= {word[1:3] for word in words if len(word[0]) > 1 and word[0].strip(".,;:()“”").lower() in clear}
@@ -173,12 +182,12 @@ def render_page(index, path, label, args):
                 if args.docx:
                     colors = [np.asarray(image.convert("RGB")) for image in images]
                     views = [reading_view(rgb) for rgb in colors]
-                    tables = []
-                    for rgb, view, found, equations, layout in zip(colors, views, words, formulas, layouts):
+                    tables, drawings, frames = [], [[] for _ in images], [[] for _ in images]
+                    for rgb, view, found, equations, layout, *sketches in zip(colors, views, words, formulas, layouts, drawings, frames):
                         # Only a page with something like a table needs to know this early.
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
-                                                  lambda number, early=early: "b" in early()[number]) if view else ())
+                                                  lambda number, early=early: "b" in early()[number], *sketches) if view else ())
                     if any(tables):
                         messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
                     styles = [word_styles(rgb, *page) if page[0] else [""] * len(page[1])
@@ -191,7 +200,7 @@ def render_page(index, path, label, args):
                                for number, (style, doubt, ink) in enumerate(zip(*page))]
                               for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
-                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables, drawings, frames)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 read = [confidence for found in formulas for *_, confidence in found]

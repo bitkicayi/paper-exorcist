@@ -4,6 +4,12 @@ the rectangle's medical history.
 
 ## unreleased
 
+- after a first look at a book it had never seen:
+  - karnaugh maps are pictures, not shredded tables, and the text beside them stays text. a frame around tables and drawings is only a frame.
+  - zeros and ones in truth tables are read by their shape. `ol/ol` and `\omicron` are gone, and a box printed in place of a digit stays a box, marked.
+  - a lone 1, 0 or f in a sentence no longer vanishes as a bar, turns into an O or a slash.
+  - fingers, desk and the edge of the next page are neither pictures nor formulas. paper that only changes its color with the lamp is still paper, and real words are never thrown away.
+  - the dictionary leaves pieces of divided words alone.
 - `tip` or `tıp`: where both are turkish words, the marks on the letters are counted in the photo, and the check page offers the other word when they speak for it.
 - the source lives in `src/` now, cut into files by topic. `make build` makes the one script out of them, which is still all you need to download.
 - **Exorcise to Word** in the right-click menu. run `make install-nautilus` again to get it.

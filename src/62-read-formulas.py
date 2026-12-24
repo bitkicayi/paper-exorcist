@@ -251,6 +251,12 @@ def whole_formula(box, latex, glyphs, middles, letter):
     return x0, y0, x1, y1, alone
 
 
+def keep_formulas(rgb, found):
+    """The formulas that are on the page. The reader finds some in the folds of a hand, too."""
+    strange = off_page(rgb) if found else None
+    return [formula for formula in found if share_in(strange, formula[0]) < 0.3]
+
+
 def page_formulas(rgb, args, boxes=None):
     """Formulas on the page, or in these boxes: (box in page fractions, stands alone, LaTeX, confidence)."""
     global FORMULA_MODELS
@@ -351,7 +357,7 @@ def page_formulas(rgb, args, boxes=None):
         if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
                 and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
             found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))
-    return found
+    return keep_formulas(rgb, found)
 
 
 def letter_centers(text, left, width):

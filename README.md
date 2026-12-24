@@ -188,7 +188,7 @@ after that, formulas in a `.docx` become real word equations: fractions, sums, r
 
 two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, about half a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
 
-on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect less from yours. matrices, big sums, floor brackets and truth tables were not on them and have yet to meet a real photo. on a made-up photo a matrix and a sum came out right, `⌊x⌋` and a big union did not. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
+on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect less from yours. a second book, unseen, got [32 of 42](#how-good-is-it-really). sums and products have met real photos since; matrices and floor brackets have not. on a made-up photo a matrix came out right, `⌊x⌋` and a big union did not. a 1 in italics is still read as an `l` now and then. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
 
 the ones it isn't sure about are marked yellow. **it can also be wrong with great confidence**, so check the formulas against the photo before you hand in homework. `--no-formulas` turns it off.
 
@@ -196,13 +196,13 @@ the ones it isn't sure about are marked yellow. **it can also be wrong with grea
 
 graphs, trees, venn diagrams, plots and the portrait of a bearded mathematician are cut out of the page and put back between the same paragraphs. drawings land on white paper, photographs keep their shades, and two figures side by side stay side by side. labels inside a drawing stay in the picture; the caption under it is text.
 
-definitions in a box are text, not pictures. a figure the page edge cuts through is taken for a finger and left out, and text that ran beside a picture now runs below it. `--no-figures` leaves them all behind.
+definitions in a box are text, not pictures. karnaugh maps are pictures too: a table cannot draw a loop around its cells. the hand that holds the book, the desk and the ends of lines from the next page are recognized and left out, most of the time. a figure the page edge cuts through is taken for a finger as well, and text that ran beside a picture now runs below it. `--no-figures` leaves them all behind.
 
 ### tables
 
-a table with ruled lines becomes a real word table: same columns, same borders, merged cells merged, numbers lined up on the right if they were. rows don't need rules between them; the lines of text tell them apart. every cell is read a second time by itself, because next to its neighbors `9.1, 9.3, 9.5` tends to come out as `9493505`.
+a table with ruled lines becomes a real word table: same columns, same borders, merged cells merged, numbers lined up on the right if they were. rows don't need rules between them; the lines of text tell them apart. every cell is read a second time by itself, because next to its neighbors `9.1, 9.3, 9.5` tends to come out as `9493505`. zeros and ones in truth tables are told apart by their shape, since tesseract reads them as `ol` and `Il`. check them anyway: a wrong digit looks exactly like a right one.
 
-tables without rules between the columns count too, as long as the same gaps run down through every line: rules only above and below, or nothing but white space. those need three columns, or two under bold headings, because two bare columns are more often a list. contents pages keep their dots. this one has met a single table in a real book; the rest of its education is synthetic.
+tables without rules between the columns count too, as long as the same gaps run down through every line: rules only above and below, or nothing but white space. those need three columns, or two under bold headings, because two bare columns are more often a list. contents pages keep their dots. this one has met few tables in real books; the rest of its education is synthetic.
 
 ### markdown and latex
 
@@ -221,18 +221,21 @@ fonts and letter sizes (apart from headings). and the docx is only as good as th
 
 ## how good is it, really
 
-measured on photos of one turkish discrete math textbook, taken with a phone by hand, compared with text typed off the page:
+measured on phone photos of two turkish math textbooks, taken by hand, compared with text typed off the page.
 
-| | |
-| :--- | :--- |
-| letters right, three pages full of formulas | 99.4% to 99.9% |
-| formulas exactly right, same three pages | 130 of 131 |
-| words in the right place, four pages of prose and contents | 98.6% |
-| pages that kept all their lines after cropping | 14 of 14 |
+the first book is the one everything was tuned on. the second was 44 pages it had never seen, boolean algebra full of truth tables, karnaugh maps, circuits and the fingers that held the book. four of its pages were picked for measuring before anybody looked at the result:
+
+| | the book it grew up with | a stranger, first contact |
+| :--- | :--- | :--- |
+| formulas exactly right | 130 of 131 | **32 of 42** |
+| words found in the document | 98.6% | **97.1%** |
+| pages that looked fine at a glance | nobody counted | **about 29 of 44** |
+
+the right column is what to expect from your book. karnaugh maps came out as confetti, a hand was read as trigonometry, and zeros and ones in truth tables turned into `ol` and `Il`. most of that is fixed now (36 of 42 formulas on the same four pages; every zero and one right in 12 of 15 truth tables, and in a thirteenth right down to the book's own misprints), but the fixes were made looking at those pages, so they prove little about the next book.
 
 now the small print, which is not small:
 
-- it is **one book, one language, one kind of phone photo**, and the rules were adjusted while looking at these pages. they are the best case, not the average. yours will do worse, and nobody has measured by how much.
+- it is **two books, one language, one kind of phone photo**.
 - 99.4% of the letters still means some fifteen wrong ones on a full page. proofread what you hand in.
 - the crop used to cut the last line off one of those pages, and it took a human to notice. there is a rule and a test against it now. look at the bottom of your pages anyway.
 - not tried on real photos: two-column articles, handwriting, exam sheets, receipts longer than a page, right-to-left or vertical scripts, languages other than turkish and english. handwriting won't work; the others might surprise either of us.

@@ -32,12 +32,52 @@ def ruled_lines(ink, letter, upright):
     return lines
 
 
-def find_tables(view, words, formulas, args, dpi, bold=lambda number: False):
+def frame_and_grids(rules, posts, letter):
+    """A frame around a table touches it here and there. Returns the lines of the frame and
+    a list of (rules, posts) of the grids that stand free inside it."""
+    if len(rules) < 5 or len(posts) < 4:
+        return rules, posts, []
+    top, bottom = min(post[2] for post in posts), max(post[3] for post in posts)
+    tall = sorted((post for post in posts if post[3] - post[2] >= 0.93 * (bottom - top)), key=lambda post: post[0] + post[1] * (top + bottom) / 2)
+    at = lambda line: line[0] + line[1] * (line[2] + line[3]) / 2
+    grids = []
+    for left, right in zip([None, *tall], [*tall, None]):
+        low, high = at(left) + 0.4 * letter if left else -math.inf, at(right) - 0.4 * letter if right else math.inf
+        inner = [post for post in posts if low < at(post) < high and post[2] > top + 0.4 * letter and post[3] < bottom - 0.4 * letter]
+        # One that runs on into the next drawing is cut off.
+        end = max((rule[3] for rule in rules if low < rule[2] and rule[3] < high), default=0)
+        across = [rule for rule in rules if low < rule[2] < end - 5 * letter and top + 0.4 * letter < at(rule) < bottom - 0.4 * letter]
+        if len(inner) < 3 or len(across) < 3:
+            continue
+        # Free on all sides, and with real air above or below.
+        if max(min(map(at, across)) - top, bottom - max(map(at, across))) > 2 * letter:
+            rules = [rule for rule in rules if rule not in across]
+            posts = [post for post in posts if post not in inner]
+            grids.append(([(*rule[:3], min(rule[3], end)) for rule in across], inner))
+    return rules, posts, grids
+
+
+def is_karnaugh_map(box, words, rows, columns):
+    """Whether the columns are headed 00 01 11 10, whatever OCR made of the zeros."""
+    x0, y0, x1, y1 = box
+    lines = {}
+    for text, x, y, width, height, _ in words:
+        middle = (y + height / 2) * rows
+        if x0 <= (x + width / 2) * columns <= x1 and y0 <= middle <= y1:
+            place = next((other for other in lines if abs(other - middle) < 0.6 * height * rows), middle)
+            lines.setdefault(place, []).append((x, text))
+    return any("00011110" in "".join(text for _, text in sorted(line)).translate(str.maketrans("OoQlI|i!", "00011111"))
+               for line in lines.values())
+
+
+def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, drawings=None, frames=None):
     """Tables: {"box" in page fractions, "columns" widths, "rows" of cells, "words" inside}.
 
     The rules give the columns and the bands; where a band holds several rows
     without rules between them, the lines of text tell them apart. Where no rules part
-    the columns, open_tables looks for the gaps between them.
+    the columns, open_tables looks for the gaps between them. Grids that are drawings, such
+    as Karnaugh maps, are no tables: their boxes join the list of `drawings`. The lines of frames around tables
+    and drawings, as (x0, y0, x1, y1), join `frames`.
     """
     small, clean, letter, _ = view
     rows, columns = clean.shape
@@ -65,24 +105,89 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False):
     np.minimum.at(darkest, labels.ravel(), bare.ravel())
     marks = [(x, y, wide, tall, x + wide / 2, y + tall / 2)
              for (x, y, wide, tall, area), dark in zip(stats[1:].tolist(), darkest[1:].tolist()) if area >= 4 and dark < 125]
-    found, free = [], []
+    strokes = [(x, y, wide, tall, x + wide / 2, y + tall / 2) for x, y, wide, tall, _ in stats[1:].tolist() if min(wide, tall) > 2 * letter]
+    found, free, sketches, grids = [], [], [], []
+    ruled, framing = [], []
     for group in range(1, groups.max() + 1):
-        rules = [line for line in across if group_of(line, False) == group]
-        table = table_grid(rules, [line for line in down if group_of(line, True) == group], marks, letter)
+        rules, posts = ([line for line in lines if group_of(line, upright) == group] for lines, upright in ((across, False), (down, True)))
+        rules, posts, within = frame_and_grids(rules, posts, letter)
+        ruled += [(rules, posts), *within]
+        framing += [rules] if within else []
+    for rules, posts in ruled:
+        if len(rules) >= 2 and len(posts) >= 2:
+            grids.append((min(line[2] for line in rules), min(line[2] for line in posts),
+                          max(line[3] for line in rules), max(line[3] for line in posts), rules, posts))
+        table = table_grid(rules, posts, marks, letter)
         if table:
-            found.append(table)
+            found.append(dict(table, rules=rules))
         else:
             free += rules
+
+    def around(outer, inner):
+        # A frame bends away at the edge of a page, so its end may be missing.
+        shared = max(0, min(outer[2], inner[2]) - max(outer[0], inner[0])) * max(0, min(outer[3], inner[3]) - max(outer[1], inner[1]))
+        size = (inner[2] - inner[0]) * (inner[3] - inner[1])
+        within = outer[1] - letter < inner[1] and inner[3] < outer[3] + letter
+        return shared > (0.2 if within else 0.5) * size and size < 0.7 * (outer[2] - outer[0]) * (outer[3] - outer[1])
+
+    layouts = [grid for grid in grids if grid[4] in framing or any(len(other[4]) >= 3 and len(other[5]) >= 3 and around(grid, other) for other in grids if other is not grid)]
+    grids = [grid for grid in grids if grid not in layouts]
+    for x0, y0, x1, y1, rules, posts in grids:
+        # A line across a corner, or a loop around some cells: too big for a letter both ways.
+        shapes = [mark for mark in strokes if x0 - letter < mark[4] < x1 + letter and y0 - letter < mark[5] < y1 + letter
+                  and 2 * letter < min(mark[2], mark[3]) and max(mark[2], mark[3]) < 0.9 * max(x1 - x0, y1 - y0)]
+        if len(rules) >= 3 and len(posts) >= 3 and (shapes or is_karnaugh_map(
+                (x0 - 3 * letter, y0 - 3 * letter, x1 + letter, y1 + letter), words, rows, columns)):
+            # With the letters and numbers along its sides.
+            others = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words if x * columns < x0 - 3 * letter]
+            inside = [mark for mark in marks if x0 - 2.5 * letter < mark[4] < x1 + letter and y0 - 0.5 * letter < mark[5] < y1 + letter
+                      and not any(a <= mark[4] <= c and b <= mark[5] <= d for a, b, c, d in others)]
+            sketches.append((min([x0] + [mark[0] for mark in inside]), min([y0] + [mark[1] for mark in inside]),
+                             max([x1] + [mark[0] + mark[2] for mark in inside]), max([y1] + [mark[1] + mark[3] for mark in inside])))
+    # Around another grid, rules are only a frame: what else is in there is text.
+    found = [table for table in found if table["rules"] not in framing and not any(around(table["box"], grid) and len(grid[4]) >= 3 and len(grid[5]) >= 3 for grid in grids) and not any(
+        min(box[2], table["box"][2]) - max(box[0], table["box"][0]) > 0.5 * (table["box"][2] - table["box"][0])
+        and min(box[3], table["box"][3]) - max(box[1], table["box"][1]) > 0.5 * (table["box"][3] - table["box"][1]) for box in sketches)]
+    if sketches:
+        # Where the page bends, lines go on that are not straight enough to be found.
+        joined = ink.copy()
+        for *_, rules, posts in layouts:
+            for lines, upright in ((rules, False), (posts, True)):
+                for offset, slope, start, end in lines:
+                    ends = [(start, round(offset + slope * start)), (end, round(offset + slope * end))]
+                    cv2.line(joined, *(point[::-1] if upright else point for point in ends), 0, max(3, round(0.6 * letter)))
+        pieces = cv2.connectedComponentsWithStats(joined, 8)[2][1:].tolist()
+        for number, (x0, y0, x1, y1) in enumerate(sketches):
+            for x, y, wide, tall, _ in pieces:
+                if (max(wide, tall) > 2.5 * letter and min(x + wide, x1) - max(x, x0) > 0 and min(y + tall, y1) - max(y, y0) > 0
+                        and max(x1, x + wide) - min(x0, x) < 2.4 * (sketches[number][2] - sketches[number][0])
+                        and max(y1, y + tall) - min(y0, y) < 1.4 * (sketches[number][3] - sketches[number][1])):
+                    x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x + wide), max(y1, y + tall)
+            sketches[number] = x0, y0, x1, y1
+    if frames is not None:
+        for *_, rules, posts in layouts:
+            frames += [(start / columns, (offset + slope * start) / rows, end / columns, (offset + slope * end) / rows) for offset, slope, start, end in rules]
+            frames += [((offset + slope * start) / columns, start / rows, (offset + slope * end) / columns, end / rows) for offset, slope, start, end in posts]
+    if sketches:
+        free = [rule for rule in free if not any(box[1] - letter < rule[0] < box[3] + letter for box in sketches)]
+        if drawings is not None:
+            drawings += [(x0 / columns, y0 / rows, x1 / columns, y1 / rows) for x0, y0, x1, y1 in sketches]
     elsewhere = [i for i, (_, x, y, w, h, _) in enumerate(words) if not any(
-        x0 <= (x + w / 2) * columns <= x1 and y0 <= (y + h / 2) * rows <= y1 for x0, y0, x1, y1 in (table["box"] for table in found))]
+        x0 <= (x + w / 2) * columns <= x1 and y0 <= (y + h / 2) * rows <= y1 for x0, y0, x1, y1 in [*(table["box"] for table in found), *sketches])]
     if elsewhere:
         # Alone on its row, a rule was erased along with the dot leaders.
         free += [rule for rule in ruled_lines((scan_image(small) < 190).astype(np.uint8), letter, False)
                  if all(abs(rule[0] - other[0]) > letter for other in across)]
         for rules, gaps in open_tables(free, [words[i] for i in elsewhere], lambda i: bold(elsewhere[i]), letter, rows, columns):
             table = table_grid(rules, gaps, marks, letter)
-            if table:
-                found.append(table)
+            if not table:
+                continue
+            x0, y0, x1, y1 = table["box"]
+            # A drawing with its labels, or the head of a grid too bent to follow.
+            if any(x0 < mark[4] < x1 and y0 < mark[5] < y1 for mark in strokes) or any(
+                    x0 < offset + slope * start < x1 and start < y1 + letter and end > y1 + 5 * letter for offset, slope, start, end in down):
+                continue
+            found.append(table)
     if found:
         read_cells(found, bare, letter, words, formulas, args, dpi)
     for table in found:
@@ -387,6 +492,46 @@ def table_grid(across, down, marks, letter):
             "columns": [at(b, middle_y) - at(a, middle_y) for a, b in zip(xs, xs[1:])], "letter": letter}
 
 
+def upright_stem(piece):
+    """Whether a glyph is one straight stroke between its ends: a 1, and not an f, a 7 or a 3."""
+    tall = len(piece)
+    middles, sides = [], []
+    for row in piece[round(0.3 * tall):round(0.8 * tall)]:
+        places = np.flatnonzero(row)
+        if not len(places) or places[-1] - places[0] >= max(len(places) + 1, 0.4 * tall):
+            return False
+        middles.append((places[0] + places[-1]) / 2)
+        sides.append(places[-1])
+    # The flag of a 1 points to the left, the hook of an f to the right.
+    if not sides or np.flatnonzero(piece[:max(1, round(0.3 * tall))].any(axis=0))[-1] > statistics.median(sides) + max(2, 0.1 * tall):
+        return False
+    return max(middles) - min(middles) <= max(1.5, 0.09 * tall)
+
+
+def digit_shapes(line, bare, letter):
+    """The line of a cell as zeros and ones when its glyphs are nothing else, or None.
+    In truth tables they stand alone, and Tesseract reads 'ol', 'Il' or a bullet. A box
+    printed in their place stays one."""
+    glyphs = sorted(mark for mark in line["marks"] if mark[2] * mark[3] > 0.05 * letter ** 2)
+    digits, before = "", None
+    for x, y, wide, tall, *_ in glyphs:
+        if not 1.1 * letter <= tall <= 1.75 * letter or wide > 1.2 * letter:
+            return None
+        piece = cv2.copyMakeBorder((bare[y:y + tall, x:x + wide] < 170).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+        holes = cv2.connectedComponentsWithStats(1 - piece, connectivity=4)[2][2:]
+        hole = max(holes.tolist(), key=lambda hole: hole[4], default=None)
+        if hole and hole[3] >= 0.55 * tall and hole[2] >= 0.25 * wide and 0.4 <= wide / tall <= 0.85:
+            # A box is what a printer puts for a sign it does not have.
+            digit = "□" if piece.sum() + hole[4] > 0.94 * wide * tall else "0"
+        elif not hole and wide <= 0.6 * tall and upright_stem(piece[1:-1, 1:-1]):
+            digit = "1"
+        else:
+            return None
+        digits += " " * (before is not None and x - before > 0.7 * letter) + digit
+        before = x + wide
+    return digits or None
+
+
 def read_cells(tables, bare, letter, words, formulas, args, dpi):
     """Read every line of every cell by itself: without its rules and neighbors
     Tesseract makes fewer mistakes, and it no longer skips lone letters."""
@@ -415,10 +560,14 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
     before = [[] for _ in lines]
     for word in words:
         x, y = (word[1] + word[3] / 2) * columns, (word[2] + word[4] / 2) * rows
-        near = [(abs((y0 + y1) / 2 - y), i) for i, (x0, y0, x1, y1) in enumerate(patches) if x0 <= x <= x1 and y0 <= y <= y1]
+        # One that reaches into the next cell is several of them run together.
+        near = [(abs((y0 + y1) / 2 - y), i) for i, (x0, y0, x1, y1) in enumerate(patches) if x0 <= x <= x1 and y0 <= y <= y1
+                and min(x1, (word[1] + word[3]) * columns) - max(x0, word[1] * columns) > 0.7 * word[3] * columns]
         if near:
             before[min(near)[1]].append(word)
-    for line, reading, known in zip(lines, again, before):
+    shapes = [digit_shapes(line, bare, letter) for line in lines]
+    binary = sum(map(bool, shapes)) >= 6
+    for line, reading, known, digits in zip(lines, again, before, shapes):
         known = " ".join(word[0] for word in sorted(known, key=lambda word: word[1]))
         plain = spelled(known)
         text = " ".join(text for text, _ in reading)
@@ -437,6 +586,10 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
         else:
             line["text"] = plain
         line["doubt"] = bool(line["text"]) and bald(plain) != bald(text) and sure < 85 and not FORMULA_MARKS.search(line["text"])
+        if digits and binary and not re.search("[2-9]|^[^\\W\\dDIOQilo_]$", line["text"]) and line["text"].replace(" ", "") != digits.replace(" ", ""):
+            line["text"], line["doubt"] = digits, "□" in digits
+        elif binary and line["text"] in ("ı", "l", "I"):
+            line["text"], line["doubt"] = "1", True
         # Alone in its cell, a Y looks like a yen to Tesseract.
         line["text"] = {"¥": "Y", "|": "1"}.get(line["text"], line["text"])
     # A row of smudges.

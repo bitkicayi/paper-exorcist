@@ -1921,6 +1921,55 @@ def turkish_words(path, words, sure, doubts, args, dpi):
     return result, icons
 
 
+def without_neighbors(words):
+    """The words without those of the next page, of which the photo shows only the ends of
+    lines: a narrow column at the rim, behind a gap that no line crosses."""
+    for mirrored in (False, True):
+        spans = sorted((1 - x - width, 1 - x, i) if mirrored else (x, x + width, i) for i, (_, x, _, width, _, _) in enumerate(words))
+        reach = 0.0
+        for number, (start, end, _) in enumerate(spans):
+            if start > max(0.75, reach + 0.012) and reach > 0.5:
+                rest = spans[number:]
+                rows = {}
+                for _, right, i in rest:
+                    place = next((other for other in rows if abs(other - words[i][2]) < 0.008), words[i][2])
+                    rows[place] = max(rows.get(place, 0), right)
+                if len(rows) >= 3 and sum(right > 0.985 for right in rows.values()) >= 0.5 * len(rows):
+                    gone = {i for *_, i in rest}
+                    words = [word for i, word in enumerate(words) if i not in gone]
+                break
+            reach = max(reach, end)
+    return words
+
+
+def lone_signs(words, letter):
+    """A 1, an f or a 0 alone between words reads as a bar, a slash or an O, and a bar is
+    thrown away later as a piece of some rule. Their size gives them away. `letter` is the
+    letter size in page fractions (width, height)."""
+    lines = {}
+    for word in words:
+        lines.setdefault(word[5], []).append(word)
+    result = []
+    for word in words:
+        text, x, _, width, height, line = word
+        wide, tall = width / letter[0], height / letter[1]
+        sign = re.fullmatch(r"([|lI!]|/|O)([.,;:)]?)", text)
+        beside = [other for other in lines[line] if re.search(r"\w{2}", other[0])]
+        if sign and len(beside) >= 2:
+            if sign[1] in "|lI!" and 1.15 <= tall <= 1.65 and (sign[2] or 0.25 <= wide <= 0.75):
+                text = "1" + sign[2]  # a bar between terms is taller, a rule thinner
+            elif text == "|" and len(beside) >= 5 and 0.8 <= wide < 2 and tall < 3 and (
+                    any(0 < x - other[1] - other[3] < 2.5 * letter[0] for other in beside)
+                    and any(0 < other[1] - x - width < 2.5 * letter[0] for other in beside)):
+                text = "1"  # in the middle of a bent line, boxes are too large
+            elif text == "/" and tall >= 1.6 and wide >= 0.95:
+                text = "f"
+            elif text == "O" and 1.15 <= tall <= 1.65 and wide < 0.8 * tall:
+                text = "0"
+        result.append((text, *word[1:]))
+    return result
+
+
 def reading_view(rgb):
     """The page with letters about OCR_LETTER_PX tall: (colors, cleaned gray, letter height, scale)."""
     height = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
@@ -1966,12 +2015,52 @@ def ruled_lines(ink, letter, upright):
     return lines
 
 
-def find_tables(view, words, formulas, args, dpi, bold=lambda number: False):
+def frame_and_grids(rules, posts, letter):
+    """A frame around a table touches it here and there. Returns the lines of the frame and
+    a list of (rules, posts) of the grids that stand free inside it."""
+    if len(rules) < 5 or len(posts) < 4:
+        return rules, posts, []
+    top, bottom = min(post[2] for post in posts), max(post[3] for post in posts)
+    tall = sorted((post for post in posts if post[3] - post[2] >= 0.93 * (bottom - top)), key=lambda post: post[0] + post[1] * (top + bottom) / 2)
+    at = lambda line: line[0] + line[1] * (line[2] + line[3]) / 2
+    grids = []
+    for left, right in zip([None, *tall], [*tall, None]):
+        low, high = at(left) + 0.4 * letter if left else -math.inf, at(right) - 0.4 * letter if right else math.inf
+        inner = [post for post in posts if low < at(post) < high and post[2] > top + 0.4 * letter and post[3] < bottom - 0.4 * letter]
+        # One that runs on into the next drawing is cut off.
+        end = max((rule[3] for rule in rules if low < rule[2] and rule[3] < high), default=0)
+        across = [rule for rule in rules if low < rule[2] < end - 5 * letter and top + 0.4 * letter < at(rule) < bottom - 0.4 * letter]
+        if len(inner) < 3 or len(across) < 3:
+            continue
+        # Free on all sides, and with real air above or below.
+        if max(min(map(at, across)) - top, bottom - max(map(at, across))) > 2 * letter:
+            rules = [rule for rule in rules if rule not in across]
+            posts = [post for post in posts if post not in inner]
+            grids.append(([(*rule[:3], min(rule[3], end)) for rule in across], inner))
+    return rules, posts, grids
+
+
+def is_karnaugh_map(box, words, rows, columns):
+    """Whether the columns are headed 00 01 11 10, whatever OCR made of the zeros."""
+    x0, y0, x1, y1 = box
+    lines = {}
+    for text, x, y, width, height, _ in words:
+        middle = (y + height / 2) * rows
+        if x0 <= (x + width / 2) * columns <= x1 and y0 <= middle <= y1:
+            place = next((other for other in lines if abs(other - middle) < 0.6 * height * rows), middle)
+            lines.setdefault(place, []).append((x, text))
+    return any("00011110" in "".join(text for _, text in sorted(line)).translate(str.maketrans("OoQlI|i!", "00011111"))
+               for line in lines.values())
+
+
+def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, drawings=None, frames=None):
     """Tables: {"box" in page fractions, "columns" widths, "rows" of cells, "words" inside}.
 
     The rules give the columns and the bands; where a band holds several rows
     without rules between them, the lines of text tell them apart. Where no rules part
-    the columns, open_tables looks for the gaps between them.
+    the columns, open_tables looks for the gaps between them. Grids that are drawings, such
+    as Karnaugh maps, are no tables: their boxes join the list of `drawings`. The lines of frames around tables
+    and drawings, as (x0, y0, x1, y1), join `frames`.
     """
     small, clean, letter, _ = view
     rows, columns = clean.shape
@@ -1999,24 +2088,89 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False):
     np.minimum.at(darkest, labels.ravel(), bare.ravel())
     marks = [(x, y, wide, tall, x + wide / 2, y + tall / 2)
              for (x, y, wide, tall, area), dark in zip(stats[1:].tolist(), darkest[1:].tolist()) if area >= 4 and dark < 125]
-    found, free = [], []
+    strokes = [(x, y, wide, tall, x + wide / 2, y + tall / 2) for x, y, wide, tall, _ in stats[1:].tolist() if min(wide, tall) > 2 * letter]
+    found, free, sketches, grids = [], [], [], []
+    ruled, framing = [], []
     for group in range(1, groups.max() + 1):
-        rules = [line for line in across if group_of(line, False) == group]
-        table = table_grid(rules, [line for line in down if group_of(line, True) == group], marks, letter)
+        rules, posts = ([line for line in lines if group_of(line, upright) == group] for lines, upright in ((across, False), (down, True)))
+        rules, posts, within = frame_and_grids(rules, posts, letter)
+        ruled += [(rules, posts), *within]
+        framing += [rules] if within else []
+    for rules, posts in ruled:
+        if len(rules) >= 2 and len(posts) >= 2:
+            grids.append((min(line[2] for line in rules), min(line[2] for line in posts),
+                          max(line[3] for line in rules), max(line[3] for line in posts), rules, posts))
+        table = table_grid(rules, posts, marks, letter)
         if table:
-            found.append(table)
+            found.append(dict(table, rules=rules))
         else:
             free += rules
+
+    def around(outer, inner):
+        # A frame bends away at the edge of a page, so its end may be missing.
+        shared = max(0, min(outer[2], inner[2]) - max(outer[0], inner[0])) * max(0, min(outer[3], inner[3]) - max(outer[1], inner[1]))
+        size = (inner[2] - inner[0]) * (inner[3] - inner[1])
+        within = outer[1] - letter < inner[1] and inner[3] < outer[3] + letter
+        return shared > (0.2 if within else 0.5) * size and size < 0.7 * (outer[2] - outer[0]) * (outer[3] - outer[1])
+
+    layouts = [grid for grid in grids if grid[4] in framing or any(len(other[4]) >= 3 and len(other[5]) >= 3 and around(grid, other) for other in grids if other is not grid)]
+    grids = [grid for grid in grids if grid not in layouts]
+    for x0, y0, x1, y1, rules, posts in grids:
+        # A line across a corner, or a loop around some cells: too big for a letter both ways.
+        shapes = [mark for mark in strokes if x0 - letter < mark[4] < x1 + letter and y0 - letter < mark[5] < y1 + letter
+                  and 2 * letter < min(mark[2], mark[3]) and max(mark[2], mark[3]) < 0.9 * max(x1 - x0, y1 - y0)]
+        if len(rules) >= 3 and len(posts) >= 3 and (shapes or is_karnaugh_map(
+                (x0 - 3 * letter, y0 - 3 * letter, x1 + letter, y1 + letter), words, rows, columns)):
+            # With the letters and numbers along its sides.
+            others = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words if x * columns < x0 - 3 * letter]
+            inside = [mark for mark in marks if x0 - 2.5 * letter < mark[4] < x1 + letter and y0 - 0.5 * letter < mark[5] < y1 + letter
+                      and not any(a <= mark[4] <= c and b <= mark[5] <= d for a, b, c, d in others)]
+            sketches.append((min([x0] + [mark[0] for mark in inside]), min([y0] + [mark[1] for mark in inside]),
+                             max([x1] + [mark[0] + mark[2] for mark in inside]), max([y1] + [mark[1] + mark[3] for mark in inside])))
+    # Around another grid, rules are only a frame: what else is in there is text.
+    found = [table for table in found if table["rules"] not in framing and not any(around(table["box"], grid) and len(grid[4]) >= 3 and len(grid[5]) >= 3 for grid in grids) and not any(
+        min(box[2], table["box"][2]) - max(box[0], table["box"][0]) > 0.5 * (table["box"][2] - table["box"][0])
+        and min(box[3], table["box"][3]) - max(box[1], table["box"][1]) > 0.5 * (table["box"][3] - table["box"][1]) for box in sketches)]
+    if sketches:
+        # Where the page bends, lines go on that are not straight enough to be found.
+        joined = ink.copy()
+        for *_, rules, posts in layouts:
+            for lines, upright in ((rules, False), (posts, True)):
+                for offset, slope, start, end in lines:
+                    ends = [(start, round(offset + slope * start)), (end, round(offset + slope * end))]
+                    cv2.line(joined, *(point[::-1] if upright else point for point in ends), 0, max(3, round(0.6 * letter)))
+        pieces = cv2.connectedComponentsWithStats(joined, 8)[2][1:].tolist()
+        for number, (x0, y0, x1, y1) in enumerate(sketches):
+            for x, y, wide, tall, _ in pieces:
+                if (max(wide, tall) > 2.5 * letter and min(x + wide, x1) - max(x, x0) > 0 and min(y + tall, y1) - max(y, y0) > 0
+                        and max(x1, x + wide) - min(x0, x) < 2.4 * (sketches[number][2] - sketches[number][0])
+                        and max(y1, y + tall) - min(y0, y) < 1.4 * (sketches[number][3] - sketches[number][1])):
+                    x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x + wide), max(y1, y + tall)
+            sketches[number] = x0, y0, x1, y1
+    if frames is not None:
+        for *_, rules, posts in layouts:
+            frames += [(start / columns, (offset + slope * start) / rows, end / columns, (offset + slope * end) / rows) for offset, slope, start, end in rules]
+            frames += [((offset + slope * start) / columns, start / rows, (offset + slope * end) / columns, end / rows) for offset, slope, start, end in posts]
+    if sketches:
+        free = [rule for rule in free if not any(box[1] - letter < rule[0] < box[3] + letter for box in sketches)]
+        if drawings is not None:
+            drawings += [(x0 / columns, y0 / rows, x1 / columns, y1 / rows) for x0, y0, x1, y1 in sketches]
     elsewhere = [i for i, (_, x, y, w, h, _) in enumerate(words) if not any(
-        x0 <= (x + w / 2) * columns <= x1 and y0 <= (y + h / 2) * rows <= y1 for x0, y0, x1, y1 in (table["box"] for table in found))]
+        x0 <= (x + w / 2) * columns <= x1 and y0 <= (y + h / 2) * rows <= y1 for x0, y0, x1, y1 in [*(table["box"] for table in found), *sketches])]
     if elsewhere:
         # Alone on its row, a rule was erased along with the dot leaders.
         free += [rule for rule in ruled_lines((scan_image(small) < 190).astype(np.uint8), letter, False)
                  if all(abs(rule[0] - other[0]) > letter for other in across)]
         for rules, gaps in open_tables(free, [words[i] for i in elsewhere], lambda i: bold(elsewhere[i]), letter, rows, columns):
             table = table_grid(rules, gaps, marks, letter)
-            if table:
-                found.append(table)
+            if not table:
+                continue
+            x0, y0, x1, y1 = table["box"]
+            # A drawing with its labels, or the head of a grid too bent to follow.
+            if any(x0 < mark[4] < x1 and y0 < mark[5] < y1 for mark in strokes) or any(
+                    x0 < offset + slope * start < x1 and start < y1 + letter and end > y1 + 5 * letter for offset, slope, start, end in down):
+                continue
+            found.append(table)
     if found:
         read_cells(found, bare, letter, words, formulas, args, dpi)
     for table in found:
@@ -2321,6 +2475,46 @@ def table_grid(across, down, marks, letter):
             "columns": [at(b, middle_y) - at(a, middle_y) for a, b in zip(xs, xs[1:])], "letter": letter}
 
 
+def upright_stem(piece):
+    """Whether a glyph is one straight stroke between its ends: a 1, and not an f, a 7 or a 3."""
+    tall = len(piece)
+    middles, sides = [], []
+    for row in piece[round(0.3 * tall):round(0.8 * tall)]:
+        places = np.flatnonzero(row)
+        if not len(places) or places[-1] - places[0] >= max(len(places) + 1, 0.4 * tall):
+            return False
+        middles.append((places[0] + places[-1]) / 2)
+        sides.append(places[-1])
+    # The flag of a 1 points to the left, the hook of an f to the right.
+    if not sides or np.flatnonzero(piece[:max(1, round(0.3 * tall))].any(axis=0))[-1] > statistics.median(sides) + max(2, 0.1 * tall):
+        return False
+    return max(middles) - min(middles) <= max(1.5, 0.09 * tall)
+
+
+def digit_shapes(line, bare, letter):
+    """The line of a cell as zeros and ones when its glyphs are nothing else, or None.
+    In truth tables they stand alone, and Tesseract reads 'ol', 'Il' or a bullet. A box
+    printed in their place stays one."""
+    glyphs = sorted(mark for mark in line["marks"] if mark[2] * mark[3] > 0.05 * letter ** 2)
+    digits, before = "", None
+    for x, y, wide, tall, *_ in glyphs:
+        if not 1.1 * letter <= tall <= 1.75 * letter or wide > 1.2 * letter:
+            return None
+        piece = cv2.copyMakeBorder((bare[y:y + tall, x:x + wide] < 170).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+        holes = cv2.connectedComponentsWithStats(1 - piece, connectivity=4)[2][2:]
+        hole = max(holes.tolist(), key=lambda hole: hole[4], default=None)
+        if hole and hole[3] >= 0.55 * tall and hole[2] >= 0.25 * wide and 0.4 <= wide / tall <= 0.85:
+            # A box is what a printer puts for a sign it does not have.
+            digit = "□" if piece.sum() + hole[4] > 0.94 * wide * tall else "0"
+        elif not hole and wide <= 0.6 * tall and upright_stem(piece[1:-1, 1:-1]):
+            digit = "1"
+        else:
+            return None
+        digits += " " * (before is not None and x - before > 0.7 * letter) + digit
+        before = x + wide
+    return digits or None
+
+
 def read_cells(tables, bare, letter, words, formulas, args, dpi):
     """Read every line of every cell by itself: without its rules and neighbors
     Tesseract makes fewer mistakes, and it no longer skips lone letters."""
@@ -2349,10 +2543,14 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
     before = [[] for _ in lines]
     for word in words:
         x, y = (word[1] + word[3] / 2) * columns, (word[2] + word[4] / 2) * rows
-        near = [(abs((y0 + y1) / 2 - y), i) for i, (x0, y0, x1, y1) in enumerate(patches) if x0 <= x <= x1 and y0 <= y <= y1]
+        # One that reaches into the next cell is several of them run together.
+        near = [(abs((y0 + y1) / 2 - y), i) for i, (x0, y0, x1, y1) in enumerate(patches) if x0 <= x <= x1 and y0 <= y <= y1
+                and min(x1, (word[1] + word[3]) * columns) - max(x0, word[1] * columns) > 0.7 * word[3] * columns]
         if near:
             before[min(near)[1]].append(word)
-    for line, reading, known in zip(lines, again, before):
+    shapes = [digit_shapes(line, bare, letter) for line in lines]
+    binary = sum(map(bool, shapes)) >= 6
+    for line, reading, known, digits in zip(lines, again, before, shapes):
         known = " ".join(word[0] for word in sorted(known, key=lambda word: word[1]))
         plain = spelled(known)
         text = " ".join(text for text, _ in reading)
@@ -2371,6 +2569,10 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
         else:
             line["text"] = plain
         line["doubt"] = bool(line["text"]) and bald(plain) != bald(text) and sure < 85 and not FORMULA_MARKS.search(line["text"])
+        if digits and binary and not re.search("[2-9]|^[^\\W\\dDIOQilo_]$", line["text"]) and line["text"].replace(" ", "") != digits.replace(" ", ""):
+            line["text"], line["doubt"] = digits, "□" in digits
+        elif binary and line["text"] in ("ı", "l", "I"):
+            line["text"], line["doubt"] = "1", True
         # Alone in its cell, a Y looks like a yen to Tesseract.
         line["text"] = {"¥": "Y", "|": "1"}.get(line["text"], line["text"])
     # A row of smudges.
@@ -2380,11 +2582,47 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
                                 for cell in row)]
 
 
-def find_figures(view, rgb, words, formulas=(), tables=()):
+def off_page(rgb, dark=0.25):
+    """What is not the page: a hand, the desk, the dark behind the book. A map of the photo,
+    at most 500 pixels long. All of it comes in from the rim. `dark` is a share of the
+    light on the paper."""
+    scale = min(1.0, 500 / max(rgb.shape[:2]))
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    lab = cv2.medianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB), 7).astype(np.float32)
+    light = lab[..., 0]
+    paper = np.median(lab[light >= np.median(light)], axis=0)
+    strange = (np.hypot(lab[..., 1] - paper[1], lab[..., 2] - paper[2]) > 14) | (light < dark * paper[0])
+    strange = cv2.morphologyEx(strange.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(strange, 8)
+    left, top, wide, tall, area = stats.T
+    rim = (left == 0) | (top == 0) | (left + wide == strange.shape[1]) | (top + tall == strange.shape[0])
+    rim &= area > 0.002 * strange.size
+    rim[0] = False
+    for number in np.flatnonzero(rim):
+        # A hand ends at once. Where one lamp takes over from another, the page only
+        # changes its color little by little.
+        piece = (labels == number).astype(np.uint8)
+        within = (piece > 0) & (cv2.erode(piece, np.ones((13, 13), np.uint8)) == 0) & (cv2.erode(piece, np.ones((5, 5), np.uint8)) > 0)
+        beyond = (cv2.dilate(piece, np.ones((13, 13), np.uint8)) > 0) & (cv2.dilate(piece, np.ones((5, 5), np.uint8)) == 0)
+        if within.any() and beyond.any() and np.linalg.norm(np.median(lab[within], axis=0) - np.median(lab[beyond], axis=0)) < 14:
+            rim[number] = False
+    return cv2.dilate(rim[labels].astype(np.uint8), np.ones((5, 5), np.uint8))
+
+
+def share_in(chart, box):
+    """How much of a box, in page fractions, the map covers."""
+    rows, columns = chart.shape
+    x0, y0, x1, y1 = box
+    part = chart[max(0, int(y0 * rows)):max(1, math.ceil(y1 * rows)), max(0, int(x0 * columns)):max(1, math.ceil(x1 * columns))]
+    return float(part.mean()) if part.size else 0.0
+
+
+def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=()):
     """Drawings and photographs on a page: (box in page fractions, picture file, labels).
 
     Whatever is too big to be a letter and is neither a rule nor a table starts a
-    figure; the marks and short labels close to it belong to it as well.
+    figure; the marks and short labels close to it belong to it as well. `drawings` are
+    boxes known to be figures, `frames` lines that only stand around things.
     """
     small, clean, letter, scale = view
     rows, columns = small.shape[:2]
@@ -2410,8 +2648,9 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     photos = pictures[labels]
 
     ink = ((clean < 170) | photos).astype(np.uint8)
-    for table in tables:
-        x0, y0, x1, y1 = table["box"]
+    for x0, y0, x1, y1 in frames:
+        cv2.line(ink, (round(x0 * columns), round(y0 * rows)), (round(x1 * columns), round(y1 * rows)), 0, max(3, round(0.9 * letter)))
+    for x0, y0, x1, y1 in [*(table["box"] for table in tables), *drawings]:
         air = round(0.5 * letter)
         ink[max(0, round(y0 * rows) - air):round(y1 * rows) + air, max(0, round(x0 * columns) - air):round(x1 * columns) + air] = 0
     boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
@@ -2451,6 +2690,9 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     in_prose = np.bincount(labels[prose > 0], minlength=len(stats)) / counted
     big = (np.maximum(wide, tall) >= 2.5 * letter) & ((in_word < 0.6) | (tall > 3 * letter)) & (in_prose < 0.5)
     rule = (tall <= 0.6 * letter + 0.03 * wide) & (wide > 8 * letter) | (wide <= 0.6 * letter + 0.03 * tall) & (tall > 12 * letter)
+    # A rule bends with its page: long, low and thin all the same.
+    # Some have the title of a box hanging on them.
+    rule |= (wide > 12 * letter) & (tall < 4.5 * letter) & (tall < 0.11 * wide) & (area < 0.35 * wide * tall)
     seeds = big & ~rule
     seeds[0] = False
     loose = (area >= 3) & (in_prose < 0.3) & ~rule
@@ -2465,24 +2707,9 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     _, groups = cv2.connectedComponents(near, connectivity=8)
     started = seeds[labels] & (mass > 0)
     found = []
-    for group in np.unique(groups[started]):
-        inside = (groups == group) & (mass > 0)
-        ys, xs = np.nonzero(inside)
-        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-        width, tall = x1 - x0, y1 - y0
-        start = started & inside
-        if (min(width, tall) < 4 * letter or max(width, tall) < 8 * letter
-                # Fingers and shadows come in from the side; big letters are a title.
-                or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
-                or covered[start].mean() > 0.6
-                # A frame around sentences is a definition in a box, not a drawing.
-                or prose[y0:y1, x0:x1].mean() > 0.25):
-            continue
-        labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
-                         if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
-                         prose[min(rows - 1, int((b + d) / 2)), min(columns - 1, int((a + c) / 2))]]
+
+    def cut_out(x0, y0, x1, y1, photo, labels_inside):
         # Air around a drawing; a photograph loses its soft edge instead.
-        photo = photos[y0:y1, x0:x1].mean() > 0.5
         pad = -round(0.15 * letter) if photo else round(0.4 * letter)
         x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(columns, x1 + pad), min(rows, y1 + pad)
         crop = rgb[round(y0 / scale):round(y1 / scale), round(x0 / scale):round(x1 / scale)]
@@ -2500,6 +2727,40 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
             else:
                 picture.quantize(32).save(file, "PNG", optimize=True)
         found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
+
+    strange = off_page(small, 0.4)
+    drawings = [[round(side * full) for side, full in zip(box, (columns, rows) * 2)] for box in drawings if share_in(strange, box) < 0.25]
+    for group in np.unique(groups[started]):
+        inside = (groups == group) & (mass > 0)
+        ys, xs = np.nonzero(inside)
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        width, tall = x1 - x0, y1 - y0
+        start = started & inside
+        if (min(width, tall) < 4 * letter or max(width, tall) < 8 * letter
+                # Fingers and shadows come in from the side; big letters are a title.
+                or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
+                or covered[start].mean() > 0.6
+                or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
+                # A frame around sentences is a definition in a box, not a drawing.
+                or prose[y0:y1, x0:x1].mean() > 0.25):
+            continue
+        labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
+                         if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
+                         prose[min(rows - 1, int((b + d) / 2)), min(columns - 1, int((a + c) / 2))]]
+        beside = next((box for box in drawings if min(x1, box[2]) - max(x0, box[0]) > -letter and min(y1, box[3]) - max(y0, box[1]) > -letter), None)
+        if beside:
+            # A piece of that drawing, if it adds no text; or of the frame around it.
+            whole = [min(x0, beside[0]), min(y0, beside[1]), max(x1, beside[2]), max(y1, beside[3])]
+            air = round(0.15 * width), round(0.15 * tall)
+            if inside[y0 + air[1]:y1 - air[1], x0 + air[0]:x1 - air[0]].sum() > 0.1 * inside.sum() and (
+                    prose[whole[1]:whole[3], whole[0]:whole[2]].sum() - prose[beside[1]:beside[3], beside[0]:beside[2]].sum() < 4 * letter ** 2
+                    and not any(min(whole[2], box[2] * columns) > max(whole[0], box[0] * columns) and min(whole[3], box[3] * rows) > max(whole[1], box[1] * rows)
+                                for box in (table["box"] for table in tables))):
+                beside[:] = whole
+            continue
+        cut_out(x0, y0, x1, y1, photos[y0:y1, x0:x1].mean() > 0.5, labels_inside)
+    for x0, y0, x1, y1 in drawings:
+        cut_out(x0, y0, x1, y1, False, [i for i, (a, b, c, d) in enumerate(boxes) if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1])
     return found
 
 
@@ -2690,6 +2951,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         if pixels is not None:
             doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
             words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
+            words = lone_signs(words, (letters / size[0], letters / size[1]))
             words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
@@ -2706,6 +2968,14 @@ def recognize_words(image, args, effective_dpi, formulas=()):
     if formulas:
         letters = letters or 0.012 * size[1]
         words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
+    strange = off_page(np.asarray(image.convert("RGB")))
+    beside = [word for word in words if share_in(strange, (word[1], word[2], word[1] + word[3], word[2] + word[4])) >= 0.6]
+    # Real words are never thrown away, whatever the light makes of the paper there.
+    real = [word for word in beside if re.search(r"[^\W\d_]{4}", word[0])]
+    known = [word for word in real if any(speller.knows(re.sub(r"\W", "", word[0])) for speller in spellers(args.ocr_lang).values())]
+    if len(real) < 4 or spellers(args.ocr_lang) and len(known) < 0.5 * len(real):
+        words = [word for word in words if word not in beside]
+    words = without_neighbors(words)
     # Read without a doubt elsewhere on the page, a word is a word.
     clear = {word[0].strip(".,;:()“”").lower() for word in words if word[1:3] not in doubts}
     doubts -= {word[1:3] for word in words if len(word[0]) > 1 and word[0].strip(".,;:()“”").lower() in clear}
@@ -2780,12 +3050,12 @@ def render_page(index, path, label, args):
                 if args.docx:
                     colors = [np.asarray(image.convert("RGB")) for image in images]
                     views = [reading_view(rgb) for rgb in colors]
-                    tables = []
-                    for rgb, view, found, equations, layout in zip(colors, views, words, formulas, layouts):
+                    tables, drawings, frames = [], [[] for _ in images], [[] for _ in images]
+                    for rgb, view, found, equations, layout, *sketches in zip(colors, views, words, formulas, layouts, drawings, frames):
                         # Only a page with something like a table needs to know this early.
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
-                                                  lambda number, early=early: "b" in early()[number]) if view else ())
+                                                  lambda number, early=early: "b" in early()[number], *sketches) if view else ())
                     if any(tables):
                         messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
                     styles = [word_styles(rgb, *page) if page[0] else [""] * len(page[1])
@@ -2798,7 +3068,7 @@ def render_page(index, path, label, args):
                                for number, (style, doubt, ink) in enumerate(zip(*page))]
                               for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
-                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables)]
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables, drawings, frames)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 read = [confidence for found in formulas for *_, confidence in found]
@@ -4796,6 +5066,12 @@ def whole_formula(box, latex, glyphs, middles, letter):
     return x0, y0, x1, y1, alone
 
 
+def keep_formulas(rgb, found):
+    """The formulas that are on the page. The reader finds some in the folds of a hand, too."""
+    strange = off_page(rgb) if found else None
+    return [formula for formula in found if share_in(strange, formula[0]) < 0.3]
+
+
 def page_formulas(rgb, args, boxes=None):
     """Formulas on the page, or in these boxes: (box in page fractions, stands alone, LaTeX, confidence)."""
     global FORMULA_MODELS
@@ -4896,7 +5172,7 @@ def page_formulas(rgb, args, boxes=None):
         if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
                 and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
             found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))
-    return found
+    return keep_formulas(rgb, found)
 
 
 def letter_centers(text, left, width):
@@ -5320,7 +5596,9 @@ def mended_word(word, turkish):
     choices = [ACCENT_PAIRS.get(letter, letter) for letter in word]
     if math.prod(map(len, choices)) > 4096:
         return word
-    known = [other for other in map("".join, itertools.product(*choices)) if other != word and turkish.knows(other)]
+    # It forgets accents, it does not invent them; and short pieces are often just that.
+    known = [other for other in map("".join, itertools.product(*choices)) if len(word) >= 5 and other != word and turkish.knows(other)
+             and not any(a in "çğöşüÇĞÖŞÜ" and a != b for a, b in zip(word, other))]
     return known[0] if len(known) == 1 else word
 
 

@@ -1,8 +1,44 @@
-def find_figures(view, rgb, words, formulas=(), tables=()):
+def off_page(rgb, dark=0.25):
+    """What is not the page: a hand, the desk, the dark behind the book. A map of the photo,
+    at most 500 pixels long. All of it comes in from the rim. `dark` is a share of the
+    light on the paper."""
+    scale = min(1.0, 500 / max(rgb.shape[:2]))
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    lab = cv2.medianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB), 7).astype(np.float32)
+    light = lab[..., 0]
+    paper = np.median(lab[light >= np.median(light)], axis=0)
+    strange = (np.hypot(lab[..., 1] - paper[1], lab[..., 2] - paper[2]) > 14) | (light < dark * paper[0])
+    strange = cv2.morphologyEx(strange.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(strange, 8)
+    left, top, wide, tall, area = stats.T
+    rim = (left == 0) | (top == 0) | (left + wide == strange.shape[1]) | (top + tall == strange.shape[0])
+    rim &= area > 0.002 * strange.size
+    rim[0] = False
+    for number in np.flatnonzero(rim):
+        # A hand ends at once. Where one lamp takes over from another, the page only
+        # changes its color little by little.
+        piece = (labels == number).astype(np.uint8)
+        within = (piece > 0) & (cv2.erode(piece, np.ones((13, 13), np.uint8)) == 0) & (cv2.erode(piece, np.ones((5, 5), np.uint8)) > 0)
+        beyond = (cv2.dilate(piece, np.ones((13, 13), np.uint8)) > 0) & (cv2.dilate(piece, np.ones((5, 5), np.uint8)) == 0)
+        if within.any() and beyond.any() and np.linalg.norm(np.median(lab[within], axis=0) - np.median(lab[beyond], axis=0)) < 14:
+            rim[number] = False
+    return cv2.dilate(rim[labels].astype(np.uint8), np.ones((5, 5), np.uint8))
+
+
+def share_in(chart, box):
+    """How much of a box, in page fractions, the map covers."""
+    rows, columns = chart.shape
+    x0, y0, x1, y1 = box
+    part = chart[max(0, int(y0 * rows)):max(1, math.ceil(y1 * rows)), max(0, int(x0 * columns)):max(1, math.ceil(x1 * columns))]
+    return float(part.mean()) if part.size else 0.0
+
+
+def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=()):
     """Drawings and photographs on a page: (box in page fractions, picture file, labels).
 
     Whatever is too big to be a letter and is neither a rule nor a table starts a
-    figure; the marks and short labels close to it belong to it as well.
+    figure; the marks and short labels close to it belong to it as well. `drawings` are
+    boxes known to be figures, `frames` lines that only stand around things.
     """
     small, clean, letter, scale = view
     rows, columns = small.shape[:2]
@@ -28,8 +64,9 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     photos = pictures[labels]
 
     ink = ((clean < 170) | photos).astype(np.uint8)
-    for table in tables:
-        x0, y0, x1, y1 = table["box"]
+    for x0, y0, x1, y1 in frames:
+        cv2.line(ink, (round(x0 * columns), round(y0 * rows)), (round(x1 * columns), round(y1 * rows)), 0, max(3, round(0.9 * letter)))
+    for x0, y0, x1, y1 in [*(table["box"] for table in tables), *drawings]:
         air = round(0.5 * letter)
         ink[max(0, round(y0 * rows) - air):round(y1 * rows) + air, max(0, round(x0 * columns) - air):round(x1 * columns) + air] = 0
     boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
@@ -69,6 +106,9 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     in_prose = np.bincount(labels[prose > 0], minlength=len(stats)) / counted
     big = (np.maximum(wide, tall) >= 2.5 * letter) & ((in_word < 0.6) | (tall > 3 * letter)) & (in_prose < 0.5)
     rule = (tall <= 0.6 * letter + 0.03 * wide) & (wide > 8 * letter) | (wide <= 0.6 * letter + 0.03 * tall) & (tall > 12 * letter)
+    # A rule bends with its page: long, low and thin all the same.
+    # Some have the title of a box hanging on them.
+    rule |= (wide > 12 * letter) & (tall < 4.5 * letter) & (tall < 0.11 * wide) & (area < 0.35 * wide * tall)
     seeds = big & ~rule
     seeds[0] = False
     loose = (area >= 3) & (in_prose < 0.3) & ~rule
@@ -83,24 +123,9 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
     _, groups = cv2.connectedComponents(near, connectivity=8)
     started = seeds[labels] & (mass > 0)
     found = []
-    for group in np.unique(groups[started]):
-        inside = (groups == group) & (mass > 0)
-        ys, xs = np.nonzero(inside)
-        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
-        width, tall = x1 - x0, y1 - y0
-        start = started & inside
-        if (min(width, tall) < 4 * letter or max(width, tall) < 8 * letter
-                # Fingers and shadows come in from the side; big letters are a title.
-                or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
-                or covered[start].mean() > 0.6
-                # A frame around sentences is a definition in a box, not a drawing.
-                or prose[y0:y1, x0:x1].mean() > 0.25):
-            continue
-        labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
-                         if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
-                         prose[min(rows - 1, int((b + d) / 2)), min(columns - 1, int((a + c) / 2))]]
+
+    def cut_out(x0, y0, x1, y1, photo, labels_inside):
         # Air around a drawing; a photograph loses its soft edge instead.
-        photo = photos[y0:y1, x0:x1].mean() > 0.5
         pad = -round(0.15 * letter) if photo else round(0.4 * letter)
         x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), min(columns, x1 + pad), min(rows, y1 + pad)
         crop = rgb[round(y0 / scale):round(y1 / scale), round(x0 / scale):round(x1 / scale)]
@@ -118,6 +143,40 @@ def find_figures(view, rgb, words, formulas=(), tables=()):
             else:
                 picture.quantize(32).save(file, "PNG", optimize=True)
         found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
+
+    strange = off_page(small, 0.4)
+    drawings = [[round(side * full) for side, full in zip(box, (columns, rows) * 2)] for box in drawings if share_in(strange, box) < 0.25]
+    for group in np.unique(groups[started]):
+        inside = (groups == group) & (mass > 0)
+        ys, xs = np.nonzero(inside)
+        x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+        width, tall = x1 - x0, y1 - y0
+        start = started & inside
+        if (min(width, tall) < 4 * letter or max(width, tall) < 8 * letter
+                # Fingers and shadows come in from the side; big letters are a title.
+                or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
+                or covered[start].mean() > 0.6
+                or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
+                # A frame around sentences is a definition in a box, not a drawing.
+                or prose[y0:y1, x0:x1].mean() > 0.25):
+            continue
+        labels_inside = [i for i, (a, b, c, d) in enumerate(boxes)
+                         if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1 and not
+                         prose[min(rows - 1, int((b + d) / 2)), min(columns - 1, int((a + c) / 2))]]
+        beside = next((box for box in drawings if min(x1, box[2]) - max(x0, box[0]) > -letter and min(y1, box[3]) - max(y0, box[1]) > -letter), None)
+        if beside:
+            # A piece of that drawing, if it adds no text; or of the frame around it.
+            whole = [min(x0, beside[0]), min(y0, beside[1]), max(x1, beside[2]), max(y1, beside[3])]
+            air = round(0.15 * width), round(0.15 * tall)
+            if inside[y0 + air[1]:y1 - air[1], x0 + air[0]:x1 - air[0]].sum() > 0.1 * inside.sum() and (
+                    prose[whole[1]:whole[3], whole[0]:whole[2]].sum() - prose[beside[1]:beside[3], beside[0]:beside[2]].sum() < 4 * letter ** 2
+                    and not any(min(whole[2], box[2] * columns) > max(whole[0], box[0] * columns) and min(whole[3], box[3] * rows) > max(whole[1], box[1] * rows)
+                                for box in (table["box"] for table in tables))):
+                beside[:] = whole
+            continue
+        cut_out(x0, y0, x1, y1, photos[y0:y1, x0:x1].mean() > 0.5, labels_inside)
+    for x0, y0, x1, y1 in drawings:
+        cut_out(x0, y0, x1, y1, False, [i for i, (a, b, c, d) in enumerate(boxes) if x0 <= (a + c) / 2 <= x1 and y0 <= (b + d) / 2 <= y1])
     return found
 
 

@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import (FONT, make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
-                       make_colored_photo, make_open_table_page, make_shaded_page,
+                       make_colored_photo, make_logic_page, make_open_table_page, make_shaded_page,
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
 
@@ -668,6 +668,90 @@ class PaperExorcistTest(unittest.TestCase):
         # Contents keep their dots and tabs.
         entry = next(p for p in document.iter(f"{WORD}p") if "badgers" in "".join(p.itertext()))
         self.assertEqual([tab.get(f"{WORD}leader") for tab in entry.iter(f"{WORD}tab") if tab.get(f"{WORD}val") == "right"], ["dot"])
+
+    def test_truth_tables_are_tables_and_karnaugh_maps_pictures(self):
+        output = self.work / "logic.docx"
+        for hand in (False, True):
+            with self.subTest(hand=hand):
+                result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-f", "-o", output, make_logic_page(self.work / "logic.png", hand))
+                self.assertIn("Tablolar: 1 tanesi", result.stderr)
+                self.assertIn("Şekiller: 1 tanesi", result.stderr)
+                with zipfile.ZipFile(output) as archive:
+                    document = ElementTree.fromstring(archive.read("word/document.xml"))
+                    picture = Image.open(io.BytesIO(archive.read(next(name for name in archive.namelist() if "media/" in name))))
+                table, = document.iter(f"{WORD}tbl")
+                rows = [["".join(cell.itertext()) for cell in row.iter(f"{WORD}tc")] for row in table.iter(f"{WORD}tr")]
+                self.assertEqual(rows[1:], [list(f"{i:03b}{int(i in (1, 3, 7))}") for i in range(8)])
+                self.assertEqual("".join(rows[0]).lower(), "xyzf")
+                # The whole map, with what stands along its sides, and no hand.
+                self.assertTrue(1.2 < picture.width / picture.height < 2.4, picture.size)
+                text = " ".join("".join(document.itertext()).split())
+                for words in ("hem 0 hem 1 olabilir", "Below the frame the prose goes on, and every word", "of it has to be there in the end."):
+                    self.assertIn(words, text)
+
+    def test_digit_shapes_tell_zeros_ones_and_boxes(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        serif = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
+
+        def shapes(text, font=FONT):
+            page = Image.new("L", (300, 90), 255)
+            ImageDraw.Draw(page).text((20, 20), text, fill=0, font=ImageFont.truetype(font, 34))
+            bare = np.asarray(page)
+            stats = engine["cv2"].connectedComponentsWithStats((bare < 170).astype(np.uint8), 8)[2][1:]
+            return engine["digit_shapes"]({"marks": [(x, y, wide, tall) for x, y, wide, tall, _ in stats.tolist()]}, bare, 18)
+
+        for font in (FONT, *(serif,) * Path(serif).is_file()):
+            self.assertEqual([shapes(text, font) for text in ("0", "1", "0110")], ["0", "1", "0110"])
+            for text in "23456789fx7":
+                self.assertIsNone(shapes(text, font), text)
+        self.assertEqual(shapes("\u25af"), "□")
+
+    def test_a_lone_one_does_not_vanish(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        letter = (0.01, 0.01)
+
+        def line(*texts):
+            return [(text, i / 10, 0.1, wide, tall, ("1",)) for i, (text, wide, tall) in enumerate(texts)]
+
+        def read(*texts):
+            return [word[0] for word in engine["lone_signs"](line(*texts), letter)]
+
+        prose = ("hem", 0.04, 0.014), ("de", 0.03, 0.014)
+        self.assertEqual(read(*prose, ("|", 0.005, 0.014), ("O", 0.009, 0.014), ("/", 0.012, 0.019)), ["hem", "de", "1", "0", "f"])
+        # A rule is thin, a bar in a formula tall, a slash low, and an O of its own wide.
+        self.assertEqual(read(*prose, ("|", 0.0015, 0.014), ("|", 0.004, 0.022), ("/", 0.007, 0.014), ("O", 0.016, 0.014)), ["hem", "de", "|", "|", "/", "O"])
+        self.assertEqual(read(("|", 0.005, 0.014), ("O", 0.009, 0.014)), ["|", "O"])
+        # Where a line bends the box is too large, but words stand close on both sides.
+        long = [(f"word{i}", 0.1 * i, 0.1, 0.09, 0.014, ("1",)) for i in range(8)]
+        bent = [*long[:4], ("|", 0.4, 0.1, 0.012, 0.027, ("1",)), *((text, x + 0.02, *rest) for text, x, *rest in long[4:])]
+        self.assertEqual(engine["lone_signs"](bent, letter)[4][0], "1")
+        self.assertEqual(engine["lone_signs"](bent[:5], letter)[4][0], "|")
+
+    def test_the_next_page_stays_out(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        page = [(f"word{j}", 0.1 + 0.15 * j, 0.1 + 0.05 * i, 0.13, 0.02, (str(i),)) for i in range(8) for j in range(5)]
+        ends = [(f"cut{i}", 0.92, 0.12 + 0.07 * i, 0.079, 0.02, ("9", str(i))) for i in range(5)]
+        self.assertEqual(engine["without_neighbors"](page + ends), page)
+        # Page numbers of a contents page end before the rim, and stay.
+        numbers = [(str(i), 0.92, 0.1 + 0.05 * i, 0.03, 0.02, (str(i),)) for i in range(8)]
+        self.assertEqual(engine["without_neighbors"](page + numbers), page + numbers)
+
+    def test_a_hand_is_not_the_page_but_a_colored_light_is(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        across = np.linspace(0, 1, 600)[None, :, None]
+        yellow, violet = np.array([235, 215, 170.0]), np.array([150, 135, 175.0])
+        lit = np.repeat(yellow + (violet - yellow) * np.clip(2.5 * across - 1.2, 0, 1), 800, axis=0).astype(np.uint8)
+        self.assertEqual(float(engine["off_page"](lit).mean()), 0.0)
+        engine["cv2"].ellipse(lit, (0, 500), (80, 120), 0, 0, 360, (190, 130, 105), -1)
+        chart = engine["off_page"](lit)
+        self.assertGreater(engine["share_in"](chart, (0, 0.55, 0.08, 0.7)), 0.9)
+        self.assertEqual(engine["share_in"](chart, (0.3, 0, 1, 1)), 0.0)
 
     def test_guessing_ahead_changes_no_reading(self):
         engine = {"__name__": "engine"}

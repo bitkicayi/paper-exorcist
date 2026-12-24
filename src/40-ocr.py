@@ -211,6 +211,55 @@ def turkish_words(path, words, sure, doubts, args, dpi):
     return result, icons
 
 
+def without_neighbors(words):
+    """The words without those of the next page, of which the photo shows only the ends of
+    lines: a narrow column at the rim, behind a gap that no line crosses."""
+    for mirrored in (False, True):
+        spans = sorted((1 - x - width, 1 - x, i) if mirrored else (x, x + width, i) for i, (_, x, _, width, _, _) in enumerate(words))
+        reach = 0.0
+        for number, (start, end, _) in enumerate(spans):
+            if start > max(0.75, reach + 0.012) and reach > 0.5:
+                rest = spans[number:]
+                rows = {}
+                for _, right, i in rest:
+                    place = next((other for other in rows if abs(other - words[i][2]) < 0.008), words[i][2])
+                    rows[place] = max(rows.get(place, 0), right)
+                if len(rows) >= 3 and sum(right > 0.985 for right in rows.values()) >= 0.5 * len(rows):
+                    gone = {i for *_, i in rest}
+                    words = [word for i, word in enumerate(words) if i not in gone]
+                break
+            reach = max(reach, end)
+    return words
+
+
+def lone_signs(words, letter):
+    """A 1, an f or a 0 alone between words reads as a bar, a slash or an O, and a bar is
+    thrown away later as a piece of some rule. Their size gives them away. `letter` is the
+    letter size in page fractions (width, height)."""
+    lines = {}
+    for word in words:
+        lines.setdefault(word[5], []).append(word)
+    result = []
+    for word in words:
+        text, x, _, width, height, line = word
+        wide, tall = width / letter[0], height / letter[1]
+        sign = re.fullmatch(r"([|lI!]|/|O)([.,;:)]?)", text)
+        beside = [other for other in lines[line] if re.search(r"\w{2}", other[0])]
+        if sign and len(beside) >= 2:
+            if sign[1] in "|lI!" and 1.15 <= tall <= 1.65 and (sign[2] or 0.25 <= wide <= 0.75):
+                text = "1" + sign[2]  # a bar between terms is taller, a rule thinner
+            elif text == "|" and len(beside) >= 5 and 0.8 <= wide < 2 and tall < 3 and (
+                    any(0 < x - other[1] - other[3] < 2.5 * letter[0] for other in beside)
+                    and any(0 < other[1] - x - width < 2.5 * letter[0] for other in beside)):
+                text = "1"  # in the middle of a bent line, boxes are too large
+            elif text == "/" and tall >= 1.6 and wide >= 0.95:
+                text = "f"
+            elif text == "O" and 1.15 <= tall <= 1.65 and wide < 0.8 * tall:
+                text = "0"
+        result.append((text, *word[1:]))
+    return result
+
+
 def reading_view(rgb):
     """The page with letters about OCR_LETTER_PX tall: (colors, cleaned gray, letter height, scale)."""
     height = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))

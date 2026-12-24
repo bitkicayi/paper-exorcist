@@ -51,7 +51,9 @@ def mended_word(word, turkish):
     choices = [ACCENT_PAIRS.get(letter, letter) for letter in word]
     if math.prod(map(len, choices)) > 4096:
         return word
-    known = [other for other in map("".join, itertools.product(*choices)) if other != word and turkish.knows(other)]
+    # It forgets accents, it does not invent them; and short pieces are often just that.
+    known = [other for other in map("".join, itertools.product(*choices)) if len(word) >= 5 and other != word and turkish.knows(other)
+             and not any(a in "çğöşüÇĞÖŞÜ" and a != b for a, b in zip(word, other))]
     return known[0] if len(known) == 1 else word
 
 
