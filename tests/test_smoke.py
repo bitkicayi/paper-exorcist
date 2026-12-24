@@ -5,6 +5,8 @@ import shutil
 import stat
 import subprocess
 import ast
+import html
+import io
 import json
 import re
 import string
@@ -13,6 +15,8 @@ import tempfile
 import textwrap
 import types
 import unittest
+import urllib.error
+import urllib.request
 from xml.etree import ElementTree
 import zipfile
 
@@ -671,12 +675,15 @@ class PaperExorcistTest(unittest.TestCase):
         engine["run_tesseract"] = lambda *_: [
             (text, 200, 50 * i, 320 if "," in text else 200, 30, ("1",) * 4, sure) for i, (text, sure) in second.items()]
         args = types.SimpleNamespace(ocr_lang="tur+eng", ocr_psm=3)
-        read, icons = engine["turkish_words"](page, words, [sure for _, sure in first], args, 300)
+        # In doubt before: '¢ikar', settled by the second reading, and 've'.
+        doubts = {words[2][1:3], words[9][1:3]}
+        read, icons = engine["turkish_words"](page, words, [sure for _, sure in first], doubts, args, 300)
         self.assertEqual([word[0] for word in read[1:]], ["çokça", "çıkar", "Bézout", "lığı", "Şimdi", "bölge", "ispatlar", "ve"])
         self.assertEqual([word[0] for word in icons], ["mS"])
+        self.assertEqual(doubts, {words[9][1:3]})
         # With one language there is nothing to settle.
         args.ocr_lang = "tur"
-        read, icons = engine["turkish_words"](page, words, [sure for _, sure in first], args, 300)
+        read, icons = engine["turkish_words"](page, words, [sure for _, sure in first], doubts, args, 300)
         self.assertEqual((len(read), icons), (9, []))
 
     def test_bold_and_italic_words_keep_their_looks(self):
@@ -835,6 +842,105 @@ class PaperExorcistTest(unittest.TestCase):
         self.run_script("-o", pdf, expect=2)
         self.run_script("--reread", "-o", pdf, photos, expect=2)
         self.run_script("--no-ocr", "--book", book, "-o", pdf, photos, expect=2)
+
+    def test_text_survives_the_way_through_the_editor(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        mark, formulas = "\ue000", [((0, 0, 0, 0), False, r"x \in A", 0.9)]
+        for text, styles, heading, source in (
+                (f"One {mark} bold word.", [(0, 3, "b"), (6, 10, "i")], 0, r"**One** $x \in A$ *bold* word."),
+                ("Stars * and 5$ \\ #", [], 2, "## Stars \\* and 5\\$ \\\\ #"), ("# not a heading", [], 0, "\\# not a heading"),
+                ("1.1\tLogic\t36", [(4, 9, "bi")], 0, "1.1\t***Logic***\t36"), ("", [], 0, "")):
+            with self.subTest(text=text):
+                self.assertEqual(engine["written"](text, formulas, styles, heading), source)
+                self.assertEqual(engine["unwritten"](source, formulas), (text, formulas, styles, heading))
+        text, found, styles, _ = engine["unwritten"]("2*3, $y$ and **open", formulas)
+        self.assertEqual((text, styles, found[1][2]), ("2*3, \ue001 and **open", [], "y"))
+
+    def test_corrections_find_their_paragraph_again(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def page(*texts):
+            cell = {"texts": ["cel1", "two"], "styles": [[], []], "doubts": [[(0, 4, "?")], []], "boxes": [[0, 0, 1, 1]] * 2, "column": 0, "span": 1}
+            return [{"text": text, "formulas": [], "styles": [], "doubts": [(0, 1, "?")], "heading": 0} for text in texts] + [
+                {"text": "", "formulas": [], "table": {"rows": [[cell]]}}]
+
+        def shown(paragraphs):
+            return [paragraph["text"] if "table" not in paragraph else paragraph["table"]["rows"][0][0]["texts"] for paragraph in paragraphs]
+
+        def fix(place, was, now):
+            return {"sheet": 0, "place": place, "was": was, "now": now}
+
+        same = "The same line twice."
+        fixes = [fix(1, same, "# The second\nand $x$ more"), fix(2, "Smudge", ""), fix(3, "cel1", "cell\nand a half")]
+        result, lost = engine["corrected"](page(same, same, "Smudge"), fixes)
+        self.assertEqual((shown(result), lost), ([same, "The second", "and \ue000 more", "", ["cell", "and a half", "two"]], []))
+        self.assertEqual([paragraph.get("heading") for paragraph in result[:3]], [0, 1, 0])
+        self.assertEqual((result[0]["doubts"], result[1]["doubts"]), ([(0, 1, "?")], []))
+        # Read a little differently the next time, and somewhere else on the page.
+        result, lost = engine["corrected"](page("New.", "The quick brovvn fox jumps"), [fix(0, "The quick brown f0x jumps", "The quick brown fox jumps")])
+        self.assertEqual((shown(result)[:2], lost), (["New.", "The quick brown fox jumps"], []))
+        result, lost = engine["corrected"](page("Nothing alike at all"), [fix(0, "The quick brown f0x jumps", "The quick brown fox jumps")])
+        self.assertEqual((shown(result)[0], len(lost)), ("Nothing alike at all", 1))
+
+    def test_check_page_corrects_the_book(self):
+        photos, book = self.work / "photos", self.work / "a book"
+        photos.mkdir()
+        make_page(["The quick brown fox jumps over", "the lazy dog <b>and</b> sleeps."], size=(800, 600)).save(photos / "p1.png")
+        make_page(["Another page, another evening,", "and nobody reads it either."], size=(800, 600)).save(photos / "p2.png")
+        common = ["--no-auto-crop", "--ocr-lang", "eng", "--book", book]
+        process = subprocess.Popen(["/bin/bash", str(SCRIPT), *map(str, common), "--check", str(photos)], cwd=self.work, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=dict(os.environ, BROWSER="true"))
+        try:
+            address = re.search(r"http://127\.0\.0\.1:\d+/[\w-]+/", process.stdout.readline()).group()
+
+            def ask(path, wish=None, base=address, **headers):
+                data = None if wish is None else json.dumps(wish).encode()
+                try:
+                    with urllib.request.urlopen(urllib.request.Request(base + path, data, headers), timeout=20) as answer:
+                        return answer.status, answer.read()
+                except urllib.error.HTTPError as error:
+                    return error.code, b""
+
+            status, shell = ask("")
+            self.assertEqual(status, 200)
+            self.assertNotRegex(shell.decode(), r"@\w+@")
+            self.assertEqual([page["title"] for page in json.loads(ask("pages")[1])], ["p1", "p2"])
+            self.assertEqual(ask("image/0")[1][:4], b"\x89PNG")
+            text = json.loads(ask("sheet/0")[1])["html"]
+            self.assertIn("&lt;b&gt;", text)
+            place, was = re.search(r'data-place="(\d+)" data-was="([^"]*)"', text).groups()
+            wish = {"sheet": 0, "place": int(place), "was": html.unescape(was), "now": "The **slow** fox $x^2$ <i>."}
+            answer = json.loads(ask("fix", wish)[1])
+            self.assertIn("The <b>slow</b> fox <math>", answer["html"])
+            self.assertIn("&lt;i&gt;.", answer["html"])
+            self.assertEqual(answer["doubts"], 0)
+            self.assertTrue(zipfile.is_zipfile(io.BytesIO(ask("docx")[1])))
+            # Nobody without the secret, under another name, or with nonsense.
+            stranger = address[:address.index("/", 8)] + "/guess/"
+            self.assertEqual([ask("pages", base=stranger)[0], ask("fix", wish, base=stranger)[0], ask("pages", Host="evil.example")[0],
+                              ask("image/7")[0], ask("../../etc/passwd")[0], ask("fix", dict(wish, sheet=9))[0]], [404, 404, 404, 404, 404, 500])
+            # One at a time.
+            self.assertIn("başka bir işlem", self.run_script(*common, "-o", self.work / "x.docx", expect=1).stderr)
+        finally:
+            process.terminate()
+            rest = process.communicate(timeout=20)[0]
+        self.assertEqual(process.returncode, 0)
+        self.assertIn("a book' -o AD.docx", rest)
+        output = self.work / "story.docx"
+        self.run_script(*common, "-o", output)
+        with zipfile.ZipFile(output) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+        paragraph = next(p for p in document.iter(f"{WORD}p") if "slow" in "".join(p.itertext()))
+        self.assertEqual("".join(paragraph.itertext()), "The slow fox x2 <i>.")
+        # A better photo of the same page keeps the corrections that still fit.
+        make_page(["The quick brown fox jumps over", "the lazy dog <b>and</b> sleeps."], size=(860, 640)).save(photos / "p1.png")
+        self.run_script(*common, "-f", "-o", output, photos)
+        with zipfile.ZipFile(output) as archive:
+            self.assertIn("slow", archive.read("word/document.xml").decode())
+        self.assertEqual(len(list((book / "fixes").iterdir())), 1)
+        self.run_script("--check", "--book", book, "-o", output, expect=2)
 
     def test_new_pages_find_their_place_in_a_book(self):
         engine = {"__name__": "engine"}

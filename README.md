@@ -130,6 +130,20 @@ paper-exorcist --book math -o math.pdf                # no photos at all: the sa
 - delete a photo and give its folder again, and the page leaves the document. it stays in the book, in case you change your mind.
 - a page keeps the options it was read with. `--reread --crop 120,80,1000,1400 IMG_7.HEIC` reads that one again.
 
+### proofreading
+
+```bash
+paper-exorcist --book math --check
+```
+
+opens the book in your browser: the photo on the left, the text on the right, with everything the ocr had doubts about in yellow. press `n` to jump from one to the next. click a paragraph or a table cell to correct it; `$x^2$` is a formula, `**bold**`, `*italic*`, `## heading`. "right as it is" takes the yellow away.
+
+corrections are saved at once, in the book, and end up in every `.docx` made from it. they survive a better photo of the page. a pdf shows the photo itself, and the hidden text under it stays as it was read.
+
+not every mistake is yellow. ocr can be wrong with a straight face, so a page that matters deserves a real look.
+
+the page is served by your own computer to your own computer, under an address nobody can guess. `ctrl+c` closes the shop.
+
 `-f` replaces the document, so don't edit the only copy of `math.docx` in word and then run it again.
 
 ## ocr

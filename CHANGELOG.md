@@ -5,6 +5,7 @@ the rectangle's medical history.
 ## unreleased
 
 - `--book FOLDER` keeps every page as soon as it is read. an interrupted run goes on where it stopped, photos can be added over weeks, a better photo replaces its page, and the same book becomes a docx or a pdf without reading anything twice. `--reread` insists.
+- `--check` opens the book in the browser: photo and text side by side, doubtful words marked, equations drawn as equations. corrections go to the book and into every docx made from it, and they survive a better photo.
 - tables without rules between their columns become word tables too: rules only above and below, or white space alone. a heading over two columns spans them. contents pages, lists and steps with remarks stay text.
 - formulas are read faster: the reader confirms guesses at what comes next instead of spelling out every token, gives up on readings that cannot fit their box, and a single page gets all the cores. the answers are the same. the slowest of three real pages went from 77 to 40 seconds, and the three together from 110 to 86.
 - turkish pages are read a second time in turkish only, and the two readings settle it word by word: `¢ikar` is `çıkar` again, faded words come back, icons in the margin stop posing as letters.
