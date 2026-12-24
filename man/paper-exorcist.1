@@ -43,6 +43,14 @@ without rules between their columns.
 Drawings and photographs come along as pictures, at their place in the text.
 The options that only shape a PDF page have no effect.
 .PP
+.I .md
+and
+.I .tex
+give the same text as Markdown or LaTeX, with formulas as LaTeX and pictures in
+a folder called
+.I NAME\-images
+beside the file.
+.PP
 When no page border is found the full image is kept and a warning is printed.
 A finished file appears only when the run succeeds; an existing file is never
 replaced without
@@ -52,7 +60,10 @@ replaced without
 .TP
 .BI \-o " FILE" "\fR, \fP\-\-output " FILE
 Where the PDF goes, or a
-.I .docx
+.IR .docx ,
+.I .md
+or
+.I .tex
 for editable text.
 With a single input it defaults to
 .I INPUT_NAME.pdf
@@ -236,8 +247,8 @@ Default: 5000.
 Short help, with examples.
 .TP
 .B \-\-contents
-Start a .docx with a table of contents made from its headings: Word's own kind,
-clickable and without page numbers.
+Start a .docx or .tex with a table of contents made from its headings; in Word
+its own kind, clickable and without page numbers.
 A PDF gets its headings as bookmarks in any case.
 .TP
 .B \-\-no\-figures

@@ -60,6 +60,8 @@ IMAGE_FORMATS = {
 # iPhone photos arrive as HEIC. pillow-heif decodes them, newer iPhones included;
 # without it heif-convert (libheif-examples) does, if its libheif is new enough.
 HEIF_SUFFIXES = {".heic", ".heif"}
+# What can come out besides a PDF.
+TEXT_SUFFIXES = (".docx", ".md", ".tex")
 PAGE_SUFFIXES = set(IMAGE_FORMATS) | HEIF_SUFFIXES
 # A document candidate whose rim is more colored than this has swallowed background.
 COLORED_RIM_LIMIT = 0.08
@@ -146,8 +148,8 @@ TURKISH = {
         "DİL",
     "SECONDS":
         "SANİYE",
-    "Output PDF, or .docx for editable text; for a single input defaults to INPUT_NAME.pdf here":
-        "Çıktı PDF yolu, düzenlenebilir metin için .docx; tek girdide varsayılan: bu klasörde GİRDİ_ADI.pdf",
+    "Output PDF, or .docx, .md or .tex for editable text; for a single input defaults to INPUT_NAME.pdf here":
+        "Çıktı PDF yolu, düzenlenebilir metin için .docx, .md veya .tex; tek girdide varsayılan: bu klasörde GİRDİ_ADI.pdf",
     "Look inside subfolders too":
         "Klasörlerin altına da bak",
     "Overwrite an existing PDF":
@@ -302,10 +304,10 @@ TURKISH = {
         "Birden fazla girdi için -o ile çıktı PDF yolu verin.",
     "Could not derive an output name; give one with -o.":
         "Çıktı adı türetilemedi; -o ile çıktı PDF yolu verin.",
-    "The output must end in .pdf or .docx.":
-        "Çıktı dosyasının uzantısı .pdf veya .docx olmalı.",
-    "A .docx is made of the recognized text, so it needs OCR: drop --no-ocr.":
-        ".docx tanınan metinden oluşur, yani OCR gerekir: --no-ocr'ı kaldırın.",
+    "The output must end in .pdf, .docx, .md or .tex.":
+        "Çıktı dosyasının uzantısı .pdf, .docx, .md veya .tex olmalı.",
+    "A {suffix} is made of the recognized text, so it needs OCR: drop --no-ocr.":
+        "{suffix} tanınan metinden oluşur, yani OCR gerekir: --no-ocr'ı kaldırın.",
     "The output folder does not exist: {path}":
         "Çıktı klasörü mevcut değil: {path}",
     "The output cannot be a symbolic link: {path}":
@@ -408,8 +410,8 @@ TURKISH = {
         "İçindekiler",
     "No headings found, so there is no table of contents.":
         "Başlık bulunamadı, bu yüzden içindekiler tablosu yok.",
-    "Start a .docx with a clickable table of contents, made from its headings":
-        ".docx dosyasını başlıklardan oluşan, tıklanabilir bir içindekiler tablosuyla başlat",
+    "Start a .docx or .tex with a table of contents made from its headings":
+        ".docx veya .tex dosyasını başlıklardan oluşan bir içindekiler tablosuyla başlat",
     "\nCancelled.":
         "\nİşlem iptal edildi.",
     "Error: {error}":
@@ -540,7 +542,7 @@ def arguments():
     parser.add_argument("inputs", nargs="*", metavar=say("IMAGE_ZIP_DIR"),
                         help=say("Photos, ZIP archives or folders, in page order"))
     parser.add_argument("-o", "--output", metavar=say("FILE"),
-                        help=say("Output PDF, or .docx for editable text; for a single input defaults to INPUT_NAME.pdf here"))
+                        help=say("Output PDF, or .docx, .md or .tex for editable text; for a single input defaults to INPUT_NAME.pdf here"))
     parser.add_argument("-r", "--recursive", action="store_true", help=say("Look inside subfolders too"))
     parser.add_argument("-f", "--force", action="store_true", help=say("Overwrite an existing PDF"))
     parser.add_argument("-j", "--jobs", type=int, default=default_jobs(), metavar=say("N"),
@@ -599,7 +601,7 @@ def arguments():
     parser.add_argument("--no-figures", dest="figures", action="store_false",
                         help=say("Leave drawings and photographs out of a .docx"))
     parser.add_argument("--contents", action="store_true",
-                        help=say("Start a .docx with a clickable table of contents, made from its headings"))
+                        help=say("Start a .docx or .tex with a table of contents made from its headings"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
                         help=say("Show the version and exit"))
     parser.set_defaults(docx=False)
@@ -4678,28 +4680,50 @@ def rendered_pages(pages, args, work):
 # Paragraphs as text that a person can edit, and back: # for headings, ** for bold,
 # * for italic, $ around formulas. Corrections are kept in this form.
 
-def written(text, formulas, styles=(), heading=0):
-    """A paragraph or a table cell as editable text."""
-    marks = {}
+def tidy_latex(latex):
+    r"""'\\frac { 1 } { 1 8 }' as people write it: '\\frac{1}{18}'."""
+    result = ""
+    for token in latex.split():
+        # Only a command needs a space, to keep it apart from a letter.
+        result += " " * bool(re.search(r"\\[A-Za-z]+$", result) and token[0].isalpha()) + token
+    return result
+
+
+def marked(text, formulas, styles, escape, formula, signs):
+    """Text with its bold and italic between `signs`, its formulas by `formula`, the rest by `escape`."""
+    opening, closing = {}, {}
     for start, end, style in styles:
-        # Bold is what headings are anyway.
-        sign = {"b": "**", "i": "*", "bi": "***"}.get(style.replace("b", "") if heading else style, "")
         while start < end and text[start].isspace():
             start += 1
         while end > start and text[end - 1].isspace():
             end -= 1
-        if sign and start < end:
-            marks[start] = marks.get(start, "") + sign
-            marks[end] = sign + marks.get(end, "")
-    result = []
-    for place, ch in enumerate(text + " "):
-        result.append(marks.get(place, ""))
-        number = ord(ch) - FORMULA_MARK
-        if 0 <= number < len(formulas):
-            result.append(f"${formulas[number][2]}$")
-        else:
-            result.append("\\" + ch if ch in "\\*$" or ch == "#" and not place else ch)
-    return "#" * heading + " " * bool(heading) + "".join(result)[:-1]
+        if style in signs and start < end:
+            opening[start], closing[end] = signs[style]
+    result, plain = [], 0
+    for place in range(len(text) + 1):
+        number = ord(text[place]) - FORMULA_MARK if place < len(text) else -1
+        special = 0 <= number < len(formulas)
+        if special or place in opening or place in closing or place == len(text):
+            result += [escape(text[plain:place]), closing.get(place, ""), opening.get(place, "")]
+            plain = place
+        if special:
+            result.append(formula(formulas[number][2]))
+            plain = place + 1
+    return "".join(result)
+
+
+MARKDOWN_SIGNS = {"b": ("**", "**"), "i": ("*", "*"), "bi": ("***", "***")}
+# Bold is what headings are anyway.
+HEADING_SIGNS = {"i": ("*", "*"), "bi": ("*", "*")}
+
+
+def written(text, formulas, styles=(), heading=0):
+    """A paragraph or a table cell as editable text."""
+    result = marked(text, formulas, styles, lambda plain: re.sub(r"([\\*$])", r"\\\1", plain),
+                    lambda latex: f"${tidy_latex(latex)}$", HEADING_SIGNS if heading else MARKDOWN_SIGNS)
+    if text.startswith("#"):
+        result = result.replace("#", "\\#", 1)
+    return "#" * heading + " " * bool(heading) + result
 
 
 def unwritten(source, formulas):
@@ -4712,7 +4736,7 @@ def unwritten(source, formulas):
     for piece in re.findall(r"\\[\\*$#]|\$[^$\n]+\$|\*{1,3}|.", source, re.DOTALL):
         if len(piece) > 2 and piece[0] == piece[-1] == "$":
             latex = piece[1:-1].strip()
-            number = next((i for i, formula in enumerate(formulas) if formula[2] == latex), len(formulas))
+            number = next((i for i, formula in enumerate(formulas) if tidy_latex(formula[2]) == tidy_latex(latex)), len(formulas))
             if number == len(formulas):
                 formulas.append(((0, 0, 0, 0), True, latex, 1.0))
             text += chr(FORMULA_MARK + number)
@@ -5070,6 +5094,202 @@ class Book:
 
 
 # ---------------------------------------------------------------------------
+# Markdown and LaTeX, from the same paragraphs as the DOCX.
+
+def flat_formula(latex):
+    """The formula for a text file, or None when it holds something nobody else knows either."""
+    try:
+        LatexToWord(latex).convert()
+    except (ValueError, IndexError):
+        return None
+    return tidy_latex(latex)
+
+
+def numbered_items(paragraphs):
+    """(label or None, paragraph, text from the label on) of each."""
+    for paragraph in paragraphs:
+        label = re.match(r"([^\t]{1,8})\t", paragraph.get("text", ""))
+        listed = label and not any(leader == "dot" for *_, leader in paragraph.get("tabs", ())) and (
+            label[1] == "•" or ENUMERATOR.fullmatch(label[1]))
+        yield label[1] if listed else None, paragraph, label.end() if listed else 0
+
+
+def cut_front(paragraph, start):
+    """Its text and styles without the first letters."""
+    return paragraph["text"][start:], [(max(0, a - start), b - start, style) for a, b, style in paragraph.get("styles", ()) if b > start]
+
+
+def markdown_document(pages, picture):
+    """`picture` keeps an image and returns its path."""
+    def escape(text):
+        text = re.sub(r"([\\*$`<|_~])", r"\\\1", text)
+        return text.replace("\t", " &emsp; ")
+
+    def formula(latex):
+        known = flat_formula(latex)
+        # A bare | would end the cell of a table.
+        return f"${known.replace('|', chr(92) + 'vert ')}$" if known else f"`{latex}`"
+
+    def inline(text, formulas, styles, signs=MARKDOWN_SIGNS):
+        return marked(text, formulas, styles, escape, formula, signs)
+
+    blocks = []
+    for paragraphs in pages:
+        for zone in (paragraph for paragraph in paragraphs if paragraph.get("zone") == "header"):
+            blocks.append(("comment", f"<!-- {heading_title(zone).replace('--', '––')} -->"))
+        for label, paragraph, start in numbered_items(paragraph for paragraph in paragraphs if "zone" not in paragraph):
+            if "table" in paragraph:
+                rows = []
+                for row in paragraph["table"]["rows"]:
+                    cells = []
+                    for cell in row:
+                        lines = (inline(text, paragraph["formulas"], styles) for text, styles in zip(cell["texts"], cell["styles"]))
+                        cells += ["<br>".join(lines)] + [""] * (cell["span"] - 1)
+                    rows.append(f"| {' | '.join(cells)} |")
+                rows.insert(1, "|" + " --- |" * len(paragraph["table"]["widths"]))
+                blocks.append(("table", "\n".join(rows)))
+                continue
+            if "pictures" in paragraph:
+                blocks.append(("picture", "\n".join("![{}](<{}>)".format(re.sub(r"[\[\]\n]", " ", one["about"]), picture(one["data"]))
+                                                   for one in paragraph["pictures"])))
+                continue
+            text, styles = cut_front(paragraph, start)
+            if not text.strip():
+                continue
+            alone = FORMULA_MARKS.fullmatch(text.strip())
+            known = alone and flat_formula(paragraph["formulas"][ord(alone.group()) - FORMULA_MARK][2])
+            leader = any(kind == "dot" for *_, kind in paragraph["tabs"])
+            if paragraph["heading"]:
+                content = "#" * paragraph["heading"] + " " + inline(" ".join(text.split("\t")), paragraph["formulas"], styles, HEADING_SIGNS)
+            elif label:
+                content = ("- " if label == "•" else f"{label if label[-1] in '.)' else label + '.'} ") + inline(text, paragraph["formulas"], styles)
+            elif known:
+                content = f"$$\n{known}\n$$"
+            else:
+                content = inline(text, paragraph["formulas"], styles)
+                # Not a list, a heading or a quotation, only a line that begins like one.
+                content = re.sub(r"^(#|>|[-+](?= )|\d+(?=[.)] ))", lambda sign: (
+                    sign[0] + "\\" if sign[0].isdigit() else "\\" + sign[0]), content)
+            blocks.append(("item" if label else "line" if leader else "text", content + "  " * leader))
+    result = ""
+    for (before, _), (kind, content) in zip([("", "")] + blocks, blocks):
+        # Items of a list and lines of contents stay together.
+        result += ("" if not result else "\n" if kind == before and kind in ("item", "line") else "\n\n") + content
+    return result + "\n"
+
+
+LATEX_LANGUAGES = {"tur": "turkish", "eng": "english", "deu": "ngerman", "fra": "french", "spa": "spanish",
+                   "ita": "italian", "por": "portuguese", "nld": "dutch"}
+LATEX_ESCAPES = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}", "\t": r"\quad ",
+                 "<": r"\textless{}", ">": r"\textgreater{}", "|": r"\textbar{}", "•": r"\textbullet{}", "…": r"\ldots{}",
+                 "“": "``", "”": "''", "’": "'", "‘": "`", "–": "--", "—": "---", "\u00a0": "~",
+                 **{ch: "\\" + ch for ch in "{}$&#%_"}}
+# Signs outside formulas that a text font lacks.
+LATEX_SIGNS = {sign: "\\" + name for name, sign in reversed(LATEX_SYMBOLS.items()) if ord(sign[0]) > 0x17f and sign not in LATEX_ESCAPES}
+
+
+def latex_document(pages, picture, title, ocr_lang, contents):
+    def escape(text):
+        return "".join(LATEX_ESCAPES.get(ch) or (f"\\ensuremath{{{LATEX_SIGNS[ch]}}}" if ch in LATEX_SIGNS else ch)
+                       for ch in XML_FORBIDDEN.sub("", text))
+
+    def formula(latex):
+        known = flat_formula(latex)
+        return f"${known}$" if known else f"\\texttt{{{escape(latex)}}}"
+
+    signs = {"b": (r"\textbf{", "}"), "i": (r"\textit{", "}"), "bi": (r"\textbf{\textit{", "}}")}
+
+    def inline(text, formulas, styles, signs=signs):
+        return marked(text, formulas, styles, escape, formula, signs)
+
+    def table(paragraph):
+        rows, widths = paragraph["table"]["rows"], paragraph["table"]["widths"]
+        share = 0.96 * min(1.0, sum(widths) / DOCX_TEXT_WIDTH) / sum(widths)
+
+        def shape(cell):
+            width = share * sum(widths[cell["column"]:cell["column"] + cell["span"]])
+            side = {"center": r"\centering", "right": r"\raggedleft"}.get(cell["align"], r"\raggedright")
+            # The left side of a cell is the right side of the one before.
+            return "|" * (cell["left"] and not cell["column"]) + f">{{{side}\\arraybackslash}}p{{{max(0.02, width - 0.025):.3f}\\linewidth}}" + "|" * cell["right"]
+
+        def rules(cells, edge):
+            if all(cell[edge] for cell in cells):
+                return r"\hline"
+            return "".join(f"\\cline{{{cell['column'] + 1}-{cell['column'] + cell['span']}}}" for cell in cells if cell[edge])
+
+        # What most cells of a column look like goes to the top, the others say so themselves.
+        usual = []
+        for column in range(len(widths)):
+            shapes = collections.Counter(shape(cell) for row in rows for cell in row if cell["column"] == column and cell["span"] == 1)
+            usual.append(shapes.most_common(1)[0][0] if shapes else "l")
+        lines = [r"\begin{center}\small", "\\begin{tabular}{" + "".join(usual) + "}"]
+        for above, row in zip([None, *rows], rows):
+            # The rule under one row is the rule above the next.
+            lines.append(rules(row, "top") or (rules(above, "bottom") if above else ""))
+            cells = []
+            for cell in row:
+                content = r"\newline ".join(inline(text, paragraph["formulas"], styles) for text, styles in zip(cell["texts"], cell["styles"]))
+                plain = cell["span"] == 1 and shape(cell) == usual[cell["column"]]
+                cells.append(guarded(content) if plain else f"\\multicolumn{{{cell['span']}}}{{{shape(cell)}}}{{{content}}}")
+            lines.append(" & ".join(cells) + r" \\")
+        lines.append(rules(rows[-1], "bottom"))
+        return "\n".join(line for line in lines + [r"\end{tabular}", r"\end{center}"] if line)
+
+    def guarded(content):
+        # After \\\\ and \\item a bracket would open an option.
+        return "{}" + content if content.lstrip().startswith("[") else content
+
+    body, listing = [], False
+    for number, paragraphs in enumerate(pages):
+        heads = [heading_title(paragraph) for paragraph in paragraphs if paragraph.get("zone") == "header"]
+        body.append("% " + "-" * 60 + "\n% " + (" ".join(heads) or str(number + 1)))
+        for label, paragraph, start in numbered_items(paragraph for paragraph in paragraphs if "zone" not in paragraph):
+            if bool(label) != listing:
+                body.append(r"\begin{itemize}" if label else r"\end{itemize}")
+                listing = bool(label)
+            if "table" in paragraph:
+                body.append(table(paragraph))
+                continue
+            if "pictures" in paragraph:
+                share = 0.95 / len(paragraph["pictures"])
+                body.append("\\begin{center}\n" + "\\quad\n".join(
+                    f"\\includegraphics[width={min(share, one['size'][0] / DOCX_TEXT_WIDTH):.3f}\\linewidth]{{{picture(one['data'])}}}"
+                    for one in paragraph["pictures"]) + "\n\\end{center}")
+                continue
+            text, styles = cut_front(paragraph, start)
+            if not text.strip():
+                continue
+            alone = FORMULA_MARKS.fullmatch(text.strip())
+            known = alone and flat_formula(paragraph["formulas"][ord(alone.group()) - FORMULA_MARK][2])
+            if paragraph["heading"]:
+                command = ("section", "subsection", "subsubsection")[paragraph["heading"] - 1]
+                body.append(f"\\{command}{{\\texorpdfstring{{{inline(' '.join(text.split(chr(9))), paragraph['formulas'], styles, {})}}}"
+                            f"{{{escape(heading_title(paragraph))}}}}}")
+            elif label:
+                body.append(r"\item" + ("" if label == "•" else f"[{escape(label)}]") + " " + guarded(inline(text, paragraph["formulas"], styles)))
+            elif known:
+                body.append(f"\\[\n{known}\n\\]")
+            elif any(leader == "dot" for *_, leader in paragraph["tabs"]):
+                title_part, _, last = text.rpartition("\t")
+                body.append(rf"\noindent {inline(title_part, paragraph['formulas'], styles)}\dotfill {escape(last)}\par")
+            else:
+                content = inline(text, paragraph["formulas"], styles)
+                body.append(f"\\begin{{center}}\n{content}\n\\end{{center}}" if paragraph["align"] == "center" else content)
+    if listing:
+        body.append(r"\end{itemize}")
+    languages = [LATEX_LANGUAGES[name] for name in ocr_lang.split("+")[::-1] if name in LATEX_LANGUAGES]
+    head = [r"\documentclass[11pt,a4paper]{article}", r"\usepackage[T1]{fontenc}", r"\usepackage[utf8]{inputenc}",
+            # Turkish babel turns = and ! into commands, which breaks other packages.
+            f"\\usepackage[{','.join(languages)},shorthands=off]{{babel}}" if languages else "",
+            r"\usepackage{amsmath,amssymb,mathtools,graphicx,array}", r"\usepackage[margin=2cm]{geometry}", r"\usepackage[hidelinks]{hyperref}",
+            # The headings bring their own numbers.
+            r"\setcounter{secnumdepth}{0}", f"\\title{{{escape(title)}}}", r"\begin{document}"]
+    if contents:
+        head += [r"\tableofcontents", r"\clearpage"]
+    return "\n".join(line for line in head if line) + "\n\n" + "\n\n".join(body) + "\n\n\\end{document}\n"
+
+
+# ---------------------------------------------------------------------------
 # The check page: photo and text side by side in the browser, served to this computer
 # only. Corrections go to the book.
 CHECK_PAGE = r'''<!doctype html>
@@ -5375,9 +5595,14 @@ def default_output(inputs):
     return f"{name}.pdf"
 
 
+def picture_folder(output):
+    """Where the pictures of a .md or .tex go."""
+    return output.with_name(f"{output.stem}-images")
+
+
 def formula_directory(args, output):
     """Where the formula models are, or None when they are not needed or not installed."""
-    if not args.formulas or output.suffix.lower() != ".docx" and not args.book:
+    if not args.formulas or output.suffix.lower() == ".pdf" and not args.book:
         return None
     data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     directory = os.environ.get("PAPER_EXORCIST_FORMULAS") or os.path.join(data, "paper-exorcist", "formulas")
@@ -5403,18 +5628,21 @@ def create_output(args):
     output = output.expanduser().absolute()
     args.formulas = formula_directory(args, output)
     # A book can become either, so it keeps all there is to know.
-    args.docx = output.suffix.lower() == ".docx" or bool(args.book)
+    args.docx = output.suffix.lower() != ".pdf" or bool(args.book)
     args.figures = args.figures and args.docx
-    if output.suffix.lower() not in (".pdf", ".docx"):
-        raise ValueError(say("The output must end in .pdf or .docx."))
-    if output.suffix.lower() == ".docx" and not args.ocr:
-        raise ValueError(say("A .docx is made of the recognized text, so it needs OCR: drop --no-ocr."))
+    if output.suffix.lower() not in (".pdf", *TEXT_SUFFIXES):
+        raise ValueError(say("The output must end in .pdf, .docx, .md or .tex."))
+    if output.suffix.lower() != ".pdf" and not args.ocr:
+        raise ValueError(say("A {suffix} is made of the recognized text, so it needs OCR: drop --no-ocr.", suffix=output.suffix.lower()))
     if not output.parent.is_dir() and not args.check:
         raise ValueError(say("The output folder does not exist: {path}", path=output.parent))
     if output.is_symlink() and not args.check:
         raise ValueError(say("The output cannot be a symbolic link: {path}", path=output))
     if output.exists() and not args.check and (not args.force or not output.is_file()):
         raise ValueError(say("The output already exists: {path}. Use --force to replace it.", path=output))
+    images = picture_folder(output)
+    if output.suffix.lower() in (".md", ".tex") and not args.check and images.exists() and (not args.force or not images.is_dir()):
+        raise ValueError(say("The output already exists: {path}. Use --force to replace it.", path=images))
     resolved_output = output.resolve()
     for path in files:
         if path.resolve() == resolved_output or (output.exists() and os.path.samefile(path, output)):
@@ -5438,6 +5666,21 @@ def create_output(args):
         if args.check:
             return check_book(book, args)
         return write_output(book.sheets(args), output, args)
+
+
+def plain_document(kind, pages, output, args):
+    """The text of a .md or .tex. Its pictures go to a folder beside it."""
+    folder, count = picture_folder(output), itertools.count(1)
+
+    def picture(data):
+        folder.mkdir(exist_ok=True)
+        name = f"figure{next(count)}.{'jpg' if picture_kind(data) == 'jpeg' else 'png'}"
+        write_safely(folder / name, data)
+        return f"{folder.name}/{name}"
+
+    if kind == ".md":
+        return markdown_document(pages, picture)
+    return latex_document(pages, picture, output.stem, args.ocr_lang, args.contents)
 
 
 def finished_pages(pages, args, work):
@@ -5475,7 +5718,7 @@ def write_output(sheets, output, args):
     """Make the PDF or DOCX of these (image, size, words, layout, source format, rest,
     corrections)."""
     # Build alongside the destination, then publish only the finished file.
-    docx = output.suffix.lower() == ".docx"
+    kind = output.suffix.lower()
     fd, temporary = tempfile.mkstemp(prefix=".paper-exorcist-", suffix=output.suffix.lower(),
                                      dir=output.parent)
     os.close(fd)
@@ -5487,7 +5730,7 @@ def write_output(sheets, output, args):
         os.chmod(temporary, 0o666 & ~umask)
     drawn = 0
     try:
-        if docx:
+        if kind != ".pdf":
             texts = []
         else:
             pdf = canvas.Canvas(temporary, pagesize=A4, pageCompression=1)
@@ -5498,7 +5741,7 @@ def write_output(sheets, output, args):
             for image, size, words, layout, source_format, found, fixes in sheets:
                 paragraphs, lost = corrected(page_paragraphs(words, size, *found), fixes) if words or fixes else ([], [])
                 homeless += len(lost)
-                if docx:
+                if kind != ".pdf":
                     texts.append(paragraphs)
                 else:
                     level = add_bookmarks(pdf, paragraphs, layout, drawn, level)
@@ -5509,8 +5752,11 @@ def write_output(sheets, output, args):
                       count=homeless), file=sys.stderr)
         if not drawn:
             raise ValueError(say("No page could be processed; nothing was written."))
-        if docx:
+        if kind in (".md", ".tex"):
+            Path(temporary).write_text(plain_document(kind, texts, output, args), encoding="utf-8")
+        elif kind == ".docx":
             Path(temporary).write_bytes(docx_bytes(texts, output.stem, args.ocr_lang, args.contents))
+        if kind != ".pdf":
             if args.contents and not any(paragraph["heading"] for paragraphs in texts for paragraph in paragraphs):
                 print(say("No headings found, so there is no table of contents."), file=sys.stderr)
         else:

@@ -9,7 +9,7 @@ _paper_exorcist() {
 
     case $prev in
         -o | --output)
-            _filedir '@(pdf|docx)'
+            _filedir '@(pdf|docx|md|tex)'
             return
             ;;
         --debug-dir | --book)

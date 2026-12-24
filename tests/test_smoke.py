@@ -781,7 +781,7 @@ class PaperExorcistTest(unittest.TestCase):
         result = self.run_script("--no-ocr", "-o", self.work / "notes.docx", self.photo, expect=1)
         self.assertIn("--no-ocr", result.stderr)
         result = self.run_script("-o", self.work / "notes.txt", self.photo, expect=1)
-        self.assertIn(".pdf veya .docx", result.stderr)
+        self.assertIn(".md veya .tex", result.stderr)
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_transparent_pixels_become_white_paper(self):
@@ -873,17 +873,79 @@ class PaperExorcistTest(unittest.TestCase):
         self.run_script("--reread", "-o", pdf, photos, expect=2)
         self.run_script("--no-ocr", "--book", book, "-o", pdf, photos, expect=2)
 
+    def test_markdown_and_latex_say_the_same(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        mark = "\ue000"
+        formulas = [((0, 0, 0, 0), True, r"\frac { n } { 1 8 } | x \in A", 1.0), ((0, 0, 0, 0), False, r"\nonsense { x", 0.6)]
+
+        def paragraph(text, **more):
+            return dict({"text": text, "heading": 0, "formulas": formulas, "styles": [], "tabs": [], "align": None}, **more)
+
+        def cell(column, *texts, **more):
+            return dict({"column": column, "span": 1, "texts": texts, "styles": [[]] * len(texts), "align": None, "merged": False,
+                         "top": True, "bottom": True, "left": False, "right": False}, **more)
+
+        table = {"widths": [3000, 3000], "rows": [[cell(0, "A | B", span=2, align="center")], [cell(0, "[1] " + mark), cell(1, "two", "lines")]]}
+        page = [paragraph("1.6 Rules 77", zone="header"), paragraph("Rules & more", heading=2), paragraph("5 * 3 costs 2$ in a_b <b>", styles=[(6, 11, "b")]),
+                paragraph(mark, align="center"), paragraph("•\tfirst"), paragraph("•\t[second]"), paragraph("1. Not a list"), paragraph("# neither \ue001"),
+                paragraph("1.1\tLogic\t36", tabs=[("right", 9000, "dot")]), paragraph("", table=table),
+                paragraph("", pictures=[{"data": b"\xff\xd8", "about": "Two [sets]", "size": [4000, 3000]}])]
+        kept = []
+
+        def picture(data):
+            kept.append(data)
+            return f"x-images/figure{len(kept)}.jpg"
+
+        self.assertEqual(engine["markdown_document"]([page], picture), "\n".join((
+            "<!-- 1.6 Rules 77 -->", "", "## Rules & more", "", r"5 \* 3 **costs** 2\$ in a\_b \<b>", "", "$$", r"\frac{n}{18}|x\in A", "$$", "",
+            "- first", "- [second]", "", r"1\. Not a list", "", r"\# neither `\nonsense { x`", "", "1.1 &emsp; Logic &emsp; 36  ", "",
+            r"| A \| B |  |", "| --- | --- |", r"| [1] $\frac{n}{18}\vert x\in A$ | two<br>lines |", "",
+            "![Two  sets ](<x-images/figure1.jpg>)", "")))
+        latex = engine["latex_document"]([page], picture, "50% & more", "tur+eng", True)
+        for piece in (r"\usepackage[english,turkish,shorthands=off]{babel}", r"\title{50\% \& more}", r"\tableofcontents",
+                      r"\subsection{\texorpdfstring{Rules \& more}{Rules \& more}}", r"5 * 3 \textbf{costs} 2\$ in a\_b \textless{}b\textgreater{}",
+                      "\\[\n\\frac{n}{18}|x\\in A\n\\]", "\\begin{itemize}\n\n\\item first\n\n\\item {}[second]\n\n\\end{itemize}",
+                      r"\# neither \texttt{\textbackslash{}nonsense \{ x}", r"\noindent 1.1\quad Logic\dotfill 36\par",
+                      r"\multicolumn{2}{>{\centering\arraybackslash}p{0.573\linewidth}}{A \textbar{} B} \\", "\\hline\n{}[1] $",
+                      r"two\newline lines \\", r"\includegraphics[width=0.415\linewidth]{x-images/figure2.jpg}"):
+            self.assertIn(piece, latex)
+        bare = re.sub(r"\\[\\{}$&#%_]", "", re.sub(r"(?m)^%.*", "", latex))
+        self.assertEqual((bare.count("{"), bare.count("$") % 2), (bare.count("}"), 0))
+        self.assertEqual(sorted(re.findall(r"\\begin\{(\w+)", latex)), sorted(re.findall(r"\\end\{(\w+)", latex)))
+        self.assertIn(r"\end{itemize}", latex)
+
+    def test_pictures_go_beside_markdown_and_latex(self):
+        page = make_figure_page(self.work / "figures.png")
+        for kind, start in ((".md", "![]"), (".tex", "\\includegraphics")):
+            output = self.work / f"notes{kind}"
+            options = ("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page)
+            self.run_script(*options)
+            text = output.read_text(encoding="utf-8")
+            self.assertIn("The union of two sets holds every element of either one", text)
+            pictures = re.findall(r"notes-images/figure\d\.\w+", text)
+            self.assertEqual(sorted(pictures), ["notes-images/figure1.png", "notes-images/figure2.jpg"])
+            for picture in pictures:
+                Image.open(self.work / picture).verify()
+            # Neither the text nor its pictures are replaced without asking.
+            output.unlink()
+            self.assertIn("notes-images", self.run_script(*options, expect=1).stderr)
+            self.run_script("-f", *options)
+            shutil.rmtree(self.work / "notes-images")
+        self.run_script("--no-ocr", "-o", self.work / "x.md", page, expect=1)
+
     def test_text_survives_the_way_through_the_editor(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
         mark, formulas = "\ue000", [((0, 0, 0, 0), False, r"x \in A", 0.9)]
         for text, styles, heading, source in (
-                (f"One {mark} bold word.", [(0, 3, "b"), (6, 10, "i")], 0, r"**One** $x \in A$ *bold* word."),
+                (f"One {mark} bold word.", [(0, 3, "b"), (6, 10, "i")], 0, r"**One** $x\in A$ *bold* word."),
                 ("Stars * and 5$ \\ #", [], 2, "## Stars \\* and 5\\$ \\\\ #"), ("# not a heading", [], 0, "\\# not a heading"),
                 ("1.1\tLogic\t36", [(4, 9, "bi")], 0, "1.1\t***Logic***\t36"), ("", [], 0, "")):
             with self.subTest(text=text):
                 self.assertEqual(engine["written"](text, formulas, styles, heading), source)
                 self.assertEqual(engine["unwritten"](source, formulas), (text, formulas, styles, heading))
+                self.assertEqual(engine["unwritten"](source.replace("x\\in A", "x \\in  A"), formulas)[0], text)
         text, found, styles, _ = engine["unwritten"]("2*3, $y$ and **open", formulas)
         self.assertEqual((text, styles, found[1][2]), ("2*3, \ue001 and **open", [], "y"))
 

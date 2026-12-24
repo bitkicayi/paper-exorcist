@@ -192,6 +192,17 @@ a table with ruled lines becomes a real word table: same columns, same borders, 
 
 tables without rules between the columns count too, as long as the same gaps run down through every line: rules only above and below, or nothing but white space. those need three columns, or two under bold headings, because two bare columns are more often a list. contents pages keep their dots.
 
+### markdown and latex
+
+```bash
+paper-exorcist -o notes.md photos.zip      # obsidian, github, anything that eats markdown
+paper-exorcist -o notes.tex photos.zip     # overleaf
+```
+
+the same paragraphs, headings, tables, lists and formulas, only written differently. formulas stay latex, `$\frac{7}{18}$` and all. pictures go to `notes-images/` beside the file. works with `--book` too, corrections included.
+
+the `.tex` uses common packages only and brings its own preamble. it has been checked for balanced braces and good manners, but never compiled on mine: there is no latex here. if it chokes, open an issue.
+
 ### what stays behind
 
 fonts, colors and letter sizes (apart from headings). and the docx is only as good as the ocr under it: every word tesseract read is kept, typos included; only specks of a letter or two that tesseract itself doubts are swept out. needs ocr, so not with `--no-ocr`. it is plain office open xml, checked in libreoffice.

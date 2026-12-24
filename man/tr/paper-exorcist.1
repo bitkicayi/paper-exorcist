@@ -43,6 +43,14 @@ tablolar Word tablosu olur.
 Çizimler ve fotoğraflar metindeki yerlerine resim olarak konur.
 Yalnızca PDF sayfasını biçimlendiren seçenekler etkisizdir.
 .PP
+.I .md
+ve
+.I .tex
+aynı metni Markdown ya da LaTeX olarak verir; formüller LaTeX olarak kalır,
+resimler dosyanın yanındaki
+.I AD\-images
+klasörüne konur.
+.PP
 Sayfa sınırı bulunamazsa görüntünün tamamı kullanılır ve uyarı yazılır.
 Bitmiş dosya yalnızca işlem başarılı olursa ortaya çıkar; var olan bir dosyanın
 üzerine
@@ -53,7 +61,10 @@ olmadan asla yazılmaz.
 .TP
 .BI \-o " DOSYA" "\fR, \fP\-\-output " DOSYA
 PDF'in yolu; düzenlenebilir metin için
-.I .docx
+.IR .docx ,
+.I .md
+ya da
+.I .tex
 verin.
 Tek girdide varsayılan, bulunulan klasörde
 .IR GİRDİ_ADI.pdf 'tir;
@@ -237,8 +248,8 @@ Varsayılan: 5000.
 Örnekli kısa yardım.
 .TP
 .B \-\-contents
-\&.docx dosyasını başlıklardan oluşan bir içindekiler tablosuyla başlat: Word'ün
-kendi tablosu, tıklanabilir ve sayfa numarasız.
+\&.docx ya da .tex dosyasını başlıklardan oluşan bir içindekiler tablosuyla başlat;
+Word'de kendi tablosudur, tıklanabilir ve sayfa numarasızdır.
 PDF'te başlıklar zaten yer imi olur.
 .TP
 .B \-\-no\-figures

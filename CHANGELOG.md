@@ -6,6 +6,7 @@ the rectangle's medical history.
 
 - `--book FOLDER` keeps every page as soon as it is read. an interrupted run goes on where it stopped, photos can be added over weeks, a better photo replaces its page, and the same book becomes a docx or a pdf without reading anything twice. `--reread` insists.
 - `--check` opens the book in the browser: photo and text side by side, doubtful words marked, equations drawn as equations. corrections go to the book and into every docx made from it, and they survive a better photo.
+- `-o notes.md` and `-o notes.tex` write markdown and latex: headings, lists, tables, formulas as latex, pictures in a folder beside the file.
 - headings become bookmarks in a pdf. `--contents` starts a docx with word's own clickable table of contents.
 - tables without rules between their columns become word tables too: rules only above and below, or white space alone. a heading over two columns spans them. contents pages, lists and steps with remarks stay text.
 - formulas are read faster: the reader confirms guesses at what comes next instead of spelling out every token, gives up on readings that cannot fit their box, and a single page gets all the cores. the answers are the same. the slowest of three real pages went from 77 to 40 seconds, and the three together from 110 to 86.
