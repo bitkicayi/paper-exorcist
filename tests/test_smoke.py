@@ -21,6 +21,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import (make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
+                       make_open_table_page,
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
 
@@ -425,7 +426,8 @@ class PaperExorcistTest(unittest.TestCase):
                         return [np.zeros((len(inputs["pixel_values"]), 1, 1), np.float32)]
                     rows, length = inputs["input_ids"].shape
                     logits = np.zeros((rows, length, {len(vocabulary)}), np.float32)
-                    logits[:, -1, {answer}[length - 1]] = 20
+                    for place, following in enumerate({answer}[:length]):
+                        logits[:, place, following] = 20
                     return [logits]
             """), encoding="utf-8")
         return folder
@@ -495,6 +497,9 @@ class PaperExorcistTest(unittest.TestCase):
         margin = [("EXAMPLE", 0.02, 0.5, 0.08, 0.02, ("1", "1", "1", "1"))]
         self.assertEqual(placed(margin + words(2, 0.1, "above") + words(3, 0.6, "below"), ((0.3, 0.3, 0.5, 0.33), "x")),
                          ["EXAMPLE", "above", "#", "below"])
+        # A short last line does not reach under a centered formula, and still comes first.
+        wide = words(1, 0.1, *"abcdef") + words(2, 0.15, "end.") + words(3, 0.4, *"ghijkl")
+        self.assertEqual(placed(wide, ((0.45, 0.25, 0.6, 0.28), "x")), [*"abcdef", "end.", "#", *"ghijkl"])
 
     def test_faded_print_is_read_like_the_rest(self):
         image = make_page(["The quick brown fox jumps over", "the lazy dog and keeps running", "until the evening comes again"])
@@ -583,6 +588,96 @@ class PaperExorcistTest(unittest.TestCase):
         children = list(body)
         for table in tables:
             self.assertEqual(children[children.index(table) + 1].tag, f"{WORD}p")
+
+    def test_columns_without_rules_make_a_table_too(self):
+        page = make_open_table_page(self.work / "open.png")
+        output = self.work / "open.docx"
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page)
+        self.assertIn("Tablolar: 2 tanesi yeniden kuruldu", result.stderr)
+        with zipfile.ZipFile(output) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+        weights, steps = document.iter(f"{WORD}tbl")
+
+        def cells(table):
+            return [[" ".join("".join(p.itertext()) for p in cell.iter(f"{WORD}p")) for cell in row.iter(f"{WORD}tc")]
+                    for row in table.iter(f"{WORD}tr")]
+
+        self.assertEqual(cells(weights), [
+            ["", "", "Weight"], ["Animal", "Count", "Least", "Most"], ["Heron", "4811", "12", "318"],
+            ["Badger", "95", "7", "204"], ["Weasel", "307", "25", "96"], ["Marten", "62", "31", "35"]])
+        self.assertEqual([span.get(f"{WORD}val") for span in weights.iter(f"{WORD}gridSpan")], ["2"])
+        # Its rules are drawn, the unseen ones between the columns are not.
+        heron = list(weights.iter(f"{WORD}tr"))[2]
+        self.assertNotIn("nil", {edge.get(f"{WORD}val") for edge in heron.iter(f"{WORD}top")})
+        self.assertEqual({edge.get(f"{WORD}val") for edge in heron.iter(f"{WORD}left")}, {"nil"})
+        self.assertEqual([side.get(f"{WORD}val") for side in heron.iter(f"{WORD}jc")], ["right"] * 3)
+        self.assertEqual(cells(steps), [
+            ["Step", "Reason"], ["First", "Given in the text above, together with all of its parts"],
+            ["Second", "Follows from the first"], ["Third", "Nobody remembers"]])
+        # Contents keep their dots and tabs.
+        entry = next(p for p in document.iter(f"{WORD}p") if "badgers" in "".join(p.itertext()))
+        self.assertEqual([tab.get(f"{WORD}leader") for tab in entry.iter(f"{WORD}tab") if tab.get(f"{WORD}val") == "right"], ["dot"])
+
+    def test_guessing_ahead_changes_no_reading(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        np = engine["np"]
+        # The first pixel says which text a crop holds; the last text never ends.
+        texts = [[5, 6, 7, 5, 6, 8, 5, 6, 7, 9, 2], [5, 6, 7, 9, 2], [9, 5, 6, 8, 5, 6, 7, 9, 2], [5, 6] * 200]
+        steps = []
+
+        class Encoder:
+            def run(self, _, inputs):
+                return [np.round((inputs["pixel_values"][:, :1, :1, 0] + 1) * 127.5 / 50)]
+
+        class Decoder:
+            def run(self, _, inputs):
+                tokens, seen = inputs["input_ids"], inputs["encoder_hidden_states"]
+                steps.append(tokens.shape)
+                logits = np.zeros((*tokens.shape, 10), np.float32)
+                for row, line in enumerate(tokens.tolist()):
+                    text = texts[int(seen[row, 0, 0])]
+                    for place in range(len(line)):
+                        # Right only after the right beginning, as with a real reader.
+                        right = line[1:place + 1] == text[:place]
+                        logits[row, place, text[place] if right and place < len(text) else 3] = 9
+                return [logits]
+
+        words = {number: letter for number, letter in zip(range(5, 10), " a, b, c, d, e".split(","))}
+        crops = [np.full((40, 40 + i, 3), 50 * i, np.uint8) for i in range(4)]
+        known = {}
+        for _ in range(2):
+            count = len(steps)
+            answers = engine["read_formulas"](crops, [40] * 4, known, Encoder(), Decoder(), words)
+            self.assertEqual([re.sub(r"\s", "", latex) for latex, _ in answers], ["abcabdabce", "abce", "eabdabce", ""])
+            self.assertGreater(min(sure for _, sure in answers[:3]), 0.99)
+            self.assertEqual(answers[3][1], 0.0)
+        # The second time around it knows what to expect.
+        self.assertLess(len(steps) - count, count)
+
+    def test_a_turkish_page_is_read_twice(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        page = self.work / "page.pnm"
+        Image.new("L", (2000, 1000), 255).save(page, format="PPM")
+        first = [("ağaçların gölgesinde öğle uykusu çok güzeldir", 95), ("cokca", 88), ("¢ikar", 58), ("Bézout", 91), ("hg", -1),
+                 ("mS", 63), ("Simdi", 91), ("bélge", 86), ("1spatlar", 70), ("ve", 60)]
+        second = {1: ("çokça", 95), 2: ("çıkar", 96), 3: ("Bezout", 0), 4: ("lığı", 88), 5: ("N", 0), 6: ("Şimdide,x", 73),
+                  7: ("bölge", 95), 8: ("1spatlar", 70), 9: ("ve", 90)}
+        words = [(text, 0.1, 0.05 * i, 0.1, 0.03, ("1", "1", "1", str(i))) for i, (text, _) in enumerate(first)]
+        words[0] = (first[0][0] * 6, *words[0][1:])
+        engine["run_tesseract"] = lambda *_: [
+            (text, 200, 50 * i, 320 if "," in text else 200, 30, ("1",) * 4, sure) for i, (text, sure) in second.items()]
+        args = types.SimpleNamespace(ocr_lang="tur+eng", ocr_psm=3)
+        read, icons = engine["turkish_words"](page, words, [sure for _, sure in first], args, 300)
+        self.assertEqual([word[0] for word in read[1:]], ["çokça", "çıkar", "Bézout", "lığı", "Şimdi", "bölge", "ispatlar", "ve"])
+        self.assertEqual([word[0] for word in icons], ["mS"])
+        # With one language there is nothing to settle.
+        args.ocr_lang = "tur"
+        read, icons = engine["turkish_words"](page, words, [sure for _, sure in first], args, 300)
+        self.assertEqual((len(read), icons), (9, []))
 
     def test_bold_and_italic_words_keep_their_looks(self):
         page = make_styled_page(self.work / "styled.png")

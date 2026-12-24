@@ -18,6 +18,7 @@ import collections
 import concurrent.futures
 import contextlib
 import csv
+import functools
 import gc
 import importlib.util
 import io
@@ -1768,18 +1769,17 @@ def ruled_lines(ink, letter, upright):
     return lines
 
 
-def find_tables(view, words, formulas, args, dpi):
-    """Ruled tables: {"box" in page fractions, "columns" widths, "rows" of cells, "words" inside}.
+def find_tables(view, words, formulas, args, dpi, bold=lambda number: False):
+    """Tables: {"box" in page fractions, "columns" widths, "rows" of cells, "words" inside}.
 
     The rules give the columns and the bands; where a band holds several rows
-    without rules between them, the lines of text tell them apart.
+    without rules between them, the lines of text tell them apart. Where no rules part
+    the columns, open_tables looks for the gaps between them.
     """
-    _, clean, letter, _ = view
+    small, clean, letter, _ = view
     rows, columns = clean.shape
     ink = (clean < 190).astype(np.uint8)
     across, down = ruled_lines(ink, letter, False), ruled_lines(ink, letter, True)
-    if len(across) < 2 or not down:
-        return []
     drawing = np.zeros((rows, columns), np.uint8)
     for lines, upright in ((across, False), (down, True)):
         for offset, slope, start, end in lines:
@@ -1802,12 +1802,24 @@ def find_tables(view, words, formulas, args, dpi):
     np.minimum.at(darkest, labels.ravel(), bare.ravel())
     marks = [(x, y, wide, tall, x + wide / 2, y + tall / 2)
              for (x, y, wide, tall, area), dark in zip(stats[1:].tolist(), darkest[1:].tolist()) if area >= 4 and dark < 125]
-    found = []
+    found, free = [], []
     for group in range(1, groups.max() + 1):
-        table = table_grid([line for line in across if group_of(line, False) == group],
-                           [line for line in down if group_of(line, True) == group], marks, letter)
+        rules = [line for line in across if group_of(line, False) == group]
+        table = table_grid(rules, [line for line in down if group_of(line, True) == group], marks, letter)
         if table:
             found.append(table)
+        else:
+            free += rules
+    elsewhere = [i for i, (_, x, y, w, h, _) in enumerate(words) if not any(
+        x0 <= (x + w / 2) * columns <= x1 and y0 <= (y + h / 2) * rows <= y1 for x0, y0, x1, y1 in (table["box"] for table in found))]
+    if elsewhere:
+        # Alone on its row, a rule was erased along with the dot leaders.
+        free += [rule for rule in ruled_lines((scan_image(small) < 190).astype(np.uint8), letter, False)
+                 if all(abs(rule[0] - other[0]) > letter for other in across)]
+        for rules, gaps in open_tables(free, [words[i] for i in elsewhere], lambda i: bold(elsewhere[i]), letter, rows, columns):
+            table = table_grid(rules, gaps, marks, letter)
+            if table:
+                found.append(table)
     if found:
         read_cells(found, bare, letter, words, formulas, args, dpi)
     for table in found:
@@ -1818,9 +1830,145 @@ def find_tables(view, words, formulas, args, dpi):
     return found
 
 
+def open_tables(across, words, bold, letter, rows, columns):
+    """Tables without rules between their columns, as (rules across, unseen rules down).
+
+    Where the same gaps run down through several lines, columns stand between them.
+    `across` are the rules that belong to no other table; `bold` tells which words are.
+    """
+    boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows, i) for i, (_, x, y, w, h, _) in enumerate(words)]
+    # Specks along the rim of the page would make a column of their own.
+    boxes = [box for box in boxes if re.search(r"[\w\ue000-\uf8ff+×✓✔–—-]", words[box[4]][0])]
+    lines = []
+    for box in sorted(boxes, key=lambda box: box[1] + box[3]):
+        middle = (box[1] + box[3]) / 2
+        if lines and middle - statistics.median((b[1] + b[3]) / 2 for b in lines[-1]) < 0.8 * letter:
+            lines[-1].append(box)
+        else:
+            lines.append([box])
+    lines = [sorted(line) for line in lines]
+    middles = [statistics.median((b[1] + b[3]) / 2 for b in line) for line in lines]
+    pitch = statistics.median(b - a for a, b in zip(middles, middles[1:])) if len(lines) > 1 else 0
+
+    def gaps(block, least):
+        """The gaps that run down through all of these lines: (start, end)."""
+        block = [list(line) for line in block]
+        while all(block):
+            left, right = min(line[0][0] for line in block), max(b[2] for line in block for b in line)
+            busy = np.zeros(int(right - left) + 2, int)
+            for line in block:
+                own = np.zeros(len(busy), bool)
+                for b in line:
+                    own[int(b[0] - left):int(b[2] - left) + 1] = True
+                busy += own
+            edges = np.flatnonzero(np.diff(np.concatenate([[0], busy == 0, [0]])))
+            found = [(left + a, left + b) for a, b in zip(edges[::2], edges[1::2])
+                     if a > 0 and b < len(busy) - 1 and b - a >= least]
+            # Every column has something to say on most lines.
+            sides = [left - 1] + [(a + b) / 2 for a, b in found] + [right + 1]
+            held = [[[box for box in line if a < (box[0] + box[2]) / 2 < b] for line in block] for a, b in zip(sides, sides[1:])]
+            poor = next((n for n, column in enumerate(held) if sum(map(bool, column)) < 0.5 * len(block)), None)
+            if poor is None or not found:
+                return found
+            crumbs = [box for line in held[poor] for box in line]
+            if poor in (0, len(held) - 1) and all(len(words[box[4]][0]) <= 2 for box in crumbs):
+                block = [[box for box in line if box not in crumbs] for line in block]
+                continue
+            return []
+        return []
+
+    def text(line, low, high):
+        return " ".join(words[b[4]][0] for b in line if low < (b[0] + b[2]) / 2 < high)
+
+    def listing(block):
+        """Titles and page numbers that grow: contents, which keep their dots and tabs."""
+        entries = [re.fullmatch(r"\W*[\d.]*\s*(.*?)\W*(\d{1,4})\W*", text(line, -math.inf, math.inf)) for line in block]
+        numbers = [int(entry[2]) for entry in entries if entry]
+        titles = "".join(entry[1] for entry in entries if entry)
+        return (len(numbers) >= 0.5 * len(block)
+                and sum(a <= b for a, b in zip(numbers, numbers[1:])) >= 0.7 * (len(numbers) - 1)
+                and sum(map(str.isalpha, titles)) > max(5 * len(numbers), 5 * sum(map(str.isdigit, titles))))
+
+    def unseen(found, top, bottom):
+        return [[(a + b) / 2, 0.0, top, bottom, True] for a, b in found]
+
+    tables, used = [], []
+    # Rules above, below and under the header, none between the columns.
+    long_rules = sorted((line for line in across if line[3] - line[2] > 10 * letter), key=lambda line: line[0])
+    sets = []
+    for rule in long_rules:
+        for same in sets:
+            if abs(same[0][2] - rule[2]) < 2 * letter and abs(same[0][3] - rule[3]) < 2 * letter:
+                same.append(rule)
+                break
+        else:
+            sets.append([rule])
+    for rules in sets:
+        # The rule under the running head may be as long as those of the table.
+        spans = sorted(((a, b) for a in range(len(rules)) for b in range(a + 1, len(rules))), key=lambda span: span[0] - span[1])
+        for a, b in spans:
+            top, bottom = (rule[0] + rule[1] * (rule[2] + rule[3]) / 2 for rule in (rules[a], rules[b]))
+            if any(top < end and bottom > start for start, end in used):
+                continue
+            block = [[box for box in line if rules[a][2] - letter < (box[0] + box[2]) / 2 < rules[a][3] + letter]
+                     for line, middle in zip(lines, middles) if top < middle < bottom]
+            block = [line for line in block if line]
+            if len(block) < 2 or b - a == 1 and (len(block) < 3 or bottom - top > 0.6 * rows):
+                continue
+            found = gaps(block, 1.2 * letter)
+            for skip in range(2 if len(block) > 3 else 0):
+                # A title, or a heading over two columns, may stand in a gap or cross it.
+                pieces = 1 + sum(b[0] - a[2] > 2 * letter for a, b in zip(block[skip], block[skip][1:]))
+                others = gaps(block[:skip] + block[skip + 1:], 1.2 * letter)
+                if pieces <= len(others) and len(others) >= len(found):
+                    found = others
+            if found and not listing(block):
+                tables.append((rules[a:b + 1], unseen(found, top, bottom)))
+                used.append((top, bottom))
+    # Nothing but white space.
+    start = 0
+    while start < len(lines):
+        end = start
+        split = [sum(b[0] - a[2] > 2 * letter for a, b in zip(line, line[1:])) for line in lines]
+        while end < len(lines) and (end == start or middles[end] - middles[end - 1] < 2.2 * pitch) and not any(
+                top < middles[end] < bottom for top, bottom in used) and (
+                split[end] or end > start and lines[end][0][0] > lines[start][0][0] + 3 * letter):
+            end += 1
+        if end - start > 3 and listing(lines[start:end]):
+            start = end
+            continue
+        # The longest stretch of it whose gaps line up.
+        for stop in range(end, start + 3, -1):
+            block = lines[start:stop]
+            if listing(block):
+                end = stop
+                break
+            found = gaps(block, 1.5 * letter) if len(block) <= 30 else []
+            if not found or not split[start]:
+                continue
+            first = [text(line, -math.inf, found[0][1]) for line in block]
+            # Two columns are more often a list, or steps with remarks, than a table.
+            headed = len(found) > 1 or all(bold(b[4]) for b in lines[start]) and not any(
+                all(bold(b[4]) for b in line) for line in block[1:])
+            labels = sum(bool(ENUMERATOR.fullmatch(cell) or cell in BULLETS | BULLET_LOOKALIKES) for cell in first)
+            if not headed or len(found) < 2 and labels > 0.5 * len(block):
+                continue
+            top, bottom = min(b[1] for b in block[0]) - 0.4 * letter, max(b[3] for b in block[-1]) + 0.4 * letter
+            left, right = min(line[0][0] for line in block), max(b[2] for line in block for b in line)
+            tables.append(([[y, 0.0, left - 0.4 * letter, right + 0.4 * letter, True] for y in (top, bottom)],
+                           unseen(found, top, bottom)))
+            end = stop
+            break
+        else:
+            end = start + 1
+        start = max(end, start + 1)
+    return tables
+
+
 def table_grid(across, down, marks, letter):
     """The cells of one ruled table, or None when the rules are a frame or a drawing."""
-    if len(across) < 2 or not down or len(across) + len(down) < 4:
+    unseen = all(line[4:] for line in down)
+    if len(across) < 2 or not down or len(across) + len(down) < 4 and not unseen:
         return None
     x0, x1 = min(line[2] for line in across), max(line[3] for line in across)
     y0, y1 = min(line[2] for line in down), max(line[3] for line in down)
@@ -1843,6 +1991,10 @@ def table_grid(across, down, marks, letter):
         return merged
 
     ys, xs = borders(across, middle_x, y0, y1), borders(down, middle_y, x0, x1)
+    if unseen:
+        # The first and the last rule across are the edges, however tight the text.
+        xs = [border for border in xs if x0 < border[0][0] < x1]
+        xs = [[[x0, 0.0, 0, 0]], *xs, [[x1, 0.0, 0, 0]]]
     if len(xs) < 3:
         return None
 
@@ -1851,7 +2003,17 @@ def table_grid(across, down, marks, letter):
 
     def drawn(border, start, end):
         """How much of this stretch the rule runs along."""
-        return sum(max(0, min(end, line[3]) - max(start, line[2])) for line in border) / max(1, end - start)
+        return sum(max(0, min(end, line[3]) - max(start, line[2])) for line in border if not line[4:]) / max(1, end - start)
+
+    def crossed(column, band):
+        """Whether text runs over this unseen border: a heading for both columns."""
+        place = at(xs[column], (at(ys[band], middle_x) + at(ys[band + 1], middle_x)) / 2)
+        near = [mark for side in (column - 1, column) for mark in held.get((band, side), ()) if mark[3] >= 0.4 * letter]
+        for mark in near:
+            for other in near:
+                if mark[4] < place <= other[4] and other[0] - mark[0] - mark[2] < 0.9 * letter and abs(mark[5] - other[5]) < 0.7 * letter:
+                    return True
+        return False
 
     top, bottom, left, right = at(ys[0], middle_x), at(ys[-1], middle_x), at(xs[0], middle_y), at(xs[-1], middle_y)
     inside = [mark for mark in marks if left - letter < mark[4] < right + letter and top < mark[5] < bottom]
@@ -1873,7 +2035,7 @@ def table_grid(across, down, marks, letter):
         cells = []
         start, end = at(ys[band], middle_x), at(ys[band + 1], middle_x)
         for column in range(width):
-            if column and drawn(xs[column], start, end) < 0.3:
+            if column and (crossed(column, band) if unseen else drawn(xs[column], start, end) < 0.3):
                 cells[-1]["span"] += 1
             else:
                 cells.append({"column": column, "span": 1})
@@ -1921,6 +2083,11 @@ def table_grid(across, down, marks, letter):
                 number in levels[i - 1]["texts"]
                 and levels[i - 1]["texts"][number][-1]["x1"] + 0.5 * letter + texts[0]["first"] > cells[number]["x1"] - 0.8 * letter
                 for number, texts in level["texts"].items())
+            if unseen and wraps:
+                # Without rules only a line that leaves the first column empty can be a wrapped one.
+                wraps = 0 not in level["texts"] and len(level["texts"]) == 1 and all(
+                    levels[i - 1]["texts"][number][-1]["x1"] - levels[i - 1]["texts"][number][-1]["x0"] > 8 * letter
+                    for number in level["texts"])
             if entries and (wraps or not split):
                 entries[-1].append((level, wraps))
             else:
@@ -1994,7 +2161,9 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
         text = " ".join(text for text, _ in reading)
         sure = min((confidence for _, confidence in reading), default=0)
         letters = sum(ch.isalpha() for ch in plain)
-        if FORMULA_MARKS.search(known) and re.search(r"[^\w\s.,()-]", plain):
+        if len(plain.split()) > len(text.split()) and len(plain.replace(" ", "")) == len(text.replace(" ", "")):
+            text = plain  # 'pveq' was 'p ve q'
+        if FORMULA_MARKS.search(known) and re.search(r"[^\w\s.,()-]|[A-Za-z]\(", plain):
             line["text"] = known  # a formula worth the name
         elif bald(plain) == bald(text):
             line["text"] = max(plain, text, key=lambda text: len(unicodedata.normalize("NFD", text)) + text.count("ı"))
@@ -2368,8 +2537,12 @@ def render_page(index, path, label, args):
                 if args.docx:
                     colors = [np.asarray(image.convert("RGB")) for image in images]
                     views = [reading_view(rgb) for rgb in colors]
-                    tables = [find_tables(view, found, equations, args, layout[2] * view[3]) if view else ()
-                              for view, found, equations, layout in zip(views, words, formulas, layouts)]
+                    tables = []
+                    for rgb, view, found, equations, layout in zip(colors, views, words, formulas, layouts):
+                        # Only a page with something like a table needs to know this early.
+                        early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
+                        tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
+                                                  lambda number, early=early: "b" in early()[number]) if view else ())
                     if any(tables):
                         messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
                     styles = [word_styles(rgb, *page) if page[0] else () for rgb, *page in zip(colors, views, words, tables)]
@@ -2680,20 +2853,29 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
         for column in range(len(widths)):
             stack = [cell for cells in rows for cell in cells
                      if cell["column"] == column and cell["span"] == 1 and cell["lines"]]
-            for group in (stack[:1], stack[1:]) if len(stack) > 2 else (stack,):
+            body = None
+            for group in (stack[1:], stack[:1]) if len(stack) > 2 else (stack,):
                 sides = [(min(line["x0"] for line, _ in cell["lines"]) - cell["x0"],
                           cell["x1"] - max(line["x1"] for line, _ in cell["lines"])) for cell in group]
                 if not sides:
                     continue
                 lefts, rights = zip(*sides)
                 middles = sum(abs(left - right) <= max(2 * letter, 0.35 * (left + right)) for left, right in sides)
-                if middles >= 0.8 * len(sides) and max(lefts) > 1.5 * letter:
+                if body and (body[0] is None and abs(lefts[0] - body[1]) < 0.8 * letter
+                             or body[0] == "right" and abs(rights[0] - body[2]) < 0.8 * letter):
+                    align = body[0]  # the header stands right above its column
+                elif max(lefts) - min(lefts) < 0.6 * letter and max(rights) - min(rights) > 3 * letter:
+                    align = None
+                elif max(rights) - min(rights) < 0.35 * letter and max(lefts) - min(lefts) > 0.8 * letter:
+                    align = "right"
+                elif middles >= 0.8 * len(sides) and max(lefts) > 1.5 * letter:
                     align = "center"
                 elif max(rights) - min(rights) <= 0.8 * letter < max(lefts) - min(lefts) or (
                         len(sides) == 1 and rights[0] < 1.5 * letter and lefts[0] > 3 * letter):
                     align = "right"
                 else:
                     align = None
+                body = align, statistics.median(lefts), statistics.median(rights)
                 for cell in group:
                     cell["align"] = align
             # Room for the longest line, so that it does not wrap where it did not before.
@@ -4123,7 +4305,14 @@ def place_formulas(words, formulas, letter):
         if place is None:
             # A line of its own goes after the nearest line above it, or before the one below.
             rows = [(other[2] + other[4] / 2 - middle, i) for i, other in enumerate(kept)]
-            column = [(gap, i) for gap, i in rows if kept[i][1] < x1 + 0.3 and kept[i][1] + kept[i][3] > x0] or rows
+            column = [(gap, i) for gap, i in rows if kept[i][1] < x1 + 0.3 and kept[i][1] + kept[i][3] > x0]
+            if column:
+                # The short last line of a paragraph ends before a centered formula begins,
+                # but it starts where the others do.
+                beside = {kept[i][5] for _, i in column}
+                left = min(other[1] for other in kept if other[5] in beside) - letter[0]
+                column = [(gap, i) for gap, i in rows if left <= kept[i][1] < x1 + 0.3]
+            column = column or rows
             above = max(((gap, i) for gap, i in column if gap < 0), default=None)
             below = min(((gap, i) for gap, i in column if gap >= 0), default=None)
             if above:

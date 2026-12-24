@@ -2,6 +2,15 @@
 
 the rectangle's medical history.
 
+## unreleased
+
+- tables without rules between their columns become word tables too: rules only above and below, or white space alone. a heading over two columns spans them. contents pages, lists and steps with remarks stay text.
+- formulas are read faster: the reader confirms guesses at what comes next instead of spelling out every token, gives up on readings that cannot fit their box, and a single page gets all the cores. the answers are the same. the slowest of three real pages went from 77 to 40 seconds, and the three together from 110 to 86.
+- turkish pages are read a second time in turkish only, and the two readings settle it word by word: `¢ikar` is `çıkar` again, faded words come back, icons in the margin stop posing as letters.
+- faded formulas the finder overlooked (`p(#)`) get read after all, and formulas broken into grains by glare are smoothed first.
+- a formula in the middle of the page no longer jumps ahead of the short line above it.
+- words tesseract sees in a crease, with no ink under them, are left out.
+
 ## 1.8.0
 
 - a book page that spills over the frame now gets cropped at the edges that do show. an edge has to be a step in brightness or color along the whole side with no text beyond it, so wood grain, the phone's own shadow and lines of text no longer pass for one. on eleven photos of a real book, four used to keep the desk and one kept the reader's knees; now all eleven are cropped, and no title loses its hat.

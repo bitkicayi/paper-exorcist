@@ -136,9 +136,9 @@ make install-formulas      # optional, about 250 mb
 
 after that, formulas in a `.docx` become real word equations: fractions, sums, roots, matrices, quantifiers, in the middle of a sentence or on a line of their own. click one and edit it. nothing leaves your computer.
 
-two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, a bit under a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
+two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, about half a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
 
-on three photographed pages of a discrete math book it got 129 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect a bit less from yours. matrices, big sums, floor brackets and truth tables were not on those pages; they have yet to meet a real photo. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
+on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect a bit less from yours. matrices, big sums, floor brackets and truth tables were not on those pages; they have yet to meet a real photo. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
 
 the ones it isn't sure about are marked yellow. **it can also be wrong with great confidence**, so check the formulas against the photo before you hand in homework. `--no-formulas` turns it off.
 
@@ -152,7 +152,7 @@ definitions in a box are text, not pictures. a figure the page edge cuts through
 
 a table with ruled lines becomes a real word table: same columns, same borders, merged cells merged, numbers lined up on the right if they were. rows don't need rules between them; the lines of text tell them apart. every cell is read a second time by itself, because next to its neighbors `9.1, 9.3, 9.5` tends to come out as `9493505`.
 
-it needs at least two columns with a rule between them. tables held together by white space alone arrive as text on tab stops.
+tables without rules between the columns count too, as long as the same gaps run down through every line: rules only above and below, or nothing but white space. those need three columns, or two under bold headings, because two bare columns are more often a list. contents pages keep their dots.
 
 ### what stays behind
 

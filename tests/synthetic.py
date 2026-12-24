@@ -86,6 +86,47 @@ def make_table_page(path):
     return path
 
 
+def make_open_table_page(path):
+    """Two tables without rules between their columns, and contents that look like a third."""
+    prose = ["The numbers below were counted by hand last winter, and", "nobody has asked for them ever since the snow melted."]
+    page = make_page(prose + [""] * 7 + prose + [""] * 15 + prose)
+    draw = ImageDraw.Draw(page)
+    font, bold = ImageFont.truetype(FONT, 28), ImageFont.truetype(FONT.replace(".ttf", "-Bold.ttf"), 28)
+
+    def write(x, y, text, font=font, right=False):
+        draw.text((x - (draw.textlength(text, font=font) if right else 0), y), text, font=font, fill="black")
+
+    # Rules above, below and under the header; 'Weight' stands over two columns.
+    top = 230
+    for y, width in ((top, 4), (top + 46, 2), (top + 92, 2), (top + 270, 4)):
+        draw.line((200, y, 1000, y), fill="black", width=width)
+    write(792, top + 6, "Weight", bold)
+    for row, texts in enumerate((("Animal", "Count", "Least", "Most"), ("Heron", "4811", "12", "318"), ("Badger", "95", "7", "204"),
+                                 ("Weasel", "307", "25", "96"), ("Marten", "62", "31", "35"))):
+        y = top + 52 + row * 42 + 6 * bool(row)
+        write(220, y, texts[0], font if row else bold)
+        for x, text in zip((600, 780, 980), texts[1:]):
+            write(x, y, text, font if row else bold, right=True)
+    # Bold heads over two columns, a line that wraps, no rule at all.
+    y = 720
+    for step, reason in (("Step", ["Reason"]), ("First", ["Given in the text above, together with", "all of its parts"]),
+                         ("Second", ["Follows from the first"]), ("Third", ["Nobody remembers"])):
+        head = bold if step == "Step" else font
+        write(200, y, step, head)
+        for line in reason:
+            write(480, y, line, head)
+            y += 42
+    y = 1080
+    for number, title, count in (("1.1", "Counting herons", "3"), ("1.2", "Counting badgers", "18"), ("1.3", "Weasels at night", "27"),
+                                 ("1.4", "Martens", "41"), ("1.5", "What it was good for", "58")):
+        write(160, y, number)
+        write(260, y, title)
+        write(1080, y, count, right=True)
+        y += 48
+    page.save(path)
+    return path
+
+
 def make_styled_page(path):
     """Prose with bold and slanted words; segments are (style, text)."""
     prose = [[("", "The quick brown fox jumps over the lazy dog and keeps")], [("", "running until the evening comes and the hills turn dark.")]]
