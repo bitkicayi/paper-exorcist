@@ -404,6 +404,12 @@ TURKISH = {
         "Kontrol sayfası: {address}\nDüzeltmeler anında kaydedilir. Bitirmek için Ctrl+C.",
     "Closed. For the document: paper-exorcist --book {path} -o NAME.docx":
         "Kapatıldı. Belge için: paper-exorcist --book {path} -o AD.docx",
+    "Contents":
+        "İçindekiler",
+    "No headings found, so there is no table of contents.":
+        "Başlık bulunamadı, bu yüzden içindekiler tablosu yok.",
+    "Start a .docx with a clickable table of contents, made from its headings":
+        ".docx dosyasını başlıklardan oluşan, tıklanabilir bir içindekiler tablosuyla başlat",
     "\nCancelled.":
         "\nİşlem iptal edildi.",
     "Error: {error}":
@@ -592,6 +598,8 @@ def arguments():
                         help=say("Leave formulas in a .docx as OCR reads them, not as equations"))
     parser.add_argument("--no-figures", dest="figures", action="store_false",
                         help=say("Leave drawings and photographs out of a .docx"))
+    parser.add_argument("--contents", action="store_true",
+                        help=say("Start a .docx with a clickable table of contents, made from its headings"))
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}",
                         help=say("Show the version and exit"))
     parser.set_defaults(docx=False)
@@ -2688,6 +2696,19 @@ def render_page(index, path, label, args):
     return list(zip(images, words, layouts, formulas, figures, tables, styles)), source_format, messages, doubtful
 
 
+def add_bookmarks(pdf, paragraphs, layout, page, level):
+    """Bookmark the headings on the page about to be drawn. `level` is that of the last one."""
+    _, (_, origin_y, _, height), _ = layout
+    for number, paragraph in enumerate(paragraphs):
+        title = heading_title(paragraph) if paragraph["heading"] else ""
+        if title:
+            # A level further down than the last one at most: PDF allows no gaps.
+            level = min(paragraph["heading"] - 1, level + 1)
+            pdf.bookmarkPage(f"{page}-{number}", fit="XYZ", left=0, top=origin_y + height * (1 - paragraph["box"][1]) + 12, zoom=0)
+            pdf.addOutlineEntry(title, f"{page}-{number}", level)
+    return level
+
+
 def as_jpeg(image, source_format, args):
     return image.mode != "1" and (args.compression == "jpeg" or (args.compression == "auto" and source_format == "JPEG"))
 
@@ -3435,7 +3456,30 @@ def docx_table(paragraph, page_break=False, section=""):
             f'</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{"".join(rows)}</w:tbl>' + hairline.format("", 0, section))
 
 
+def docx_contents(entries, page_break=False, section=""):
+    """Word's own table of contents, filled in, so that it works before anybody updates it.
+    No page numbers: how many pages a photo fills is for Word to know."""
+    def field(kind, inside=""):
+        return f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>{inside}'
+
+    lines = []
+    for number, (level, title) in enumerate(entries, 1):
+        opening = field("begin", r'<w:r><w:instrText xml:space="preserve"> TOC \o "1-3" \n \h \z \u </w:instrText></w:r>'
+                        + field("separate")) if number == 1 else ""
+        lines.append(f'<w:p><w:pPr><w:pStyle w:val="TOC{level}"/></w:pPr>{opening}<w:hyperlink w:anchor="_Toc{number}" w:history="1">'
+                     f'<w:r><w:t xml:space="preserve">{xml_escape(XML_FORBIDDEN.sub("", title))}</w:t></w:r></w:hyperlink></w:p>')
+    return ('<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj></w:sdtPr>'
+            f'<w:sdtContent><w:p><w:pPr><w:pStyle w:val="TOCHeading"/></w:pPr><w:r><w:t>{xml_escape(say("Contents"))}</w:t></w:r></w:p>'
+            f'{"".join(lines)}<w:p>{field("end")}</w:p></w:sdtContent></w:sdt>' + (f"<w:p><w:pPr>{section}</w:pPr></w:p>" if section else ""))
+
+
+def heading_title(paragraph):
+    return " ".join(plain_text(paragraph["text"], paragraph["formulas"]).split())
+
+
 def docx_paragraph(paragraph, page_break=False, section=""):
+    if "contents" in paragraph:
+        return docx_contents(paragraph["contents"], page_break, section)
     if "table" in paragraph:
         return docx_table(paragraph, page_break, section)
     properties = []
@@ -3493,6 +3537,9 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 runs.append("<w:r>" + (f"<w:rPr>{marks}</w:rPr>" if marks else "")
                             + f'<w:t xml:space="preserve">{words}</w:t></w:r>')
     properties.append(section)
+    if "bookmark" in paragraph:
+        number = paragraph["bookmark"]
+        runs = [f'<w:bookmarkStart w:id="{number}" w:name="_Toc{number}"/>', *runs, f'<w:bookmarkEnd w:id="{number}"/>']
     return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
 
@@ -3500,8 +3547,13 @@ def picture_kind(data):
     return "jpeg" if data[:2] == b"\xff\xd8" else "png"
 
 
-def docx_bytes(pages, title, ocr_lang):
+def docx_bytes(pages, title, ocr_lang, contents=False):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
+    headings = [paragraph for paragraphs in pages for paragraph in paragraphs if paragraph["heading"] and heading_title(paragraph)]
+    if contents and headings:
+        for number, paragraph in enumerate(headings, 1):
+            paragraph["bookmark"] = number
+        pages = [[{"contents": [(paragraph["heading"], heading_title(paragraph)) for paragraph in headings]}], *pages]
     namespace = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
                  ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
                  ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
@@ -3555,6 +3607,12 @@ def docx_bytes(pages, title, ocr_lang):
                         f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>'
                         for level, size, before, after in ((1, 36, 240, 120), (2, 28, 240, 80),
                                                            (3, 24, 160, 60)))
+              # The title of the contents is no heading, or it would list itself.
+              + '<w:style w:type="paragraph" w:styleId="TOCHeading"><w:name w:val="TOC Heading"/><w:basedOn w:val="Normal"/>'
+              '<w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>'
+              + "".join(f'<w:style w:type="paragraph" w:styleId="TOC{level}"><w:name w:val="toc {level}"/><w:basedOn w:val="Normal"/>'
+                        f'<w:next w:val="Normal"/><w:pPr><w:spacing w:after="40"/><w:ind w:left="{(level - 1) * 280}"/></w:pPr></w:style>'
+                        for level in (1, 2, 3))
               + "</w:styles>")
     package = "http://schemas.openxmlformats.org/package/2006"
     office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -4039,13 +4097,17 @@ def formula_xml(latex, confidence):
                 f'<w:t xml:space="preserve">{xml_escape(latex)}</w:t></w:r>')
 
 
-def plain_words(words, formulas):
-    """The words with their formulas written out, for searching."""
-    def text(mark):
+def plain_text(text, formulas):
+    """The text with its formulas written out."""
+    def written_out(mark):
         number = ord(mark.group()) - FORMULA_MARK
         equation = formula_xml(formulas[number][2], 1.0) if number < len(formulas) else ""
         return xml_unescape(re.sub("<[^>]*>", "", equation.replace("</m:num>", "/")))
-    return [(FORMULA_MARKS.sub(text, word[0]), *word[1:]) for word in words] if formulas else words
+    return FORMULA_MARKS.sub(written_out, text)
+
+
+def plain_words(words, formulas):
+    return [(plain_text(word[0], formulas), *word[1:]) for word in words] if formulas else words
 
 
 def formula_html(latex):
@@ -5210,7 +5272,7 @@ class Checker:
     def document(self):
         pages = [corrected(page_paragraphs(words, size, *found), fixes)[0]
                  for _, size, words, _, _, found, fixes in self.book.sheets(self.args)]
-        return docx_bytes(pages, self.book.folder.name, self.args.ocr_lang)
+        return docx_bytes(pages, self.book.folder.name, self.args.ocr_lang, self.args.contents)
 
     def shell(self, nonce):
         words = {"left": say("{count} doubtful places left", count="{count}"), "none": say("Nothing doubtful left"),
@@ -5432,13 +5494,14 @@ def write_output(sheets, output, args):
             pdf.setTitle(output.stem)
             pdf.setCreator(f"paper-exorcist {VERSION}")
         with contextlib.closing(sheets):
-            homeless = 0
+            homeless, level = 0, -1
             for image, size, words, layout, source_format, found, fixes in sheets:
+                paragraphs, lost = corrected(page_paragraphs(words, size, *found), fixes) if words or fixes else ([], [])
+                homeless += len(lost)
                 if docx:
-                    paragraphs, lost = corrected(page_paragraphs(words, size, *found), fixes)
                     texts.append(paragraphs)
-                    homeless += len(lost)
                 else:
+                    level = add_bookmarks(pdf, paragraphs, layout, drawn, level)
                     draw_page(pdf, image, plain_words(words, found[0]), layout, source_format, args)
                 drawn += 1
         if homeless:
@@ -5447,7 +5510,9 @@ def write_output(sheets, output, args):
         if not drawn:
             raise ValueError(say("No page could be processed; nothing was written."))
         if docx:
-            Path(temporary).write_bytes(docx_bytes(texts, output.stem, args.ocr_lang))
+            Path(temporary).write_bytes(docx_bytes(texts, output.stem, args.ocr_lang, args.contents))
+            if args.contents and not any(paragraph["heading"] for paragraphs in texts for paragraph in paragraphs):
+                print(say("No headings found, so there is no table of contents."), file=sys.stderr)
         else:
             pdf.save()
         if args.force:

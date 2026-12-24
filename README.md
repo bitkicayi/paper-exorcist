@@ -164,6 +164,8 @@ give `-o` a name ending in `.docx` and you get the text instead of the picture: 
 - a table of contents keeps its dot leaders and right-aligned page numbers as a tab stop, and the garbage tesseract reads from the dots (`....ssscessseec`) goes in the bin.
 - indents are snapped to each other, so things that were meant to line up do. each photo starts a new page.
 
+`--contents` puts a table of contents in front: word's own, clickable, made from the headings. it shows no page numbers, because one photo can fill two pages and only word knows. a pdf gets its headings as bookmarks without asking.
+
 ### formulas
 
 ```bash

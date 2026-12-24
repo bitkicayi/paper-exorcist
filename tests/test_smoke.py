@@ -436,6 +436,36 @@ class PaperExorcistTest(unittest.TestCase):
             """), encoding="utf-8")
         return folder
 
+    def test_headings_make_bookmarks_and_contents(self):
+        photo = make_document_photo(self.work / "book.jpg")
+        plain = self.work / "plain.png"
+        make_page(["Nothing here is a heading, only words and more", "words that go on until the evening comes."]).save(plain)
+        output = self.work / "book.docx"
+        self.run_script("--ocr-lang", "eng", "--contents", "-o", output, photo, plain)
+        with zipfile.ZipFile(output) as archive:
+            document = ElementTree.fromstring(archive.read("word/document.xml"))
+            styles = archive.read("word/styles.xml").decode()
+        body = document.find(f"{WORD}body")
+        self.assertEqual(body[0].tag, f"{WORD}sdt")
+        marks = {mark.get(f"{WORD}name"): "".join(p.itertext()) for p in document.iter(f"{WORD}p") for mark in p.iter(f"{WORD}bookmarkStart")}
+        links = {link.get(f"{WORD}anchor"): "".join(link.itertext()) for link in document.iter(f"{WORD}hyperlink")}
+        self.assertTrue(marks)
+        self.assertEqual(links, marks)
+        self.assertEqual([char.get(f"{WORD}fldCharType") for char in document.iter(f"{WORD}fldChar")], ["begin", "separate", "end"])
+        for paragraph in body[0].iter(f"{WORD}pStyle"):
+            self.assertIn(f'w:styleId="{paragraph.get(f"{WORD}val")}"', styles)
+        # A PDF gets bookmarks without asking.
+        pdf = self.work / "book.pdf"
+        self.run_script("--ocr-lang", "eng", "-o", pdf, plain, photo)
+        content = pdf.read_bytes()
+        for title in marks.values():
+            self.assertIn(f"/Title ({title})".encode(), content)
+        # Nothing to list.
+        result = self.run_script("--ocr-lang", "eng", "--contents", "-f", "-o", output, plain)
+        self.assertIn("Başlık bulunamadı", result.stderr)
+        with zipfile.ZipFile(output) as archive:
+            self.assertNotIn("w:sdt", archive.read("word/document.xml").decode())
+
     def test_formulas_become_word_equations(self):
         page = self.work / "math.png"
         make_page(["Known facts:", "The sum XX is halved below"]).save(page)
