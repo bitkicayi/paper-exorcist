@@ -1605,7 +1605,7 @@ def run_tesseract(path, args, psm, dpi, language=None):
         yield text, left, top, width, height, line, confidence
 
 
-def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
+def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
     tallest = max(y1 - y0 for _, y0, _, y1 in patches)
@@ -1616,7 +1616,7 @@ def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, langua
     path = Path(directory) / "pieces.pnm"
     sheet = cv2.resize(sheet, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
     Image.fromarray(sheet).save(path, format="PPM")
-    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language):
+    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi):
         x, y, width, height = (side / zoom for side in box)
         i = int((y + height / 2 - margin + 0.5 * letter) // step)
         if 0 <= i < len(patches):
@@ -1670,56 +1670,57 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
     return found
 
 
-def turkish_lines(pixels, letter, words, args, dpi, directory):
-    """Given two languages, Tesseract reads some Turkish lines as English and drops every
-    accent: 'cokca kullanilir'. On a page in Turkish, such lines are read once more."""
-    if not {"tur"} < set(args.ocr_lang.split("+")):
-        return words
+def letter_shapes(text):
+    """Letters that only an accent, or a careless reader, tells apart become the same."""
+    # 'bélge' is a misread bölge, but Bézout is Bézout.
+    text = text.replace("é", "o") if text[:1].islower() else text
+    text = "".join(ch for ch in unicodedata.normalize("NFD", text) if not unicodedata.combining(ch))
+    return text.replace("’", "'").replace("ii", "u").translate(LOOKALIKE_LETTERS).lower()
 
-    def accents(text):
-        return sum(ch in "çğışöüÇĞİŞÖÜ" for ch in text)
 
+def turkish_words(path, words, sure, args, dpi):
+    """Given two languages, Tesseract reads some Turkish words as English and drops their
+    accents: 'cokca kullanilir'. A page in Turkish is read once more in Turkish only, and
+    the two readings settle it word by word. `sure` holds the confidence of each word; those
+    with -1 come back only when the second reading knows them. Returns the words, and
+    icons from the margin that passed for words."""
     text = "".join(word[0] for word in words)
     # One letter in eight, in Turkish.
-    if len(text) < 200 or accents(text) < 0.05 * len(text):
-        return words
-    lines = {}
-    for word in words:
-        lines.setdefault(word[5], []).append(word)
-    rows, columns = pixels.shape
-    pad = max(2, round(0.5 * letter))
-    patches, numbers = [], []
-    for number, line in lines.items():
-        # Word by word: a few of them in English are enough to lose their accents.
-        for part in (line[i:i + 3] for i in range(max(1, len(line) - 2))):
-            plain = "".join(word[0] for word in part)
-            if sum(ch.isalpha() for ch in plain) >= 9 and not accents(plain):
-                box = (max(0, int(min(w[1] for w in line) * columns) - pad), max(0, int(min(w[2] for w in line) * rows) - pad),
-                       min(columns, int(max(w[1] + w[3] for w in line) * columns) + pad),
-                       min(rows, int(max(w[2] + w[4] for w in line) * rows) + pad))
-                if box[3] - box[1] < 5 * letter:
-                    patches.append(box)
-                    numbers.append(number)
-                break
-    if not patches:
-        return words
-    again = {}
-    for i, text, x, y, width, height, confidence in read_patches(patches, pixels, letter, args, dpi, directory, 1.0, "tur"):
-        if confidence < 70:
+    if not {"tur"} < set(args.ocr_lang.split("+")) or len(text) < 200 or (
+            sum(ch in "çğışöüÇĞİŞÖÜ" for ch in text) < 0.05 * len(text)):
+        return [word for word, trust in zip(words, sure) if trust >= 0], []
+    with Image.open(path) as image:
+        columns, rows = image.size
+    again = [(text, left / columns, top / rows, width / columns, height / rows, confidence)
+             for text, left, top, width, height, _, confidence in run_tesseract(path, args, args.ocr_psm, dpi, "tur")]
+    result, icons = [], []
+    for word, trust in zip(words, sure):
+        old, left, top, width, height, line = word
+        same = [(min(left + width, x + w) - max(left, x), text, w, confidence, x) for text, x, y, w, h, confidence in again
+                if y < top + height / 2 < y + h or top < y + h / 2 < top + height]
+        overlap, new, wide, confidence, start = max(same, default=(0, "", 0, 0, 0))
+        fits = overlap >= 0.8 * max(width, wide)
+        if overlap >= 0.8 * min(width, wide) and new != old:
+            if wide > 1.2 * width and abs(start - left) < 0.1 * width and len(old) >= 4:
+                new = new[:len(old)]  # 'Şimdi' run together with the word behind it
+            accents = sum(ch in "çğışöüÇĞİŞÖÜ" for ch in new) > sum(ch in "çğışöüÇĞİŞÖÜ" for ch in old)
+            if letter_shapes(new) == letter_shapes(old):
+                # A doubtful capital stays as it was.
+                if accents and (confidence >= 60 or confidence >= 20 and new[0] == old[0]):
+                    old = new
+            elif fits and trust < 60 and confidence >= 85 and re.fullmatch(r"\w{3,}['’.,;:)]*", new) and not re.search(r"\d", new):
+                old = new
+        # An icon in the margin: a letter or two, and each reading sees something else.
+        if (trust < 72 and re.fullmatch(r"[^\W\d]{2}", old) and not old.islower() and new != old
+                and (not fits or confidence < 30)):
+            icons.append(word)
             continue
-        again.setdefault(i, []).append((text, x / columns, y / rows, width / columns, height / rows))
-    fresh = {}
-    for i, found in again.items():
-        for word in lines[numbers[i]]:
-            # Only the accents are news; everything else was read in its surroundings.
-            for text, x, _, width, _ in found:
-                if (min(x + width, word[1] + word[3]) - max(x, word[1]) > 0.8 * max(width, word[3])
-                        and accents(text) > accents(word[0]) and len(text) == len(word[0])
-                        and all(a == b or a in "çğışöüÇĞİŞÖÜ" and (b.isascii() or word[0][0].islower())
-                                for a, b in zip(text, word[0]))):
-                    # 'bélge' is a misread bölge, but Bézout is Bézout.
-                    fresh[id(word)] = (text, *word[1:])
-    return [fresh.get(id(word), word) for word in words]
+        if trust < 0 and old == word[0]:
+            continue
+        # No word starts with a digit and goes on in small letters.
+        old = re.sub(r"^(\W?)1(?=[a-zçğıöşü]{4})", r"\1i", old)
+        result.append((old, left, top, width, height, line))
+    return result, icons
 
 
 def reading_view(rgb):
@@ -2200,6 +2201,7 @@ def word_styles(rgb, view, words, tables=()):
 
 
 def recognize_words(image, args, effective_dpi, formulas=()):
+    """The words on the page, with a mark for each formula. Adds to the list of `formulas`."""
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
     # photos of a table of contents the big dot leaders broke its lines into
@@ -2251,7 +2253,9 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         finally:
             if recognition is not image:
                 recognition.close()
-        words, doubted = [], []
+        with image.convert("L") as gray:
+            photo = np.asarray(gray if size == gray.size else gray.resize(size, getattr(Image, "Resampling", Image).BILINEAR))
+        words, doubted, trust = [], [], []
         for text, left, top, width, tall, line, sure in run_tesseract(path, args, args.ocr_psm, effective_dpi * scale):
             right, bottom = min(size[0], left + width), min(size[1], top + tall)
             if right <= left or bottom <= top:
@@ -2261,6 +2265,11 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             # The edge of the page, read as a word standing on its side.
             if letters and len(text) > 1 and tall > max(3 * letters, 2 * width):
                 continue
+            # Evening out the ink can turn the shade of a crease into '(o'. The palest real
+            # words are 0.2 darker than their paper; there is nothing under these.
+            spot = np.percentile(photo[top:bottom, left:right], (2, 85))
+            if text != "|" and spot[0] > 0.9 * spot[1]:
+                continue
             # Smudges and wood grain come back as a letter or two that Tesseract itself
             # doubts. A real word among them gets a second look below.
             crumb = sure < 45 and DOUBTFUL_CRUMB.fullmatch(text) and text not in BULLETS
@@ -2268,12 +2277,23 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             text = re.sub(r"(?<=[\d)])[\"”](?=[a-zçğıöşü]{2})", "’", text)
             (doubted if crumb else words).append((text, left / size[0], top / size[1], (right - left) / size[0],
                                                   (bottom - top) / size[1], line))
+            if not crumb:
+                trust.append(sure)
         if pixels is not None:
-            words = turkish_lines(pixels, letters, words, args, effective_dpi * scale, directory)
+            words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), args, effective_dpi * scale)
             words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
-            again = overlooked_words(pixels, letters, words, args, effective_dpi * scale, directory)
+            again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
+    if args.formulas and args.docx:
+        # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
+        boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
+                  (y + height) * image.height, False)
+                 for text, x, y, width, height, _ in words if FORMULA_LIKE.match(text) and not any(
+                     x0 < x + width and x < x1 and y0 < y + height / 2 < y1 for (x0, y0, x1, y1), *_ in formulas)]
+        if boxes:
+            formulas += [found for found in page_formulas(np.asarray(image.convert("RGB")), args, boxes)
+                         if FORMULA_CALL.fullmatch(re.sub(r"\\math[a-z]+|[\s{}]", "", found[2]))]
     if formulas:
         letters = letters or 0.012 * size[1]
         words = place_formulas(words, formulas, (letters / size[0], 1.3 * letters / size[1]))
@@ -3265,6 +3285,9 @@ FORMULA_DOUBT = 0.8
 # the place in the page's list of formulas.
 FORMULA_MARK = 0xE000
 FORMULA_MARKS = re.compile("([\ue000-\uf8ff])")
+FORMULA_LIKE = re.compile(r"\(?[A-Za-z]\([^\s()]{1,3}\)(?:\W|$)")
+FORMULA_CALL = re.compile(r"[A-Za-z]\([\w,+-]{1,7}\)")
+LOOKALIKE_LETTERS = str.maketrans("ıI1¢gG60", "iiicccoo")
 TURKISH_ENDING = re.compile(r"(?:n?[ıiuü]n|y[ıiuü]|[dt][ıiuü]r|[dt][ae]n|ye|n[dt][ae]n?)[.,;:)]*")
 
 LATEX_SYMBOLS = dict(pair.split(":", 1) for pair in (
@@ -3808,26 +3831,69 @@ def fit_formulas(boxes, page, letter):
     return result, glyphs, labels, scale
 
 
-def read_formulas(crops, encoder, decoder, vocabulary):
-    """LaTeX and confidence (0-1) of each cropped formula."""
+def latex_signs(latex):
+    """How many signs this puts on paper."""
+    return len(re.findall(r"\\[A-Za-z]+|[^\s{}^_\\]", re.sub(
+        r"\\(?:[,!:; ]|(?:math|text|operator)(?!circled)[a-z]+|begin \{[^}]*\}|end \{[^}]*\}|left|right|bf|it|rm|big+[lr]?)", " ", latex)))
+
+
+def guess_tokens(written, known, count=8):
+    """What probably comes next: whatever followed the same few tokens elsewhere on the page."""
+    for length in (4, 3, 2, 1):
+        following = known.get(tuple(written[-length:]))
+        if following:
+            guess = list(following[:count])
+            # A guess goes on from a guess.
+            while len(guess) < count:
+                more = known.get(tuple((written + guess)[-length:]))
+                if not more:
+                    break
+                guess += more[:count - len(guess)]
+            return guess
+    return []
+
+
+def read_formulas(crops, limits, known, encoder, decoder, vocabulary):
+    """LaTeX and confidence (0-1) of each cropped formula. No reading goes on for more than
+    its limit of signs. `known` remembers what was read, for guess_tokens."""
     results = [("", 0.0)] * len(crops)
     # Formulas of similar length share a batch, and leave it as they finish.
     order = sorted(range(len(crops)), key=lambda number: crops[number].shape[1])
     for start in range(0, len(order), 8):
-        running = np.array(order[start:start + 8])
+        running = order[start:start + 8]
         batch = np.stack([cv2.resize(crops[number], (384, 384), interpolation=cv2.INTER_AREA
                                      if min(crops[number].shape[:2]) > 384 else cv2.INTER_CUBIC)
                           for number in running])
         pixels = (batch.transpose(0, 3, 1, 2).astype(np.float32) / 255 - 0.5) / 0.5
         seen = encoder.run(None, {"pixel_values": pixels})[0]
-        tokens = np.ones((len(running), 1), np.int64)
-        doubt = np.zeros(len(running))
-        for _ in range(FORMULA_MAX_TOKENS):
-            logits = decoder.run(None, {"input_ids": tokens, "encoder_hidden_states": seen})[0][:, -1]
-            following = logits.argmax(axis=1)
-            doubt += np.log(np.exp(logits - logits.max(axis=1, keepdims=True)).sum(axis=1))
-            for row in np.flatnonzero(following == 2):
-                pieces = [vocabulary[number] for number in tokens[row, 1:].tolist() if number > 4]
+        texts, doubt = [[1] for _ in running], [0.0] * len(running)
+        while running:
+            # The reader is asked for one token at a time, but in the same breath it can
+            # confirm a guess at the next few. Only what it would have said itself counts.
+            guesses = [guess_tokens(text, known) for text in texts]
+            tokens = np.ones((len(running), max(len(text) + len(guess) for text, guess in zip(texts, guesses))), np.int64)
+            for row, (text, guess) in enumerate(zip(texts, guesses)):
+                tokens[row, :len(text) + len(guess)] = text + guess
+            logits = decoder.run(None, {"input_ids": tokens, "encoder_hidden_states": seen})[0]
+            going = []
+            for row, (text, guess) in enumerate(zip(texts, guesses)):
+                for step in range(len(guess) + 1):
+                    said = logits[row, len(text) - 1]
+                    following = int(said.argmax())
+                    doubt[row] += float(np.log(np.exp(said - said[following]).sum()))
+                    text.append(following)
+                    if following == 2 or step == len(guess) or following != guess[step]:
+                        break
+                if text[-1] != 2:
+                    # Lost: '1 2 1 2 1 2' until the end of time, read from a stain or an icon.
+                    if len(text) <= FORMULA_MAX_TOKENS and latex_signs(
+                            "".join(vocabulary[number] for number in text if number > 4)) <= limits[running[row]]:
+                        going.append(row)
+                    continue
+                for length in (1, 2, 3, 4):
+                    for place in range(length, len(text)):
+                        known[tuple(text[place - length:place])] = text[place:place + 8]
+                pieces = [vocabulary[number] for number in text if number > 4]
                 # The reader forgets the backslash of these two.
                 latex = "".join(" \\" + piece if piece in ("pmod", "bmod") and not before.endswith("\\") else piece
                                 for before, piece in zip([""] + pieces, pieces))
@@ -3848,11 +3914,9 @@ def read_formulas(crops, encoder, decoder, vocabulary):
                 latex = re.sub(r"^\s*\\boldsymbol \{ ([A-Za-z]) \}\s*$", r"\1", latex)
                 sure = 0.0 if "newcommand" in latex else math.exp(-doubt[row] / (len(pieces) + 1))
                 results[running[row]] = latex.strip(), sure
-            tokens = np.hstack([tokens, following[:, None]])
-            going = following != 2
-            if not going.any():
-                break
-            running, tokens, doubt, seen = running[going], tokens[going], doubt[going], seen[going]
+            if len(going) < len(running):
+                running, texts, doubt = ([kept[row] for row in going] for kept in (running, texts, doubt))
+                seen = seen[going]
     return results
 
 
@@ -3891,14 +3955,14 @@ def whole_formula(box, latex, glyphs, middles, letter):
     return x0, y0, x1, y1, alone
 
 
-def page_formulas(rgb, args):
-    """Formulas on the page: (box in page fractions, stands alone, LaTeX, confidence)."""
+def page_formulas(rgb, args, boxes=None):
+    """Formulas on the page, or in these boxes: (box in page fractions, stands alone, LaTeX, confidence)."""
     global FORMULA_MODELS
     if FORMULA_MODELS is None:
         # Loaded inside each worker: the runtime's threads do not survive a fork.
-        FORMULA_MODELS = load_formula_models(args.formulas, max(1, (os.cpu_count() or 1) // args.jobs))
+        FORMULA_MODELS = load_formula_models(args.formulas, max(1, (os.cpu_count() or 1) // args.page_jobs))
     h, w = rgb.shape[:2]
-    boxes = find_formulas(rgb, FORMULA_MODELS[0])
+    boxes = boxes or find_formulas(rgb, FORMULA_MODELS[0])
     body = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)) if boxes else None
     clear = None
     if body:
@@ -3907,7 +3971,7 @@ def page_formulas(rgb, args):
         clear = np.dstack([clear] * 3)
         middles = (glyphs[:, :2] + glyphs[:, 2:]) / 2
 
-    def cut_out(page, box, soften=False):
+    def cut_out(page, box, soften=False, smooth=False):
         x0, y0, x1, y1 = box[:4]
         pad = max(3, round(0.12 * min(y1 - y0, x1 - x0)))
         left, top = max(0, int(x0) - pad), max(0, int(y0) - pad)
@@ -3927,6 +3991,12 @@ def page_formulas(rgb, args):
             crumbs = cv2.resize(crumbs, None, fx=1 / scale, fy=1 / scale, interpolation=cv2.INTER_NEAREST)[:tall, :wide]
             crop = crop.copy()
             crop[:crumbs.shape[0], :crumbs.shape[1]][crumbs > 0] = paper
+        if smooth:
+            # Glare breaks the letters into grains; out of focus they are letters again.
+            crop = cv2.GaussianBlur(crop, (0, 0), 0.08 * body).astype(np.float32)
+            dark, light = np.percentile(crop, (3, 80))
+            crop = np.clip((crop - dark) / max(1, light - dark) * 255, 0, 255).astype(np.uint8)
+            paper = np.full(3, 255)
         # A single letter blown up to fill the whole picture looks like anything but itself.
         # Smaller, the grain of the paper and of pale print is gone, but so are the
         # differences between the smallest letters.
@@ -3935,16 +4005,17 @@ def page_formulas(rgb, args):
         side, above = (max(0, math.ceil((least * body - length) * shrink / 2)) for least, length in ((3, wide), (1.8, tall)))
         return cv2.copyMakeBorder(crop, above, above, side, side, cv2.BORDER_CONSTANT, value=paper.tolist())
 
-    def read(page, numbers, soften=False):
+    def read(page, numbers, soften=False, smooth=False):
         """Read these boxes, and believe no reading that would not fit into its box."""
-        answers = read_formulas([cut_out(page, boxes[i], soften) for i in numbers], *FORMULA_MODELS[1:])
-        for i, (latex, confidence) in zip(numbers, answers):
-            signs = len(re.findall(r"\\[A-Za-z]+|[^\s{}^_\\]", re.sub(
-                r"\\(?:[,!:; ]|(?:math|text|operator)(?!circled)[a-z]+|begin \{[^}]*\}|end \{[^}]*\}|left|right|bf|it|rm|big+[lr]?)", " ", latex)))
+        # Signs side by side that fit into the box.
+        room = [4 * (boxes[i][2] - boxes[i][0] + 0.5 * body) / body if body else math.inf for i in numbers]
+        answers = read_formulas([cut_out(page, boxes[i], soften, smooth) for i in numbers], [2 * signs for signs in room],
+                                known, *FORMULA_MODELS[1:])
+        for signs, (latex, confidence) in zip(room, answers):
             rows = 2 if re.search(r"frac|matrix|array|aligned|stack|atop|set|sum|prod|int|lim|\^.*_|_.*\^", latex) else 1
-            fits = not body or signs * 0.25 * body <= rows * (boxes[i][2] - boxes[i][0] + 0.5 * body)
-            yield latex, confidence if fits else 0.0
+            yield latex, confidence if latex_signs(latex) <= rows * signs else 0.0
 
+    known = {}
     readings = list(read(rgb, range(len(boxes))))
     if body:
         again = []
@@ -3957,9 +4028,12 @@ def page_formulas(rgb, args):
         for (i, mended), reading in zip(again, read(clear, [i for i, _ in again])):
             if mended or reading[1] > readings[i][1]:
                 readings[i] = reading
-        again = [i for i, (_, confidence) in enumerate(readings) if confidence < 0.85]
-        for i, reading in zip(again, read(clear, again, True)):
-            readings[i] = max(readings[i], reading, key=lambda reading: reading[1])
+        for way in ({"soften": True}, {"smooth": True}):
+            again = [i for i, (_, confidence) in enumerate(readings) if confidence < 0.85]
+            for i, (latex, confidence) in zip(again, read(clear, again, **way)):
+                if confidence > readings[i][1]:
+                    # Smoothed letters look bold.
+                    readings[i] = re.sub(r"\\mathbf \{ (\w) \}", r"\1", latex) if "smooth" in way else latex, confidence
     found = []
     for (x0, y0, x1, y1, alone), (latex, confidence) in zip(boxes, readings):
         plain = re.sub(r"\\(math|text)[a-z]+|\\[,!:; ]|[{}\s]", "", latex)
@@ -3984,6 +4058,12 @@ def page_formulas(rgb, args):
     return found
 
 
+def letter_centers(text, left, width):
+    """About where in a word each of its letters stands."""
+    shares = [0.55 if ch in "iıljtfrI.,:;'’!()[]" else 1.5 if ch in "mwMW" else 1 for ch in text]
+    return [left + width * (sum(shares[:i]) + share / 2) / sum(shares) for i, share in enumerate(shares)]
+
+
 def place_formulas(words, formulas, letter):
     """Swap the words Tesseract made of each formula for a mark that stands for it.
     `letter` is the letter size in page fractions (width, height)."""
@@ -4000,7 +4080,8 @@ def place_formulas(words, formulas, letter):
             text, left, top, width, height, line = word
             shared = min(x1, left + width) - max(x0, left)
             # A tall formula swallows whatever was read inside it, sums' bounds too.
-            level = top <= middle <= top + height or ((alone or tall) and y0 <= top + height / 2 <= y1)
+            level = top <= middle <= top + height or (
+                (alone or tall or not re.search(r"\w", text)) and y0 <= top + height / 2 <= y1)
             if top <= middle <= top + height and not alone:
                 row.append(word)
             if not level or shared <= 0.05 * width or not text:
@@ -4010,8 +4091,7 @@ def place_formulas(words, formulas, letter):
                 kept.append(word)
                 continue
             # Letters sticking out of the box belong to the sentence: (n, n'nin, x.
-            shares = [0.55 if ch in "iıljtfrI.,:;'’!()[]" else 1.5 if ch in "mwMW" else 1 for ch in text]
-            centers = [left + width * (sum(shares[:i]) + share / 2) / sum(shares) for i, share in enumerate(shares)]
+            centers = letter_centers(text, left, width)
             head = "".join(ch for ch, center in zip(text, centers) if center < x0)
             tail = "".join(ch for ch, center in zip(text, centers) if center > x1)
             ending = re.search(r"['’‘`´][a-zçğıöşü]{1,8}\W*$", text)
@@ -4082,6 +4162,7 @@ def worker_init():
 
 def rendered_pages(pages, args):
     """Yield (page, result or exception) in input order, rendering ahead in parallel."""
+    args.page_jobs = max(1, min(args.jobs, len(pages)))
     if args.jobs == 1 or len(pages) <= 1:
         for index, (path, label) in enumerate(pages):
             try:
