@@ -96,6 +96,8 @@ EDGE_BRIGHTER = 7
 EDGE_TINTED = 8
 # This many pixels of print on a supposed edge make it a line of text.
 PRINT_ON_EDGE = 20
+# The fold beside the page: the light changes along this share of it. True ones measured 0.89 and up.
+FOLD_SEEN = 0.85
 # Rows (4 px each) with letters on both sides of an edge: at most 7 beside a real one, 22 where it cut the text.
 ROWS_CUT = 12
 # Letters shorter than this (in pixels) cost Tesseract words; measured on real phone photos.
@@ -501,6 +503,7 @@ TURKISH = {
         "Uyarı: onnxruntime olmadan formüller düz metin kalır. `make install-formulas` komutunu yeniden çalıştırın.",
     "Leave curved book pages curved":
         "Kavisli kitap sayfalarını düzleştirme",
+    "Letters squeezed beside the fold widened (down to {share:.0%} of their width).": "Cilt payında sıkışan harfler genişletildi (en dar yerde genişliklerinin {share:.0%} kadardı).",
     "Curved lines straightened (up to {bend:.1f} letter heights).":
         "Kavisli satırlar düzleştirildi (en çok {bend:.1f} harf boyu).",
     "Warning: no gutter found for --split; kept as one page.":
@@ -1335,6 +1338,70 @@ def without_dark_boxes(rgb):
     return result
 
 
+def next_page(rgb, mirrored=False):
+    """Where the fold of an open book runs, when the photo shows a strip of the page on the
+    left of it (or, `mirrored`, on the right): (x at mid-height, slope) in page widths and
+    heights. The light changes along the whole of a fold, and no line of text crosses it."""
+    scale = 1000 / max(rgb.shape[:2])
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA if scale < 1 else cv2.INTER_LINEAR)
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    gray = np.ascontiguousarray(gray[:, ::-1]) if mirrored else gray
+    rows, columns = gray.shape
+    stats = cv2.connectedComponentsWithStats(text_mask(gray), 8)[2][1:]
+    letters = stats[stats[:, cv2.CC_STAT_HEIGHT] >= 5].astype(float)
+    if len(letters) < 50 or columns < 100:
+        return None
+    left, right, middle = letters[:, 0], letters[:, 0] + letters[:, 2], letters[:, 1] + letters[:, 3] / 2
+    paper = cv2.GaussianBlur(cv2.morphologyEx(gray, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8)), (1, 9), 0).astype(np.float32)
+    change = np.zeros_like(paper)
+    change[:, 6:-6] = (paper[:, 12:] - paper[:, :-12]) / np.maximum(paper[:, 6:-6], 30)
+    along, found = np.arange(rows), []
+    for slope in np.arange(-0.16, 0.161, 0.01):
+        for place in np.arange(0.02 * columns, 0.3 * columns, 2):
+            across = place + slope * (along - rows / 2)
+            inside = (across >= 6) & (across < columns - 6)
+            steps = change[along[inside], across[inside].astype(int)]
+            share = max((steps > 0.035).sum(), (steps < -0.035).sum()) / rows
+            if share >= FOLD_SEEN:
+                found.append((share, place, slope))
+    for _, place, slope in sorted(found, key=lambda line: -line[0]):
+        shift = slope * (middle - rows / 2)
+        beyond, crossed = right - shift <= place + 1, (left - shift < place - 1) & (right - shift > place + 1)
+        if crossed.sum() > 3:
+            continue
+        lines = {}
+        for number in np.argsort(middle):
+            line = next((line for line in lines if abs(line - middle[number]) < 8), middle[number])
+            lines.setdefault(line, ([], []))[not beyond[number]].append(number)
+        over = [side for side in lines.values() if side[0]]
+        # The photo cuts through the lines of the next page.
+        cut = sum(left[side[0]].min() < 0.012 * columns for side in over)
+        # Words on both sides with no more than a space between them: only a shadow.
+        through = sum(bool(side[1]) and left[side[1]].min() - right[side[0]].max() < 7 for side in over)
+        if len(over) >= 3 and cut >= 3 and through <= 0.2 * len(over):
+            return place / columns, slope * rows / columns
+    return None
+
+
+def without_next_page(rgb):
+    """The page with bare paper where the photo shows a strip of the one beside it."""
+    rows, columns = rgb.shape[:2]
+    for mirrored in (False, True):
+        fold = next_page(rgb, mirrored)
+        if fold is None:
+            continue
+        view = rgb[:, ::-1] if mirrored else rgb
+        # The paper beside the fold goes on to the rim.
+        reach = max(9, columns // 60)
+        edge = np.rint((fold[0] + fold[1] * (np.arange(rows) / rows - 0.5)) * columns).astype(int).clip(0, columns - 1)
+        beside = np.stack([np.percentile(view[row, start:start + reach], 80, axis=0) for row, start in enumerate(edge)])
+        beside = cv2.blur(cv2.morphologyEx(beside[:, None].astype(np.float32), cv2.MORPH_CLOSE, np.ones((columns // 30 | 1, 1), np.uint8)),
+                          (1, columns // 30 | 1)).reshape(rows, 1, 3)
+        view = np.where((np.arange(columns) < edge[:, None])[..., None], beside, view).astype(np.uint8)
+        rgb = np.ascontiguousarray(view[:, ::-1] if mirrored else view)
+    return rgb
+
+
 def detect_rotation(rgb, args):
     """Ask Tesseract OSD how far the page must turn clockwise to stand upright."""
     gray = scan_image(rgb)
@@ -1442,7 +1509,7 @@ def erase_leaders(gray, height):
     return cleaned
 
 
-def text_baselines(gray, height):
+def text_baselines(gray, height, leaders=True):
     """Chains of letters that sit on one line: a list of (x, bottom) point arrays."""
     _, _, stats, _ = cv2.connectedComponentsWithStats(ink_mask(gray), 8)
     x, y, w, h = (stats[1:, column].astype(np.float64) for column in range(4))
@@ -1482,6 +1549,8 @@ def text_baselines(gray, height):
         chain = np.array(chain)
         if len(chain) >= 8 and right[chain[-1]] - x[chain[0]] >= 10 * height:
             lines.append((x[chain] + w[chain] / 2, bottom[chain]))
+    if not leaders:
+        return lines
     # A dot leader is a ruler somebody already drew along the line.
     dots = leader_dots(gray, height)
     rows, columns = np.nonzero(dots)
@@ -1557,6 +1626,65 @@ def remap_rows(rgb, source):
         flat[start:start + len(strip)] = cv2.remap(rgb[first:last], map_x.copy(), map_y - first,
                                                   cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     return flat
+
+
+def widen_ends(rgb, height):
+    """The page with its letters as wide beside the fold as in the middle. Where the sheet
+    dives into the binding, the camera sees it from the side: 'kısmına' takes half its room.
+    Returns the page and the narrowest share it found, 1 for a page left as it was."""
+    if not height:
+        return rgb, 1.0
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    rows, columns = gray.shape
+    scale = min(1.0, FLATTEN_LETTER_PX / height)
+    small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else gray
+    folds = [(mirrored, fold) for mirrored in (False, True) for fold in [next_page(rgb, mirrored)] if fold]
+    x, wide = [], []
+    for across, bottom in text_baselines(small, height * scale, leaders=False):
+        across, bottom = across / scale, bottom / scale
+        # From the middle of a letter to that of the next one in the same word.
+        steps, middles, level = np.diff(across) / height, (across[1:] + across[:-1]) / 2, bottom[1:]
+        kept = (steps > 0.15) & (steps < 1.5)
+        for mirrored, fold in folds:
+            edge = (fold[0] + fold[1] * (level / rows - 0.5)) * columns
+            kept &= middles < columns - edge if mirrored else middles > edge
+        x.append(middles[kept])
+        wide.append(steps[kept])
+    if len(x) < 5 or sum(map(len, x)) < 300:
+        return rgb, 1.0
+    x, wide = np.concatenate(x), np.concatenate(wide)
+    start, end = np.percentile(x, (0.5, 99.5))
+    middle = wide[(x > start + 0.3 * (end - start)) & (x < end - 0.3 * (end - start))]
+    if len(middle) < 100 or end - start < 30 * height:
+        return rgb, 1.0
+    middle, spread = middle.mean(), middle.std()
+    places = np.arange(columns, dtype=np.float64)
+    share = np.ones(columns)
+    for edge, inward in ((start, 1), (end, -1)):
+        away = np.maximum(0, (x - edge) * inward) / height
+        near = away < 0.3 * (end - start) / height
+        best = None
+        for reach in (1.5, 2, 3, 4, 6, 8):
+            fall = np.exp(-away[near] / reach)
+            loss = fall @ (1 - wide[near] / middle) / (fall @ fall)
+            error = ((1 - loss * fall - wide[near] / middle) ** 2).sum()
+            if best is None or error < best[0]:
+                best = error, loss, reach, loss * math.sqrt(fall @ fall) / (spread / middle)
+        _, loss, reach, certain = best
+        # Readers make do with letters that are only a little narrow.
+        if loss < 0.35 or certain < 4:
+            continue
+        away = (places - edge) * inward / height
+        share *= np.where(away >= 0, 1 - min(loss, 0.6) * np.exp(-np.maximum(away, 0) / reach), 1)
+    if share.min() == 1:
+        return rgb, 1.0
+    # Every column takes the room it had on the paper.
+    room = np.cumsum(1 / share)
+    size = round(room[-1])
+    source = np.interp(np.arange(size) + 1, room, places).astype(np.float32)
+    # One remap can take no more than 32767 rows; a page has a tenth of that.
+    across, down = np.meshgrid(source, np.arange(rows, dtype=np.float32))
+    return cv2.remap(rgb, across, down, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE), float(share.min())
 
 
 def flatten_page(rgb):
@@ -1797,6 +1925,11 @@ def process_page(index, path, label, args, messages):
         strongest = max(strength for _, strength in flattened)
         if strongest:
             messages.append(say("Curved lines straightened (up to {bend:.1f} letter heights).", bend=strongest))
+        widened = [widen_ends(half, letter_height(cv2.cvtColor(half, cv2.COLOR_RGB2GRAY)) or 0) for half in halves]
+        halves = [half for half, _ in widened]
+        narrowest = min(share for _, share in widened)
+        if narrowest < 1:
+            messages.append(say("Letters squeezed beside the fold widened (down to {share:.0%} of their width).", share=narrowest))
     images = [finish_page(half, args) for half in halves]
     if args.debug_dir:
         messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, images, args)))
@@ -3489,7 +3622,7 @@ def render_page(index, path, label, args):
             if args.ocr:
                 photos = [np.asarray(image.convert("RGB")) for image in images]
                 # What the readers get to see. The page itself keeps its dark boxes.
-                colors = [without_dark_boxes(rgb) for rgb in photos]
+                colors = [without_next_page(without_dark_boxes(rgb)) for rgb in photos]
                 if args.formulas:
                     formulas = [page_formulas(rgb, args) for rgb in colors]
                 words, doubts = zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)

@@ -178,7 +178,7 @@ def render_page(index, path, label, args):
             if args.ocr:
                 photos = [np.asarray(image.convert("RGB")) for image in images]
                 # What the readers get to see. The page itself keeps its dark boxes.
-                colors = [without_dark_boxes(rgb) for rgb in photos]
+                colors = [without_next_page(without_dark_boxes(rgb)) for rgb in photos]
                 if args.formulas:
                     formulas = [page_formulas(rgb, args) for rgb in colors]
                 words, doubts = zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)

@@ -986,6 +986,45 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertGreater(engine["share_in"](engine["off_page"](lit), (0, 0.18, 0.08, 0.32)), 0.9)
         self.assertEqual(engine["share_in"](chart, (0.3, 0, 1, 1)), 0.0)
 
+    def test_the_page_beside_it_is_painted_over(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        lines = [f"Line {i} of a page that lies open on the desk" for i in range(24)]
+        page = np.asarray(make_page(lines, size=(1240, 1400)).convert("RGB"))
+        other = np.asarray(make_page([f"words {i} from over there" for i in range(24)], size=(1240, 1400)).convert("RGB"))[:, 380:640]
+        # The next page lies in the shade up to the fold.
+        photo = np.concatenate([(other * 0.72).astype(np.uint8), page], axis=1)
+        clean = engine["without_next_page"](photo)
+        self.assertGreater(clean[60:-60, 20:230].min(), 150)
+        self.assertTrue((clean[:, 280:] == photo[:, 280:]).all())
+        mirrored = engine["without_next_page"](np.ascontiguousarray(photo[:, ::-1]))
+        self.assertGreater(mirrored[60:-60, -230:-20].min(), 150)
+        # A shadow that falls across the lines is no fold.
+        shaded = page.copy()
+        shaded[:, :300] = (shaded[:, :300] * 0.72).astype(np.uint8)
+        self.assertTrue((engine["without_next_page"](shaded) == shaded).all())
+
+    def test_letters_squeezed_beside_the_fold_get_their_room_back(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        lines = [f"{i:02d} the quick brown fox jumps over the lazy dog while the other animals look on" for i in range(24)]
+        page = np.asarray(make_page(lines, size=(1500, 1500), font_size=30).convert("RGB"))
+        height = engine["letter_height"](engine["cv2"].cvtColor(page, engine["cv2"].COLOR_RGB2GRAY))
+        same, share = engine["widen_ends"](page, height)
+        self.assertEqual((share, same.shape), (1.0, page.shape))
+        ink = np.flatnonzero((page < 100).any(axis=(0, 2)))
+        width = 1 - 0.6 * np.exp(-np.maximum(np.arange(page.shape[1]) - ink[0], 0) / (7 * height))
+        room = np.cumsum(width)
+        source = np.interp(np.arange(int(room[-1])), room, np.arange(len(room))).astype(np.float32)
+        across, down = np.meshgrid(source, np.arange(len(page), dtype=np.float32))
+        squeezed = engine["cv2"].remap(page, across, down, engine["cv2"].INTER_AREA)
+        wider, share = engine["widen_ends"](squeezed, height)
+        self.assertLess(share, 0.65)
+        was, narrow, now = (np.ptp(np.flatnonzero((image < 100).any(axis=(0, 2)))) for image in (page, squeezed, wider))
+        self.assertLess(abs(was - now), 0.6 * (was - narrow))
+
     def test_guessing_ahead_changes_no_reading(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

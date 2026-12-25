@@ -91,6 +91,11 @@ def process_page(index, path, label, args, messages):
         strongest = max(strength for _, strength in flattened)
         if strongest:
             messages.append(say("Curved lines straightened (up to {bend:.1f} letter heights).", bend=strongest))
+        widened = [widen_ends(half, letter_height(cv2.cvtColor(half, cv2.COLOR_RGB2GRAY)) or 0) for half in halves]
+        halves = [half for half, _ in widened]
+        narrowest = min(share for _, share in widened)
+        if narrowest < 1:
+            messages.append(say("Letters squeezed beside the fold widened (down to {share:.0%} of their width).", share=narrowest))
     images = [finish_page(half, args) for half in halves]
     if args.debug_dir:
         messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, images, args)))
