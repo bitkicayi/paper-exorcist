@@ -103,6 +103,8 @@ FLATTEN_LEAST_BEND = 0.3
 FLATTEN_LETTER_PX = 14
 # Bend of one line (powers of x) and how it changes down the page (powers of y).
 FLATTEN_DEGREE = (4, 3)
+# How far the pull of the binding reaches, as a share of half the width of the text.
+FLATTEN_EDGE = 0.1
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 

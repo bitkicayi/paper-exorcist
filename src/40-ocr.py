@@ -211,6 +211,25 @@ def turkish_words(path, words, sure, doubts, args, dpi):
     return result, icons
 
 
+def without_shine_through(words, gray):
+    """The words without those from the back of the sheet. They are not half as dark as
+    the print around them; the palest real ones are three fifths."""
+    rows, columns = gray.shape
+    places, depths = [], []
+    for _, x, y, wide, tall, _ in words:
+        spot = gray[int(y * rows):math.ceil((y + tall) * rows), int(x * columns):math.ceil((x + wide) * columns)]
+        ink, paper = np.percentile(spot, (3, 85)) if spot.size else (0, 1)
+        places.append(((x + wide / 2) * columns, (y + tall / 2) * rows))
+        depths.append(1 - ink / max(1, paper))
+    places, depths = np.array(places), np.array(depths)
+    kept = []
+    for word, place, depth in zip(words, places, depths):
+        nearest = np.argsort(np.hypot(*(places - place).T))[1:25]
+        if len(nearest) < 12 or depth > 0.5 * np.percentile(depths[nearest], 60) or not re.search(r"\w", word[0]):
+            kept.append(word)
+    return kept
+
+
 def without_neighbors(words):
     """The words without those of the next page, of which the photo shows only the ends of
     lines: a narrow column at the rim, behind a gap that no line crosses."""

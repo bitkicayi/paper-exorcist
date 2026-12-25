@@ -808,6 +808,114 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual(mend([r"\sum _ { l = 0 }", "n - l", "x _ { 0 } x _ { l }"]), [r"\sum _ { l = 0 }", "n - l", "x _ { 0 } x _ { l }"])
         self.assertEqual(mend([r"\ln x", r"\mathrm { l o g } x", "a _ { l }"]), [r"\ln x", r"\mathrm { l o g } x", "a _ { l }"])
 
+    def test_what_shines_through_is_not_read(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        lines = [f"Line {i} of the front, as black as print can be" for i in range(8)]
+        front = make_page([line for text in lines for line in (text, "")], size=(1240, 1000)).convert("L")
+        back = make_page([line for text in lines for line in ("", text)], size=(1240, 1000)).convert("L").transpose(Image.FLIP_LEFT_RIGHT)
+        sheet = np.minimum(np.asarray(front), 255 - (255 - np.asarray(back).astype(int)) // 4).astype(np.uint8)
+        clean = engine["without_back_side"](sheet, 25)
+        self.assertLess(np.abs(clean.astype(int) - np.asarray(front)).mean(), 0.3)
+        self.assertGreater(np.abs(sheet.astype(int) - np.asarray(front)).mean(), 1)
+        # A page that is pale all over is only pale.
+        pale = 255 - (255 - np.asarray(front)) // 4
+        self.assertTrue((engine["without_back_side"](pale, 25) == pale).all())
+        # And words that were read there all the same.
+        words = [(f"w{i}{j}", 0.1 + 0.15 * j, 0.05 + 0.1 * i, 0.1, 0.03, (str(i),)) for i in range(8) for j in range(5)]
+        gray = np.full((1000, 1000), 240, np.uint8)
+        for i, (_, x, y, wide, tall, _) in enumerate(words):
+            gray[int(y * 1000) + 5:int((y + tall) * 1000) - 5, int(x * 1000) + 5:int((x + wide) * 1000) - 5] = 190 if i == 17 else 60 if i % 2 else 100
+        self.assertEqual(engine["without_shine_through"](words, gray), words[:17] + words[18:])
+
+    def test_boxes_joined_by_arrows_are_a_picture(self):
+        page = make_page(["A few boxes, one above the other, with arrows", "between them, are a drawing and no table."], size=(1240, 1300))
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 30)
+        for i, text in enumerate(("The next layer", "Collecting", "Detecting", "Folding")):
+            y = 300 + 170 * i
+            draw.rectangle((380, y, 860, y + 90), outline="black", width=3)
+            draw.text((500, y + 26), text, fill="black", font=font)
+            if i:
+                draw.line((620, y - 80, 620, y), fill="black", width=5)
+                draw.polygon([(620, y - 78), (605, y - 40), (635, y - 40)], fill="black")
+        for x in (380, 860):
+            draw.line((x, 300, x, 900), fill="black", width=3)
+        draw.text((90, 1000), "Below the drawing the text goes on as if nothing were.", fill="black", font=ImageFont.truetype(FONT, 34))
+        page.save(self.work / "boxes.png")
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", self.work / "boxes.docx", self.work / "boxes.png")
+        self.assertIn("Şekiller: 1 tanesi", result.stderr)
+        self.assertNotIn("Tablolar", result.stderr)
+
+    def test_running_heads_settle_each_other(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def paragraph(text, zone=None, top=0.02):
+            found = {"text": text, "heading": 0, "formulas": [], "align": None, "left": 0, "first": 0, "before": 0, "tabs": [],
+                     "styles": [], "doubts": [], "hints": [], "colors": [], "box": (0, top, 0.4, top + 0.02), "words": []}
+            return dict(found, zone=zone) if zone else found
+
+        def settled(*heads):
+            pages = [[head, paragraph("Some text below it.", top=0.3)] for head in heads]
+            return [next((p["text"] for p in page if p.get("zone") == "header"), None) for page in engine["joined_pages"](pages, False)]
+
+        self.assertEqual(settled(paragraph("DEEP WATERS", "header"), paragraph("pEEP WATERS", "header"), paragraph("DEEP WATERS", "header"),
+                                 paragraph("DEEP VVATERS"), paragraph("CHAPTER 9", "header"), paragraph("CHAPTER 9"), paragraph("CHAPTER \ue000"),
+                                 paragraph("A title of its own")),
+                         ["DEEP WATERS"] * 4 + ["CHAPTER 9"] * 3 + [None])
+        # Numbers are the business of each page, and what a person wrote is not touched.
+        self.assertEqual(settled(paragraph("Birds 11", "header"), paragraph("Birds 12", "header"), paragraph("Birbs 13", "header"),
+                                 dict(paragraph("Birbs 14", "header"), fixed=True)), ["Birds 11", "Birds 12", "Birds 13", "Birbs 14"])
+
+    def test_limits_go_back_under_their_sum(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        total, below, other = (100, 100, 500, 140, True), (200, 142, 300, 158, True), (100, 300, 200, 320, False)
+        self.assertEqual(engine["with_limits"]([total, below, other], 20), [(100, 100, 500, 158, True), other])
+        self.assertEqual(engine["with_limits"]([total, other], 20), [total, other])
+        # A box as wide as the sum itself, with only its limits in it; and one full of letters.
+        engine["load_dependencies"]()
+        page = engine["np"].full((400, 600), 255, engine["np"].uint8)
+        page[145:165, 260:310] = 0
+        wide = (120, 142, 480, 184, False)
+        self.assertEqual(engine["with_limits"]([total, wide], 20, page), [(100, 100, 500, 184, True)])
+        page[145:180, 130:470:9] = 0
+        self.assertEqual(engine["with_limits"]([total, wide], 20, page), [total, wide])
+
+    def test_an_arrow_head_is_a_blunt_triangle_and_no_wedge(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+
+        def heads(*corners):
+            page = Image.new("L", (200, 200), 0)
+            draw = ImageDraw.Draw(page)
+            draw.line((100, 20, 100, 80), fill=1, width=3)
+            draw.polygon(corners, fill=1)
+            return engine["arrow_heads"](engine["np"].asarray(page).copy(), 15)
+
+        self.assertEqual(len(heads((88, 80), (112, 80), (100, 110))), 1)
+        self.assertEqual(len(heads((91, 80), (109, 80), (112, 82), (100, 110))), 1)
+        self.assertEqual(heads((92, 80), (108, 80), (103, 118), (97, 118)), [])
+        self.assertEqual(heads((88, 80), (112, 80), (112, 104), (88, 104)), [])
+
+    def test_a_page_that_dives_into_the_binding_is_flattened(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        np, height = engine["np"], 40
+
+        def sunk(x):
+            # Nearly flat, but for the last few letters.
+            return 12 * (x / 1000) ** 2 + 1.2 * height * np.exp((x - 1000) / 50)
+
+        xs = np.arange(0.0, 1001.0, 20.0)
+        bend, _ = engine["fit_bend"]([(xs, 100.0 * i + sunk(xs)) for i in range(1, 31)], height)
+        for x in (900.0, 960.0, 1000.0):
+            found = bend(np.array([x]), np.array([1500.0]))[0] - bend(np.array([500.0]), np.array([1500.0]))[0]
+            self.assertLess(abs(found - (sunk(x) - sunk(500.0))), 0.12 * height)
+
     def test_a_lone_one_does_not_vanish(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
@@ -854,6 +962,9 @@ class PaperExorcistTest(unittest.TestCase):
         engine["cv2"].ellipse(lit, (0, 500), (80, 120), 0, 0, 360, (190, 130, 105), -1)
         chart = engine["off_page"](lit)
         self.assertGreater(engine["share_in"](chart, (0, 0.55, 0.08, 0.7)), 0.9)
+        # In its own shadow a hand is hardly more colorful than the paper, but still red.
+        engine["cv2"].ellipse(lit, (0, 200), (80, 120), 0, 0, 360, (92, 74, 66), -1)
+        self.assertGreater(engine["share_in"](engine["off_page"](lit), (0, 0.18, 0.08, 0.32)), 0.9)
         self.assertEqual(engine["share_in"](chart, (0.3, 0, 1, 1)), 0.0)
 
     def test_guessing_ahead_changes_no_reading(self):

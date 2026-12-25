@@ -30,6 +30,35 @@ def even_ink(rgb, letter):
     return np.clip((gray / paper - ink) / (0.94 - ink) * 255, 0, 255).astype(np.uint8)
 
 
+def without_back_side(gray, letter):
+    """Evened ink without what shines through from the back of the sheet: marks that are
+    nowhere even half as dark as the print around them."""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats((gray < 225).astype(np.uint8), 8)
+    if len(stats) < 100:
+        return gray
+    depth = np.zeros(len(stats), np.uint8)
+    np.maximum.at(depth, labels.ravel(), 255 - gray.ravel())
+    depth[0] = 0
+    letters = (stats[:, 3] > 0.5 * letter) & (stats[:, 3] < 3 * letter)
+    letters[0] = False
+    if letters.sum() < 100:
+        return gray
+    # The darkest letter nearby, on a coarse map; far from any, the usual one of the page.
+    step = max(1, round(letter))
+    coarse = np.zeros((gray.shape[0] // step + 1, gray.shape[1] // step + 1), np.uint8)
+    middle = (stats[:, 1] + stats[:, 3] // 2) // step, (stats[:, 0] + stats[:, 2] // 2) // step
+    np.maximum.at(coarse, (middle[0][letters], middle[1][letters]), depth[letters])
+    near = cv2.dilate(coarse, np.ones((9, 25), np.uint8))[middle].astype(np.float32)
+    usual = float(np.percentile(depth[letters], 75))
+    pale = depth < 0.5 * np.maximum(near, 0.7 * usual)
+    pale[0] = False
+    if not pale.any():
+        return gray
+    clean = gray.copy()
+    clean[cv2.dilate(pale[labels].astype(np.uint8), np.ones((3, 3), np.uint8)) & (gray > 0.5 * 255) > 0] = 255
+    return clean
+
+
 def without_dark_boxes(rgb):
     """The page with 'Theorem 5.18', white in a dark box, turned into dark on white.
     Readers take such a box for a smudge. Returns the page itself where there is none."""
@@ -264,7 +293,9 @@ def fit_bend(lines, height):
     def terms(x, y):
         u = (2 * np.clip(x, box[0], box[1]) - box[0] - box[1]) / max(1.0, box[1] - box[0])
         v = (2 * np.clip(y, box[2], box[3]) - box[2] - box[3]) / max(1.0, box[3] - box[2])
-        return np.stack([u ** p * v ** q for p, q in powers], axis=-1)
+        # Where the sheet dives into the binding, the last few letters drop off steeply.
+        ends = [np.exp((side * u - 1) / FLATTEN_EDGE) * v ** q for side in (-1, 1) for q in range(3)]
+        return np.stack([u ** p * v ** q for p, q in powers] + ends, axis=-1)
 
     matrix = terms(xs, ys)
     weights = np.ones(len(xs))
@@ -275,7 +306,7 @@ def fit_bend(lines, height):
         level = np.bincount(owner, weights * ys) / total
         means = np.stack([np.bincount(owner, weights * column) / total for column in matrix.T], axis=1)
         a, b = matrix - means[owner], ys - level[owner]
-        normal = a.T @ (a * weights[:, None]) + np.eye(len(powers)) * 1e-3 * len(xs)
+        normal = a.T @ (a * weights[:, None]) + np.eye(matrix.shape[1]) * 1e-4 * len(xs)
         bend = np.linalg.solve(normal, a.T @ (b * weights))
         error = b - a @ bend
         # Descenders and commas hang below the baseline: trust them less.

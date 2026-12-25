@@ -86,6 +86,32 @@ def frame_and_grids(rules, posts, letter):
     return rules, posts, grids
 
 
+def arrow_heads(ink, letter):
+    """Middles of the solid triangles at the ends of the arrows of a diagram."""
+    # Wide enough to take away the shafts, the lines of the boxes and the letters.
+    thick = max(3, round(0.45 * letter))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((thick, thick), np.uint8)), 8)
+    heads = []
+    for number, (x, y, wide, tall, _) in enumerate(stats[1:].tolist(), 1):
+        if not 0.6 * letter < max(wide, tall) < 2.2 * letter or min(wide, tall) < 0.5 * letter:
+            continue
+        piece = labels[y:y + tall, x:x + wide] == number
+        for turned in (piece, piece[::-1], piece.T, piece.T[::-1]):
+            # From the tip to the base, each row is a little wider than the one before, about one middle.
+            widths = turned.sum(axis=1).astype(int)
+            # The corners of the base may be blunt.
+            base = len(widths) - int(widths[::-1].argmax())
+            if len(widths) - base > 0.15 * letter:
+                continue
+            widths = widths[:base]
+            middles = turned[:base].argmax(axis=1) + widths / 2
+            if (0.4 * widths[-1] < len(widths) < 1.35 * widths[-1] and 0.75 * letter < widths[-1] and widths[0] < 0.6 * widths[-1] and np.diff(widths).min() >= -1
+                    and np.abs(widths - np.linspace(widths[0], widths[-1], len(widths))).max() < 0.18 * widths[-1] and np.ptp(middles) < 0.2 * letter):
+                heads.append((x + wide / 2, y + tall / 2))
+                break
+    return heads
+
+
 def is_karnaugh_map(box, words, rows, columns):
     """Whether the columns are headed 00 01 11 10, whatever OCR made of the zeros."""
     x0, y0, x1, y1 = box
@@ -159,6 +185,24 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, dra
         within = outer[1] - letter < inner[1] and inner[3] < outer[3] + letter
         return shared > (0.2 if within else 0.5) * size and size < 0.7 * (outer[2] - outer[0]) * (outer[3] - outer[1])
 
+    # Boxes joined by arrows are a diagram.
+    heads = arrow_heads(ink, letter)
+    diagrams = [grid for grid in grids if any(grid[0] - 2 * letter < x < grid[2] + 2 * letter and grid[1] - 2 * letter < y < grid[3] + 2 * letter
+                                              for x, y in heads)]
+    grids = [grid for grid in grids if grid not in diagrams]
+    sketches += [grid[:4] for grid in diagrams]
+    if diagrams:
+        # With the boxes that stand right beside it, and whatever its arrows lead to.
+        shapes = [(x, y, x + wide, y + tall) for x, y, wide, tall, _ in cv2.connectedComponentsWithStats(ink, 8)[2][1:].tolist()
+                  if min(wide, tall) > 4 * letter and wide < 0.8 * columns and tall < 0.6 * rows]
+        for number, box in enumerate(sketches):
+            grown = None
+            while grown != box:
+                grown = box
+                for shape in shapes:
+                    if all(min(box[i + 2], shape[i + 2]) - max(box[i], shape[i]) > -2.5 * letter for i in (0, 1)):
+                        box = *map(min, box[:2], shape[:2]), *map(max, box[2:], shape[2:])
+            sketches[number] = box
     layouts = [grid for grid in grids if grid[4] in framing or any(len(other[4]) >= 3 and len(other[5]) >= 3 and around(grid, other) for other in grids if other is not grid)]
     grids = [grid for grid in grids if grid not in layouts]
     for x0, y0, x1, y1, rules, posts in grids:
@@ -193,6 +237,15 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, dra
                         and max(y1, y + tall) - min(y0, y) < 1.4 * (sketches[number][3] - sketches[number][1])):
                     x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x + wide), max(y1, y + tall)
             sketches[number] = x0, y0, x1, y1
+        # One inside the other, or joined by an arrow: a single drawing.
+        air = 1.5 * letter if diagrams else 0
+        merged = []
+        for x0, y0, x1, y1 in sorted(sketches):
+            for other in [other for other in merged if min(x1, other[2]) - max(x0, other[0]) > -air and min(y1, other[3]) - max(y0, other[1]) > -air]:
+                merged.remove(other)
+                x0, y0, x1, y1 = min(x0, other[0]), min(y0, other[1]), max(x1, other[2]), max(y1, other[3])
+            merged.append((x0, y0, x1, y1))
+        sketches = merged
     if frames is not None:
         for *_, rules, posts in layouts:
             frames += [(start / columns, (offset + slope * start) / rows, end / columns, (offset + slope * end) / rows) for offset, slope, start, end in rules]

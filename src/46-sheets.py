@@ -25,7 +25,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         recognition = image
         if args.ocr_preprocess == "scan" and args.mode not in ("scan", "bw"):
             rgb = np.asarray(image.convert("RGB"))
-            recognition = Image.fromarray(even_ink(rgb, height) if height else scan_image(rgb))
+            recognition = Image.fromarray(without_back_side(even_ink(rgb, height), height) if height else scan_image(rgb))
         if height is not None:
             # Leaders are looked for at reading size: at 38 px a dot is a soft
             # blot that melts into its neighbors and the paper's grain.
@@ -88,6 +88,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
+    words = without_shine_through(words, np.asarray(image.convert("L")))
     if args.formulas and args.docx:
         # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
         boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,

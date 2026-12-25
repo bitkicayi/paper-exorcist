@@ -5,9 +5,13 @@ def off_page(rgb, dark=0.25):
     scale = min(1.0, 500 / max(rgb.shape[:2]))
     small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     lab = cv2.medianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB), 7).astype(np.float32)
+    # Skin sends back much more red than green, in the light and in the shade.
+    linear = ((cv2.medianBlur(small, 7) / 255 + 0.055) / 1.055) ** 2.4 + 0.004
+    warmth = np.log(linear[..., 0] / linear[..., 1]).astype(np.float32)
     light = lab[..., 0]
     paper = np.median(lab[light >= np.median(light)], axis=0)
-    strange = (np.hypot(lab[..., 1] - paper[1], lab[..., 2] - paper[2]) > 14) | (light < dark * paper[0])
+    warmth -= np.median(warmth[light >= np.median(light)])
+    strange = (np.hypot(lab[..., 1] - paper[1], lab[..., 2] - paper[2]) > 14) | (light < dark * paper[0]) | (warmth > 0.2)
     strange = cv2.morphologyEx(strange.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(strange, 8)
     left, top, wide, tall, area = stats.T
@@ -20,7 +24,8 @@ def off_page(rgb, dark=0.25):
         piece = (labels == number).astype(np.uint8)
         within = (piece > 0) & (cv2.erode(piece, np.ones((13, 13), np.uint8)) == 0) & (cv2.erode(piece, np.ones((5, 5), np.uint8)) > 0)
         beyond = (cv2.dilate(piece, np.ones((13, 13), np.uint8)) > 0) & (cv2.dilate(piece, np.ones((5, 5), np.uint8)) == 0)
-        if within.any() and beyond.any() and np.linalg.norm(np.median(lab[within], axis=0) - np.median(lab[beyond], axis=0)) < 14:
+        if within.any() and beyond.any() and np.linalg.norm(np.median(lab[within], axis=0) - np.median(lab[beyond], axis=0)) < 14 \
+                and np.median(warmth[within]) - np.median(warmth[beyond]) < 0.15:
             rim[number] = False
     return cv2.dilate(rim[labels].astype(np.uint8), np.ones((5, 5), np.uint8))
 
@@ -90,9 +95,13 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 x1, y1 = (max(box[i] for box, _ in run) for i in (2, 3))
                 cv2.rectangle(prose, (int(x0), int(y0)), (int(x1), int(y1)), 1, -1)
             else:
-                label_boxes += [box for box, _ in run]
+                # No letter is that tall: a line of the drawing, read as a dash.
+                label_boxes += [box for box, _ in run if box[3] - box[1] < 3 * letter]
     covered = np.zeros((rows, columns), np.uint8)
-    for x0, y0, x1, y1 in boxes:
+    for (x0, y0, x1, y1), word in zip(boxes, words):
+        # A drawing that Tesseract read as one huge word.
+        if y1 - y0 > 5 * letter and len(word[0]) > 1:
+            continue
         cv2.rectangle(covered, (int(x0) - 2, int(y0) - 2), (int(x1) + 2, int(y1) + 2), 1, -1)
     for (x0, y0, x1, y1), alone, *_ in formulas:
         if not alone:
@@ -109,6 +118,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
     # A rule bends with its page: long, low and thin all the same.
     # Some have the title of a box hanging on them.
     rule |= (wide > 12 * letter) & (tall < 4.5 * letter) & (tall < 0.11 * wide) & (area < 0.35 * wide * tall)
+    # Under a running head, across the whole page, it may drop even further.
+    rule |= (wide > 25 * letter) & (tall < 0.14 * wide) & (area < 0.3 * letter * wide)
     seeds = big & ~rule
     seeds[0] = False
     loose = (area >= 3) & (in_prose < 0.3) & ~rule
@@ -145,6 +156,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
         found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
 
     strange = off_page(small, 0.4)
+    # What shines through from the back of the sheet is not half as dark as the print.
+    print_dark = 1 - np.percentile(shade[(covered > 0) & (ink > 0)], 5) if (covered[ink > 0] > 0).sum() > 50 * letter else 0
     drawings = [[round(side * full) for side, full in zip(box, (columns, rows) * 2)] for box in drawings if share_in(strange, box) < 0.25]
     for group in np.unique(groups[started]):
         inside = (groups == group) & (mass > 0)
@@ -156,6 +169,7 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 # Fingers and shadows come in from the side; big letters are a title.
                 or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
                 or covered[start].mean() > 0.6
+                or 1 - np.percentile(shade[inside], 5) < 0.5 * print_dark
                 or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
                 # A frame around sentences is a definition in a box, not a drawing.
                 or prose[y0:y1, x0:x1].mean() > 0.25):

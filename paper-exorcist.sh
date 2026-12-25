@@ -119,6 +119,8 @@ FLATTEN_LEAST_BEND = 0.3
 FLATTEN_LETTER_PX = 14
 # Bend of one line (powers of x) and how it changes down the page (powers of y).
 FLATTEN_DEGREE = (4, 3)
+# How far the pull of the binding reaches, as a share of half the width of the text.
+FLATTEN_EDGE = 0.1
 # Exit status when --keep-going skipped pages but still produced a PDF.
 EXIT_PARTIAL = 2
 
@@ -1221,6 +1223,35 @@ def even_ink(rgb, letter):
     return np.clip((gray / paper - ink) / (0.94 - ink) * 255, 0, 255).astype(np.uint8)
 
 
+def without_back_side(gray, letter):
+    """Evened ink without what shines through from the back of the sheet: marks that are
+    nowhere even half as dark as the print around them."""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats((gray < 225).astype(np.uint8), 8)
+    if len(stats) < 100:
+        return gray
+    depth = np.zeros(len(stats), np.uint8)
+    np.maximum.at(depth, labels.ravel(), 255 - gray.ravel())
+    depth[0] = 0
+    letters = (stats[:, 3] > 0.5 * letter) & (stats[:, 3] < 3 * letter)
+    letters[0] = False
+    if letters.sum() < 100:
+        return gray
+    # The darkest letter nearby, on a coarse map; far from any, the usual one of the page.
+    step = max(1, round(letter))
+    coarse = np.zeros((gray.shape[0] // step + 1, gray.shape[1] // step + 1), np.uint8)
+    middle = (stats[:, 1] + stats[:, 3] // 2) // step, (stats[:, 0] + stats[:, 2] // 2) // step
+    np.maximum.at(coarse, (middle[0][letters], middle[1][letters]), depth[letters])
+    near = cv2.dilate(coarse, np.ones((9, 25), np.uint8))[middle].astype(np.float32)
+    usual = float(np.percentile(depth[letters], 75))
+    pale = depth < 0.5 * np.maximum(near, 0.7 * usual)
+    pale[0] = False
+    if not pale.any():
+        return gray
+    clean = gray.copy()
+    clean[cv2.dilate(pale[labels].astype(np.uint8), np.ones((3, 3), np.uint8)) & (gray > 0.5 * 255) > 0] = 255
+    return clean
+
+
 def without_dark_boxes(rgb):
     """The page with 'Theorem 5.18', white in a dark box, turned into dark on white.
     Readers take such a box for a smudge. Returns the page itself where there is none."""
@@ -1455,7 +1486,9 @@ def fit_bend(lines, height):
     def terms(x, y):
         u = (2 * np.clip(x, box[0], box[1]) - box[0] - box[1]) / max(1.0, box[1] - box[0])
         v = (2 * np.clip(y, box[2], box[3]) - box[2] - box[3]) / max(1.0, box[3] - box[2])
-        return np.stack([u ** p * v ** q for p, q in powers], axis=-1)
+        # Where the sheet dives into the binding, the last few letters drop off steeply.
+        ends = [np.exp((side * u - 1) / FLATTEN_EDGE) * v ** q for side in (-1, 1) for q in range(3)]
+        return np.stack([u ** p * v ** q for p, q in powers] + ends, axis=-1)
 
     matrix = terms(xs, ys)
     weights = np.ones(len(xs))
@@ -1466,7 +1499,7 @@ def fit_bend(lines, height):
         level = np.bincount(owner, weights * ys) / total
         means = np.stack([np.bincount(owner, weights * column) / total for column in matrix.T], axis=1)
         a, b = matrix - means[owner], ys - level[owner]
-        normal = a.T @ (a * weights[:, None]) + np.eye(len(powers)) * 1e-3 * len(xs)
+        normal = a.T @ (a * weights[:, None]) + np.eye(matrix.shape[1]) * 1e-4 * len(xs)
         bend = np.linalg.solve(normal, a.T @ (b * weights))
         error = b - a @ bend
         # Descenders and commas hang below the baseline: trust them less.
@@ -1974,6 +2007,25 @@ def turkish_words(path, words, sure, doubts, args, dpi):
     return result, icons
 
 
+def without_shine_through(words, gray):
+    """The words without those from the back of the sheet. They are not half as dark as
+    the print around them; the palest real ones are three fifths."""
+    rows, columns = gray.shape
+    places, depths = [], []
+    for _, x, y, wide, tall, _ in words:
+        spot = gray[int(y * rows):math.ceil((y + tall) * rows), int(x * columns):math.ceil((x + wide) * columns)]
+        ink, paper = np.percentile(spot, (3, 85)) if spot.size else (0, 1)
+        places.append(((x + wide / 2) * columns, (y + tall / 2) * rows))
+        depths.append(1 - ink / max(1, paper))
+    places, depths = np.array(places), np.array(depths)
+    kept = []
+    for word, place, depth in zip(words, places, depths):
+        nearest = np.argsort(np.hypot(*(places - place).T))[1:25]
+        if len(nearest) < 12 or depth > 0.5 * np.percentile(depths[nearest], 60) or not re.search(r"\w", word[0]):
+            kept.append(word)
+    return kept
+
+
 def without_neighbors(words):
     """The words without those of the next page, of which the photo shows only the ends of
     lines: a narrow column at the rim, behind a gap that no line crosses."""
@@ -2137,6 +2189,32 @@ def frame_and_grids(rules, posts, letter):
     return rules, posts, grids
 
 
+def arrow_heads(ink, letter):
+    """Middles of the solid triangles at the ends of the arrows of a diagram."""
+    # Wide enough to take away the shafts, the lines of the boxes and the letters.
+    thick = max(3, round(0.45 * letter))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((thick, thick), np.uint8)), 8)
+    heads = []
+    for number, (x, y, wide, tall, _) in enumerate(stats[1:].tolist(), 1):
+        if not 0.6 * letter < max(wide, tall) < 2.2 * letter or min(wide, tall) < 0.5 * letter:
+            continue
+        piece = labels[y:y + tall, x:x + wide] == number
+        for turned in (piece, piece[::-1], piece.T, piece.T[::-1]):
+            # From the tip to the base, each row is a little wider than the one before, about one middle.
+            widths = turned.sum(axis=1).astype(int)
+            # The corners of the base may be blunt.
+            base = len(widths) - int(widths[::-1].argmax())
+            if len(widths) - base > 0.15 * letter:
+                continue
+            widths = widths[:base]
+            middles = turned[:base].argmax(axis=1) + widths / 2
+            if (0.4 * widths[-1] < len(widths) < 1.35 * widths[-1] and 0.75 * letter < widths[-1] and widths[0] < 0.6 * widths[-1] and np.diff(widths).min() >= -1
+                    and np.abs(widths - np.linspace(widths[0], widths[-1], len(widths))).max() < 0.18 * widths[-1] and np.ptp(middles) < 0.2 * letter):
+                heads.append((x + wide / 2, y + tall / 2))
+                break
+    return heads
+
+
 def is_karnaugh_map(box, words, rows, columns):
     """Whether the columns are headed 00 01 11 10, whatever OCR made of the zeros."""
     x0, y0, x1, y1 = box
@@ -2210,6 +2288,24 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, dra
         within = outer[1] - letter < inner[1] and inner[3] < outer[3] + letter
         return shared > (0.2 if within else 0.5) * size and size < 0.7 * (outer[2] - outer[0]) * (outer[3] - outer[1])
 
+    # Boxes joined by arrows are a diagram.
+    heads = arrow_heads(ink, letter)
+    diagrams = [grid for grid in grids if any(grid[0] - 2 * letter < x < grid[2] + 2 * letter and grid[1] - 2 * letter < y < grid[3] + 2 * letter
+                                              for x, y in heads)]
+    grids = [grid for grid in grids if grid not in diagrams]
+    sketches += [grid[:4] for grid in diagrams]
+    if diagrams:
+        # With the boxes that stand right beside it, and whatever its arrows lead to.
+        shapes = [(x, y, x + wide, y + tall) for x, y, wide, tall, _ in cv2.connectedComponentsWithStats(ink, 8)[2][1:].tolist()
+                  if min(wide, tall) > 4 * letter and wide < 0.8 * columns and tall < 0.6 * rows]
+        for number, box in enumerate(sketches):
+            grown = None
+            while grown != box:
+                grown = box
+                for shape in shapes:
+                    if all(min(box[i + 2], shape[i + 2]) - max(box[i], shape[i]) > -2.5 * letter for i in (0, 1)):
+                        box = *map(min, box[:2], shape[:2]), *map(max, box[2:], shape[2:])
+            sketches[number] = box
     layouts = [grid for grid in grids if grid[4] in framing or any(len(other[4]) >= 3 and len(other[5]) >= 3 and around(grid, other) for other in grids if other is not grid)]
     grids = [grid for grid in grids if grid not in layouts]
     for x0, y0, x1, y1, rules, posts in grids:
@@ -2244,6 +2340,15 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, dra
                         and max(y1, y + tall) - min(y0, y) < 1.4 * (sketches[number][3] - sketches[number][1])):
                     x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x + wide), max(y1, y + tall)
             sketches[number] = x0, y0, x1, y1
+        # One inside the other, or joined by an arrow: a single drawing.
+        air = 1.5 * letter if diagrams else 0
+        merged = []
+        for x0, y0, x1, y1 in sorted(sketches):
+            for other in [other for other in merged if min(x1, other[2]) - max(x0, other[0]) > -air and min(y1, other[3]) - max(y0, other[1]) > -air]:
+                merged.remove(other)
+                x0, y0, x1, y1 = min(x0, other[0]), min(y0, other[1]), max(x1, other[2]), max(y1, other[3])
+            merged.append((x0, y0, x1, y1))
+        sketches = merged
     if frames is not None:
         for *_, rules, posts in layouts:
             frames += [(start / columns, (offset + slope * start) / rows, end / columns, (offset + slope * end) / rows) for offset, slope, start, end in rules]
@@ -2810,9 +2915,13 @@ def off_page(rgb, dark=0.25):
     scale = min(1.0, 500 / max(rgb.shape[:2]))
     small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
     lab = cv2.medianBlur(cv2.cvtColor(small, cv2.COLOR_RGB2LAB), 7).astype(np.float32)
+    # Skin sends back much more red than green, in the light and in the shade.
+    linear = ((cv2.medianBlur(small, 7) / 255 + 0.055) / 1.055) ** 2.4 + 0.004
+    warmth = np.log(linear[..., 0] / linear[..., 1]).astype(np.float32)
     light = lab[..., 0]
     paper = np.median(lab[light >= np.median(light)], axis=0)
-    strange = (np.hypot(lab[..., 1] - paper[1], lab[..., 2] - paper[2]) > 14) | (light < dark * paper[0])
+    warmth -= np.median(warmth[light >= np.median(light)])
+    strange = (np.hypot(lab[..., 1] - paper[1], lab[..., 2] - paper[2]) > 14) | (light < dark * paper[0]) | (warmth > 0.2)
     strange = cv2.morphologyEx(strange.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(strange, 8)
     left, top, wide, tall, area = stats.T
@@ -2825,7 +2934,8 @@ def off_page(rgb, dark=0.25):
         piece = (labels == number).astype(np.uint8)
         within = (piece > 0) & (cv2.erode(piece, np.ones((13, 13), np.uint8)) == 0) & (cv2.erode(piece, np.ones((5, 5), np.uint8)) > 0)
         beyond = (cv2.dilate(piece, np.ones((13, 13), np.uint8)) > 0) & (cv2.dilate(piece, np.ones((5, 5), np.uint8)) == 0)
-        if within.any() and beyond.any() and np.linalg.norm(np.median(lab[within], axis=0) - np.median(lab[beyond], axis=0)) < 14:
+        if within.any() and beyond.any() and np.linalg.norm(np.median(lab[within], axis=0) - np.median(lab[beyond], axis=0)) < 14 \
+                and np.median(warmth[within]) - np.median(warmth[beyond]) < 0.15:
             rim[number] = False
     return cv2.dilate(rim[labels].astype(np.uint8), np.ones((5, 5), np.uint8))
 
@@ -2895,9 +3005,13 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 x1, y1 = (max(box[i] for box, _ in run) for i in (2, 3))
                 cv2.rectangle(prose, (int(x0), int(y0)), (int(x1), int(y1)), 1, -1)
             else:
-                label_boxes += [box for box, _ in run]
+                # No letter is that tall: a line of the drawing, read as a dash.
+                label_boxes += [box for box, _ in run if box[3] - box[1] < 3 * letter]
     covered = np.zeros((rows, columns), np.uint8)
-    for x0, y0, x1, y1 in boxes:
+    for (x0, y0, x1, y1), word in zip(boxes, words):
+        # A drawing that Tesseract read as one huge word.
+        if y1 - y0 > 5 * letter and len(word[0]) > 1:
+            continue
         cv2.rectangle(covered, (int(x0) - 2, int(y0) - 2), (int(x1) + 2, int(y1) + 2), 1, -1)
     for (x0, y0, x1, y1), alone, *_ in formulas:
         if not alone:
@@ -2914,6 +3028,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
     # A rule bends with its page: long, low and thin all the same.
     # Some have the title of a box hanging on them.
     rule |= (wide > 12 * letter) & (tall < 4.5 * letter) & (tall < 0.11 * wide) & (area < 0.35 * wide * tall)
+    # Under a running head, across the whole page, it may drop even further.
+    rule |= (wide > 25 * letter) & (tall < 0.14 * wide) & (area < 0.3 * letter * wide)
     seeds = big & ~rule
     seeds[0] = False
     loose = (area >= 3) & (in_prose < 0.3) & ~rule
@@ -2950,6 +3066,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
         found.append(((x0 / columns, y0 / rows, x1 / columns, y1 / rows), file.getvalue(), labels_inside))
 
     strange = off_page(small, 0.4)
+    # What shines through from the back of the sheet is not half as dark as the print.
+    print_dark = 1 - np.percentile(shade[(covered > 0) & (ink > 0)], 5) if (covered[ink > 0] > 0).sum() > 50 * letter else 0
     drawings = [[round(side * full) for side, full in zip(box, (columns, rows) * 2)] for box in drawings if share_in(strange, box) < 0.25]
     for group in np.unique(groups[started]):
         inside = (groups == group) & (mass > 0)
@@ -2961,6 +3079,7 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 # Fingers and shadows come in from the side; big letters are a title.
                 or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
                 or covered[start].mean() > 0.6
+                or 1 - np.percentile(shade[inside], 5) < 0.5 * print_dark
                 or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
                 # A frame around sentences is a definition in a box, not a drawing.
                 or prose[y0:y1, x0:x1].mean() > 0.25):
@@ -3114,7 +3233,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
         recognition = image
         if args.ocr_preprocess == "scan" and args.mode not in ("scan", "bw"):
             rgb = np.asarray(image.convert("RGB"))
-            recognition = Image.fromarray(even_ink(rgb, height) if height else scan_image(rgb))
+            recognition = Image.fromarray(without_back_side(even_ink(rgb, height), height) if height else scan_image(rgb))
         if height is not None:
             # Leaders are looked for at reading size: at 38 px a dot is a soft
             # blot that melts into its neighbors and the paper's grain.
@@ -3177,6 +3296,7 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
+    words = without_shine_through(words, np.asarray(image.convert("L")))
     if args.formulas and args.docx:
         # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
         boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
@@ -5361,6 +5481,9 @@ def keep_formulas(rgb, found, languages=""):
     strange = off_page(rgb) if found else None
     kept = []
     for (box, alone, latex, confidence), mended in zip(found, ones_not_ells([formula[2] for formula in found])):
+        # A drawing full of circles.
+        if len(re.findall(r"\\(?:textcircled|boxed)\b", latex)) >= 3:
+            continue
         # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
         upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
         word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
@@ -5369,6 +5492,30 @@ def keep_formulas(rgb, found, languages=""):
         if share_in(strange, box) < 0.3:
             kept.append((box, alone, mended, confidence))
     return kept
+
+
+def with_limits(boxes, letter, page=None):
+    """What stands under a sum is found as a formula of its own now and then. It goes back."""
+    boxes = list(boxes)
+
+    def is_small(box):
+        if box[3] - box[1] < 1.6 * letter:
+            return True
+        # A wide box with next to nothing in it.
+        if page is None or box[3] - box[1] > 2.6 * letter:
+            return False
+        part = page[max(0, int(box[1])):int(box[3]) + 1, max(0, int(box[0])):int(box[2]) + 1]
+        filled = np.flatnonzero((part < 128).sum(axis=0) > 1)
+        return len(filled) > 0 and np.percentile(filled, 98) - np.percentile(filled, 2) < 0.4 * part.shape[1]
+
+    for low in sorted(boxes, key=lambda box: box[1]):
+        for number, high in enumerate(boxes):
+            if (high is not low and is_small(low) and 1.6 * letter < high[3] - high[1] and -letter < low[1] - high[3] < 0.5 * letter
+                    and high[0] < low[0] and low[2] < high[2] and high[4]):
+                boxes[number] = (*high[:3], max(high[3], low[3]), high[4])
+                boxes.remove(low)
+                break
+    return boxes
 
 
 def page_formulas(rgb, args, boxes=None):
@@ -5383,7 +5530,7 @@ def page_formulas(rgb, args, boxes=None):
     clear = None
     if body:
         clear = even_ink(rgb, body)
-        boxes, glyphs, labels, scale = fit_formulas(boxes, clear, body)
+        boxes, glyphs, labels, scale = fit_formulas(with_limits(boxes, body, clear), clear, body)
         clear = np.dstack([clear] * 3)
         middles = (glyphs[:, :2] + glyphs[:, 2:]) / 2
 
@@ -6018,10 +6165,52 @@ def moved_text(target, source, count, glue):
     return target, source
 
 
+def settle_running_heads(pages):
+    """Running heads say the same on page after page. Where a bent corner made 'pYRİŞİMSEL
+    AĞLAR' of one, or left it among the text, the other pages know better."""
+    def letters(text):
+        return re.sub(r"[\W\d_]", "", text).lower()
+
+    heads = []
+    for paragraphs in pages:
+        head = next((paragraph for paragraph in paragraphs if paragraph.get("zone") == "header"), None)
+        first = next((paragraph for paragraph in paragraphs if "zone" not in paragraph), None)
+        if not head and first and "box" in first and first.get("text") and first["box"] and first["box"][3] < 0.12:
+            head = first
+        if head and not head.get("fixed") and 4 <= len(letters(head["text"])) and len(head["text"]) <= 80 and "\n" not in head["text"]:
+            heads.append((paragraphs, head))
+    sure = collections.Counter(re.sub(r"\d+", "#", head["text"].strip()) for _, head in heads if not FORMULA_MARKS.search(head["text"]))
+    sure = {text: count for text, count in sure.items() if count >= 2}
+    for paragraphs, head in heads:
+        text = head["text"].strip()
+        best = max(sure, key=lambda other: (difflib.SequenceMatcher(None, letters(text), letters(other), autojunk=False).ratio(), sure[other]), default=None)
+        if best is None or difflib.SequenceMatcher(None, letters(text), letters(best), autojunk=False).ratio() < 0.8:
+            continue
+        numbers = re.findall(r"\d+", text)
+        if best != re.sub(r"\d+", "#", text):
+            # The numbers are the page's own. One that was read as something else is the one all the others have.
+            others = [re.findall(r"\d+", other["text"]) for _, other in heads if re.sub(r"\d+", "#", other["text"].strip()) == best]
+            if len(numbers) != best.count("#"):
+                same = {tuple(found) for found in others}
+                if len(same) != 1:
+                    continue
+                numbers = list(same.pop())
+            count = iter(numbers)
+            head.update(text=re.sub("#", lambda _: next(count), best), styles=[], doubts=[], hints=[], colors=[])
+        if "zone" not in head:
+            head.update(zone="header", heading=0, left=0, first=0, before=0, tabs=[])
+            head["align"] = next((other["align"] for _, other in heads if other is not head and other.get("zone") == "header"
+                                  and re.sub(r"\d+", "#", other["text"].strip()) == best), None)
+            # Word wants the heads behind the text.
+            place = next(i for i, paragraph in enumerate(paragraphs) if paragraph is head)
+            paragraphs.append(paragraphs.pop(place))
+
+
 def joined_pages(pages, whole):
     """Mend what the end of a page cut in two: only the word, for documents with pages of
     their own, or the `whole` paragraph where text just runs on."""
-    pages = [list(paragraphs) for paragraphs in pages]
+    pages = [[dict(paragraph) for paragraph in paragraphs] for paragraphs in pages]
+    settle_running_heads(pages)
     # Where the sentence that may go on stands: (page, place).
     open_end = None
     for index, paragraphs in enumerate(pages):

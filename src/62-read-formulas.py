@@ -278,6 +278,9 @@ def keep_formulas(rgb, found, languages=""):
     strange = off_page(rgb) if found else None
     kept = []
     for (box, alone, latex, confidence), mended in zip(found, ones_not_ells([formula[2] for formula in found])):
+        # A drawing full of circles.
+        if len(re.findall(r"\\(?:textcircled|boxed)\b", latex)) >= 3:
+            continue
         # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
         upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
         word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
@@ -286,6 +289,30 @@ def keep_formulas(rgb, found, languages=""):
         if share_in(strange, box) < 0.3:
             kept.append((box, alone, mended, confidence))
     return kept
+
+
+def with_limits(boxes, letter, page=None):
+    """What stands under a sum is found as a formula of its own now and then. It goes back."""
+    boxes = list(boxes)
+
+    def is_small(box):
+        if box[3] - box[1] < 1.6 * letter:
+            return True
+        # A wide box with next to nothing in it.
+        if page is None or box[3] - box[1] > 2.6 * letter:
+            return False
+        part = page[max(0, int(box[1])):int(box[3]) + 1, max(0, int(box[0])):int(box[2]) + 1]
+        filled = np.flatnonzero((part < 128).sum(axis=0) > 1)
+        return len(filled) > 0 and np.percentile(filled, 98) - np.percentile(filled, 2) < 0.4 * part.shape[1]
+
+    for low in sorted(boxes, key=lambda box: box[1]):
+        for number, high in enumerate(boxes):
+            if (high is not low and is_small(low) and 1.6 * letter < high[3] - high[1] and -letter < low[1] - high[3] < 0.5 * letter
+                    and high[0] < low[0] and low[2] < high[2] and high[4]):
+                boxes[number] = (*high[:3], max(high[3], low[3]), high[4])
+                boxes.remove(low)
+                break
+    return boxes
 
 
 def page_formulas(rgb, args, boxes=None):
@@ -300,7 +327,7 @@ def page_formulas(rgb, args, boxes=None):
     clear = None
     if body:
         clear = even_ink(rgb, body)
-        boxes, glyphs, labels, scale = fit_formulas(boxes, clear, body)
+        boxes, glyphs, labels, scale = fit_formulas(with_limits(boxes, body, clear), clear, body)
         clear = np.dstack([clear] * 3)
         middles = (glyphs[:, :2] + glyphs[:, 2:]) / 2
 
