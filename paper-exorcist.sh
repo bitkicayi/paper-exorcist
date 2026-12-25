@@ -2002,16 +2002,25 @@ def ruled_lines(ink, letter, upright):
         ink = ink.T
     # A rule may climb a little; made thicker, it still holds long level runs.
     thick = cv2.dilate(ink, np.ones((3, 1), np.uint8))
-    runs = cv2.morphologyEx(thick, cv2.MORPH_OPEN, np.ones((1, round((2.5 if upright else 4) * letter)), np.uint8))
+    length = round((2.5 if upright else 4) * letter)
+    runs = cv2.morphologyEx(thick, cv2.MORPH_OPEN, np.ones((1, length), np.uint8))
+    # Where the page falls away from the camera, they climb more.
+    rise = max(1, round(0.06 * length))
+    for ends in (0, rise), (rise, 0):
+        slanted = cv2.line(np.zeros((rise + 1, length), np.uint8), (0, ends[0]), (length - 1, ends[1]), 1)
+        runs |= cv2.morphologyEx(thick, cv2.MORPH_OPEN, slanted)
     runs = cv2.dilate(runs, np.ones((3, 3), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(runs, 8)
     pieces = []
     for i in range(1, count):
         x, y, wide, tall, _ = stats[i]
-        if tall > 0.6 * letter + 0.04 * wide:
+        if tall > 0.6 * letter + 0.09 * wide:
             continue
         ys, xs = np.nonzero(labels[y:y + tall, x:x + wide] == i)
         slope, offset = np.polyfit(xs + x, ys + y, 1) if wide > 6 * letter else (0.0, float(ys.mean() + y))
+        # Steep ones have to be straight.
+        if tall > 0.6 * letter + 0.04 * wide and np.abs(ys + y - offset - slope * (xs + x)).max() > 0.7 * letter:
+            continue
         pieces.append([float(offset), float(slope), int(x), int(x + wide)])
     lines = []
     for piece in sorted(pieces, key=lambda piece: piece[2]):
@@ -2028,6 +2037,26 @@ def ruled_lines(ink, letter, upright):
         else:
             lines.append(piece)
     return lines
+
+
+def hairlines(clean, letter, upright):
+    """Rules as thin as a hair, gray and grainy: too pale for ink, but darker than the
+    paper on both sides over a long way."""
+    page = clean.T if upright else clean
+    along = max(3, round(2 * letter)) | 1
+    level = cv2.blur(page, (along, 1)).astype(np.int16)
+    away = max(2, round(0.3 * letter))
+    beside = np.full_like(level, -1)
+    beside[away:-away] = np.minimum(level[2 * away:], level[:-2 * away])
+    # Along a line of letters there is ink, and paper between them. Along a rule there is
+    # neither: it is gray from one end to the other.
+    here = cv2.erode(page, np.ones((3, 1), np.uint8))
+    steady = cv2.blur((here < beside - 14).astype(np.float32), (along, 1)) > 0.85
+    inky = cv2.blur((page < 100).astype(np.float32), (along, 1)) > 0.12
+    pale = ((beside - level > 18) & steady & ~inky).astype(np.uint8)
+    pale = cv2.morphologyEx(cv2.dilate(pale, np.ones((3, 1), np.uint8)), cv2.MORPH_CLOSE, np.ones((1, along // 3), np.uint8))
+    pale = cv2.morphologyEx(pale, cv2.MORPH_OPEN, np.ones((1, round((2.5 if upright else 5) * letter)), np.uint8))
+    return pale.T if upright else pale
 
 
 def frame_and_grids(rules, posts, letter):
@@ -2080,7 +2109,7 @@ def find_tables(view, words, formulas, args, dpi, bold=lambda number: False, dra
     small, clean, letter, _ = view
     rows, columns = clean.shape
     ink = (clean < 190).astype(np.uint8)
-    across, down = ruled_lines(ink, letter, False), ruled_lines(ink, letter, True)
+    across, down = (ruled_lines(ink | hairlines(clean, letter, upright), letter, upright) for upright in (False, True))
     drawing = np.zeros((rows, columns), np.uint8)
     for lines, upright in ((across, False), (down, True)):
         for offset, slope, start, end in lines:
@@ -2340,7 +2369,12 @@ def table_grid(across, down, marks, letter):
     y0, y1 = min(line[2] for line in down), max(line[3] for line in down)
     middle_x, middle_y = (x0 + x1) / 2, (y0 + y1) / 2
 
-    def borders(lines, middle, low, high):
+    def borders(lines, middle, low, high, others):
+        def open_side(place, side):
+            """Whether the rules across go on beyond the last post, and not just one of them."""
+            beyond = [line for line in others if (place - line[2] if side < 0 else line[3] - place) > 1.5 * letter]
+            return len(beyond) >= max(2, 0.4 * len(others))
+
         lines = sorted(lines, key=lambda line: line[0] + line[1] * middle)
         merged = []
         for line in lines:
@@ -2350,22 +2384,34 @@ def table_grid(across, down, marks, letter):
             else:
                 merged.append([line])
         # Open sides: the rules across end where the table does.
-        if merged[0][0][0] + merged[0][0][1] * middle - low > 1.5 * letter:
+        if open_side(merged[0][0][0] + merged[0][0][1] * middle, -1):
             merged.insert(0, [[low, 0.0, 0, 0]])
-        if high - merged[-1][0][0] - merged[-1][0][1] * middle > 1.5 * letter:
+        if open_side(merged[-1][0][0] + merged[-1][0][1] * middle, 1):
             merged.append([[high, 0.0, 0, 0]])
         return merged
 
-    ys, xs = borders(across, middle_x, y0, y1), borders(down, middle_y, x0, x1)
+    ys, xs = borders(across, middle_x, y0, y1, down), borders(down, middle_y, x0, x1, across)
     if unseen:
         # The first and the last rule across are the edges, however tight the text.
         xs = [border for border in xs if x0 < border[0][0] < x1]
         xs = [[[x0, 0.0, 0, 0]], *xs, [[x1, 0.0, 0, 0]]]
     if len(xs) < 3:
         return None
+    # A short rule under a few cells groups them. It does not part the rows beside it, unless
+    # something there stands at its very height: a cell as tall as two.
+    short = []
+    for border in ys[1:-1]:
+        if sum(line[3] - line[2] for line in border) < 0.35 * (x1 - x0) and not any(
+                mark[1] + 0.2 * mark[3] < border[0][0] + border[0][1] * mark[4] < mark[1] + 0.8 * mark[3]
+                for mark in marks if 0.5 * letter <= mark[3] <= 2.2 * letter and x0 < mark[4] < x1
+                and not any(line[2] - letter < mark[4] < line[3] + letter for line in border)):
+            short += border
+    ys = [border for border in ys if not any(line in short for line in border)]
 
     def at(border, where):
-        return border[0][0] + border[0][1] * where
+        # The piece of the rule that runs here, or ends nearest.
+        line = min(border, key=lambda line: max(line[2] - where, where - line[3], 0))
+        return line[0] + line[1] * where
 
     def drawn(border, start, end):
         """How much of this stretch the rule runs along."""
@@ -2382,11 +2428,15 @@ def table_grid(across, down, marks, letter):
         return False
 
     top, bottom, left, right = at(ys[0], middle_x), at(ys[-1], middle_x), at(xs[0], middle_y), at(xs[-1], middle_y)
-    inside = [mark for mark in marks if left - letter < mark[4] < right + letter and top < mark[5] < bottom]
+    inside = [mark for mark in marks if left - letter < mark[4] < right + letter and top < mark[5] < bottom
+              and (unseen or mark[2] < 2.2 * letter or mark[3] > 0.4 * letter + 0.1 * mark[2])]
     glyphs = [mark for mark in inside if 0.5 * letter <= mark[3] <= 2.2 * letter]
     big = [mark for mark in inside if mark[3] > 2.2 * letter or mark[2] > 12 * letter]
     if len(glyphs) < 4 or len(big) > 0.05 * len(glyphs):
         return None
+    # Bits of the rules, where they bend away from the straight ones that were erased.
+    inside = [mark for mark in inside if unseen or mark[3] > 0.4 * letter or mark[2] < 0.6 * letter or not any(
+        abs(at(border, mark[4]) - mark[5]) < 0.8 * letter for border in ys)]
     bands, width = len(ys) - 1, len(xs) - 1
     # What stands in each cell of the rules' grid, line by line.
     held = {}
@@ -2418,8 +2468,18 @@ def table_grid(across, down, marks, letter):
                     texts[-1]["marks"].append(mark)
                 else:
                     texts.append({"marks": [mark]})
+            # An index stands lower than its letter, but beside it: one line, not two.
+            for upper, lower in list(zip(texts, texts[1:]))[::-1]:
+                (upper_y, foot_y), (start_y, end_y) = ((min(m[1] for m in text["marks"]), max(m[1] + m[3] for m in text["marks"])) for text in (upper, lower))
+                if min(foot_y, end_y) - max(upper_y, start_y) > 0.3 * min(foot_y - upper_y, end_y - start_y):
+                    upper["marks"] += lower["marks"]
+                    texts.remove(lower)
             for text in texts:
                 text["mid"] = statistics.median(mark[5] for mark in text["marks"])
+                # Its height on the page if the rules above and below were level.
+                place = statistics.median(mark[4] for mark in text["marks"])
+                over, under = at(ys[band], place), at(ys[band + 1], place)
+                text["level"] = start + (text["mid"] - over) * (end - start) / max(1, under - over)
             for mark in glyphs_here if tall else ():
                 if mark[3] < 0.65 * letter:
                     nearest = min(texts, key=lambda text: abs(text["mid"] - mark[5]))
@@ -2436,19 +2496,31 @@ def table_grid(across, down, marks, letter):
         levels = []
         for number, texts in lines.items():
             for text in texts:
-                level = next((level for level in levels if abs(level["mid"] - text["mid"]) < 0.7 * letter), None)
+                half = (text["y1"] - text["y0"]) / 2
+                shift = text["level"] - text["mid"]
+                level = next((level for level in levels if abs(level["mid"] - text["level"]) < 0.7 * letter or (
+                    # A small index hangs lower than its line, and still beside it.
+                    min(level["bottom"], text["y1"] + shift) - max(level["top"], text["y0"] + shift)
+                    > min(half, (level["bottom"] - level["top"]) / 2))), None)
                 if level is None:
-                    levels.append(level := {"mid": text["mid"], "texts": {}})
+                    levels.append(level := {"mid": text["level"], "top": text["y0"] + shift, "bottom": text["y1"] + shift, "texts": {}})
                 level["texts"].setdefault(number, []).append(text)
         levels.sort(key=lambda level: level["mid"])
+        # No cell with a second line, and all of them close together: one row on a bent page.
+        if not unseen and len(levels) > 1 and levels[-1]["mid"] - levels[0]["mid"] < 2 * letter and all(len(texts) == 1 for texts in lines.values()):
+            levels = [{"mid": statistics.median(level["mid"] for level in levels),
+                       "texts": {number: texts for level in levels for number, texts in level["texts"].items()}}]
         # A line starts a new row unless all of it only wraps the line above.
         entries = []
-        split = len(levels) > 2 or bands <= 2
+        inner = [line for line in short if start < line[0] + line[1] * (line[2] + line[3]) / 2 < end]
+        split = len(levels) > 2 or bands <= 2 or bool(inner)
         for i, level in enumerate(levels):
             wraps = i > 0 and all(
                 number in levels[i - 1]["texts"]
                 and levels[i - 1]["texts"][number][-1]["x1"] + 0.5 * letter + texts[0]["first"] > cells[number]["x1"] - 0.8 * letter
                 for number, texts in level["texts"].items())
+            # Heads wrap over a few lines. So many, all alike, are rows of narrow cells.
+            wraps = wraps and not (len(levels) > 5 and len(level["texts"]) >= 3)
             if unseen and wraps:
                 # Without rules only a line that leaves the first column empty can be a wrapped one.
                 wraps = 0 not in level["texts"] and len(level["texts"]) == 1 and all(
@@ -2460,12 +2532,18 @@ def table_grid(across, down, marks, letter):
                 entries.append([(level, False)])
         above = grid[-1] if grid else []
         single = len(entries) <= 1
+
+        def underlined(i, cell):
+            """Whether a short rule runs between this row and the next, under this cell."""
+            return 0 <= i < len(entries) - 1 and any(
+                entries[i][-1][0]["mid"] < line[0] + line[1] * middle_x < entries[i + 1][0][0]["mid"]
+                and min(line[3], cell["x1"]) - max(line[2], cell["x0"]) > 0.6 * (cell["x1"] - cell["x0"]) for line in inner)
         for i, entry in enumerate(entries or [[]]):
             grid.append([{
                 "span": cell["span"], "column": cell["column"], "x0": cell["x0"], "x1": cell["x1"],
                 "lines": [(text, wraps) for level, wraps in entry for text in level["texts"].get(number, ())],
-                "top": i == 0 and drawn(ys[band], cell["x0"], cell["x1"]) > 0.6,
-                "bottom": i == max(0, len(entries) - 1) and drawn(ys[band + 1], cell["x0"], cell["x1"]) > 0.6,
+                "top": i == 0 and drawn(ys[band], cell["x0"], cell["x1"]) > 0.6 or underlined(i - 1, cell),
+                "bottom": i == max(0, len(entries) - 1) and drawn(ys[band + 1], cell["x0"], cell["x1"]) > 0.6 or underlined(i, cell),
                 "left": drawn(xs[cell["column"]], start, end) > 0.6,
                 "right": drawn(xs[cell["column"] + cell["span"]], start, end) > 0.6,
                 "merged": False,
@@ -2506,13 +2584,37 @@ def upright_stem(piece):
     return max(middles) - min(middles) <= max(1.5, 0.09 * tall)
 
 
+def is_tick(piece):
+    """Whether a glyph is a tick: a short arm down, and a long one up to the right."""
+    tall, wide = piece.shape
+    if not 0.6 < wide / tall < 1.7 or not piece.any(axis=0).all() or piece.mean() > 0.5:
+        return False
+    low = tall - 1 - piece[::-1].argmax(axis=0)
+    foot = int(low.argmax())
+    high = piece.argmax(axis=0)
+    return (0.12 * wide < foot < 0.55 * wide and high[:max(1, foot // 2)].min() > 0.3 * tall
+            and low[-1] < 0.4 * tall and high[foot:].argmin() > 0.6 * (wide - foot - 1)
+            and cv2.connectedComponents(1 - cv2.copyMakeBorder(piece, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0), connectivity=4)[0] == 2)
+
+
 def digit_shapes(line, bare, letter):
-    """The line of a cell as zeros and ones when its glyphs are nothing else, or None.
+    """The line of a cell as zeros, ones and dashes when its glyphs are nothing else, or None.
     In truth tables they stand alone, and Tesseract reads 'ol', 'Il' or a bullet. A box
-    printed in their place stays one."""
-    glyphs = sorted(mark for mark in line["marks"] if mark[2] * mark[3] > 0.05 * letter ** 2)
+    printed in their place stays one. A tick is a tick."""
+    glyphs = sorted(mark for mark in line["marks"] if mark[2] * mark[3] > 0.05 * letter ** 2 or mark[2] > 0.3 * letter)
+    if len(glyphs) == 1 and min(glyphs[0][2:4]) > 0.6 * letter:
+        x, y, wide, tall, *_ = glyphs[0]
+        if is_tick((bare[y:y + tall, x:x + wide] < 170).astype(np.uint8)):
+            return "✓"
     digits, before = "", None
+    # Digits set apart are all set apart.
+    air = [b[0] - a[0] - a[2] for a, b in zip(glyphs, glyphs[1:])]
+    apart = (0.4 if air and max(air) > 0.7 * letter else 0.7) * letter
     for x, y, wide, tall, *_ in glyphs:
+        if tall < 0.35 * letter and 0.25 * letter < wide < letter:
+            digits += " " * (before is not None and x - before > apart) + "-"
+            before = x + wide
+            continue
         if not 1.1 * letter <= tall <= 1.75 * letter or wide > 1.2 * letter:
             return None
         piece = cv2.copyMakeBorder((bare[y:y + tall, x:x + wide] < 170).astype(np.uint8), 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
@@ -2520,14 +2622,60 @@ def digit_shapes(line, bare, letter):
         hole = max(holes.tolist(), key=lambda hole: hole[4], default=None)
         if hole and hole[3] >= 0.55 * tall and hole[2] >= 0.25 * wide and 0.4 <= wide / tall <= 0.85:
             # A box is what a printer puts for a sign it does not have.
-            digit = "□" if piece.sum() + hole[4] > 0.94 * wide * tall else "0"
+            digit = "□" if piece.sum() + hole[4] > 0.9 * wide * tall else "0"
         elif not hole and wide <= 0.6 * tall and upright_stem(piece[1:-1, 1:-1]):
             digit = "1"
         else:
             return None
-        digits += " " * (before is not None and x - before > 0.7 * letter) + digit
+        digits += " " * (before is not None and x - before > apart) + digit
         before = x + wide
     return digits or None
+
+
+def mend_ticks(lines):
+    """Where ticks stand one below the other, a 'v' as big as they are is one, too."""
+    ticks = [line for line in lines if line["text"] == "✓"]
+    if len(ticks) < 2:
+        return
+    size = [statistics.median(line[b] - line[a] for line in ticks) for a, b in (("x0", "x1"), ("y0", "y1"))]
+    for line in lines:
+        if len(re.sub(r"\s", "", line["text"])) <= 2 and all(0.7 * known < line[b] - line[a] < 1.4 * known
+                                                             for known, (a, b) in zip(size, (("x0", "x1"), ("y0", "y1")))):
+            line["text"], line["doubt"] = "✓", False
+
+
+def mend_counting(lines, formulas, rows, columns):
+    """A column that counts m_0, m_1, m_2: 'ms' between m_4 and m_6 is m_5."""
+    if not isinstance(formulas, list) or len(lines) < 5:
+        return
+
+    def written(text):
+        mark = FORMULA_MARKS.fullmatch(text)
+        text = formulas[ord(text) - FORMULA_MARK][2] if mark else text
+        return re.sub(r"\\(?:math|bold)[a-z]*|[\s{}_.,]", "", text)
+
+    texts = [written(line["text"]) for line in lines]
+    counted = [re.fullmatch(r"([A-Za-z])(\d{1,3})", text) for text in texts]
+    names = [match[1] for match in counted if match]
+    if len(names) < 4:
+        return
+    name = statistics.mode(names)
+    first = [int(match[2]) - place for place, match in enumerate(counted) if match and match[1] == name]
+    start = statistics.mode(first)
+    if first.count(start) < max(4, 0.4 * len(lines)):
+        return
+    for place, (line, text) in enumerate(zip(lines, texts)):
+        number = str(start + place)
+        if start + place < 0 or text[:1].lower() != name.lower() or len(text) > len(number) + 2 or re.fullmatch(
+                rf"{name}{number}", text) and FORMULA_MARKS.fullmatch(line["text"]):
+            continue
+        looks = text[1:].translate(str.maketrans("OoDIliJtSsgqZz", "00011111559922"))
+        # Another number is another number, but for one that has its own place in the column.
+        if looks != number and text[1:].isdigit() and not start <= int(text[1:]) < start + len(lines):
+            continue
+        formulas.append(((line["x0"] / columns, line["y0"] / rows, line["x1"] / columns, line["y1"] / rows), False,
+                         f"{name} _ {{ {number} }}", 1.0 if looks == number else 0.5))
+        line["text"], line["doubt"] = chr(FORMULA_MARK + len(formulas) - 1), False
 
 
 def read_cells(tables, bare, letter, words, formulas, args, dpi):
@@ -2590,8 +2738,13 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
             line["text"], line["doubt"] = "1", True
         # Alone in its cell, a Y looks like a yen to Tesseract.
         line["text"] = {"¥": "Y", "|": "1"}.get(line["text"], line["text"])
-    # A row of smudges.
     for table in tables:
+        for column in range(len(table["columns"])):
+            alone = [cell["lines"][0][0] for row in table["rows"] for cell in row
+                     if cell["column"] == column and cell["span"] == 1 and len(cell["lines"]) == 1]
+            mend_ticks(alone)
+            mend_counting(alone, formulas, rows, columns)
+        # A row of smudges.
         table["rows"] = [row for i, row in enumerate(table["rows"])
                          if any(cell["merged"] or cell["top"] or cell["bottom"] or any(line["text"] for line, _ in cell["lines"])
                                 for cell in row)]

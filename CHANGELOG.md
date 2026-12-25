@@ -12,6 +12,7 @@ the rectangle's medical history.
   - the dictionary leaves pieces of divided words alone.
 - the leftovers of that book:
   - the italic 1 of a formula is not an l anymore, unless the page uses l as a name. bent words at the end of a line are not formulas.
+  - tables: rules as pale as a hair, rules that climb with the page and short rules under a few cells are seen for what they are. a table of sixteen rows and the three-column marathon of quine and mccluskey come out as tables, with their ticks and dashes. a column that counts m₀, m₁, m₂ helps out where one of them was read as `ms`.
 - `tip` or `tıp`: where both are turkish words, the marks on the letters are counted in the photo, and the check page offers the other word when they speak for it.
 - the source lives in `src/` now, cut into files by topic. `make build` makes the one script out of them, which is still all you need to download.
 - **Exorcise to Word** in the right-click menu. run `make install-nautilus` again to get it.

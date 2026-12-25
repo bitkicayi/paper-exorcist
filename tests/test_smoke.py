@@ -708,6 +708,59 @@ class PaperExorcistTest(unittest.TestCase):
                 self.assertIsNone(shapes(text, font), text)
         self.assertEqual(shapes("\u25af"), "□")
 
+    def test_pale_and_climbing_rules_are_rules(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        page = Image.new("L", (900, 700), 250)
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 20)
+        for i in range(8):
+            draw.text((60, 40 + 34 * i), "Words on a line, nothing but words, ordinary words", fill=30, font=font)
+        draw.line((60, 400, 800, 400), fill=205, width=2)
+        draw.line((60, 520, 460, 498), fill=30, width=2)
+        draw.text((60, 560), "More words under the rules, and an end.", fill=30, font=font)
+        clean = np.asarray(page)
+        ink = (clean < 170).astype(np.uint8)
+        found = engine["ruled_lines"](ink | engine["hairlines"](clean, 15, False), 15, False)
+        self.assertEqual(sorted(round((line[0] + line[1] * line[2]) / 20) for line in found), [20, 26], found)
+        self.assertTrue(all(line[3] - line[2] > 350 for line in found), found)
+
+    def test_ticks_dashes_and_columns_that_count(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+
+        def shapes(strokes):
+            page = Image.new("L", (300, 90), 255)
+            draw = ImageDraw.Draw(page)
+            for stroke in strokes:
+                draw.line(stroke, fill=0, width=4, joint="curve")
+            bare = np.asarray(page)
+            stats = engine["cv2"].connectedComponentsWithStats((bare < 170).astype(np.uint8), 8)[2][1:]
+            return engine["digit_shapes"]({"marks": [(x, y, wide, tall) for x, y, wide, tall, _ in stats.tolist()]}, bare, 24)
+
+        self.assertEqual(shapes([[(20, 36), (28, 48), (48, 20)]]), "\u2713")
+        self.assertIsNone(shapes([[(20, 20), (33, 48), (46, 20)]]), "a v is no tick")
+        self.assertIsNone(shapes([[(20, 20), (46, 48)], [(20, 48), (46, 20)]]), "an x is no tick")
+        self.assertEqual(shapes([[(20, 34), (32, 34)], [(70, 20), (70, 48)], [(110, 34), (122, 34)]]), "- 1 -")
+
+        def lines(*texts):
+            return [{"text": text, "x0": 10, "x1": 30, "y0": 40 * i, "y1": 40 * i + 20, "doubt": True} for i, text in enumerate(texts)]
+
+        column = lines("\u2713", "v", "\u2713", "word")
+        engine["mend_ticks"](column)
+        self.assertEqual([line["text"] for line in column], ["\u2713"] * 3 + ["word"])
+        column, formulas = lines("m_0", "m1", "m2", "ms", "m4", "mo", "m_6", "total"), []
+        engine["mend_counting"](column, formulas, 400, 100)
+        self.assertEqual([formula[2] for formula in formulas], [f"m _ {{ {i} }}" for i in range(7)])
+        # The s is not a 3 and the o not a 5; those are guesses, and marked as such.
+        self.assertEqual([formula[3] for formula in formulas], [1.0, 1.0, 1.0, 0.5, 1.0, 0.5, 1.0])
+        self.assertEqual(column[-1]["text"], "total")
+        # What does not count is left alone.
+        column, formulas = lines("m0", "m0", "m7", "m2", "m2", "m9"), []
+        engine["mend_counting"](column, formulas, 400, 100)
+        self.assertEqual(formulas, [])
+
     def test_ones_in_formulas_are_not_ells(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
