@@ -150,7 +150,9 @@ correct a word that no dictionary knows, and it asks about the same word everywh
 
 `tip` or `tıp`? both are words, so no dictionary can tell. the photo can: the dots above the letters and the tails below them are counted, and where they speak for the other word, a button offers it. on fourteen real pages it never argued with a word that was right. when 243 such words were misspelled on purpose, it found 190 and never made a third word out of them. it only suggests, needs `hunspell-tr`, and gives up where the print is too faint.
 
-you can correct text, formulas, headings and table cells, join a paragraph to the one before it, take out a picture that is none, and leave out a whole page. all of it can be undone. you can't move paragraphs around or change the shape of a table; that is what word is for.
+you can correct text, formulas, headings and table cells, join a paragraph to the one before it, take out a picture that is none, and leave out a whole page. all of it can be undone.
+
+paragraphs, tables and pictures move: point at one and drag it by the handle on its left, or focus the handle and use the arrow keys. click a table cell and there are buttons for a row above or below, a column on either side, or one less of either; the last step can be taken back. things move within their page only, and cells can't be merged or split. that is still what word is for.
 
 the page is served by your own computer to your own computer, under an address nobody can guess. `ctrl+c` closes the shop.
 
@@ -188,7 +190,7 @@ after that, formulas in a `.docx` become real word equations: fractions, sums, r
 
 two neural networks from [pix2text](https://github.com/breezedeus/Pix2Text) do the looking and the reading, about half a second per formula. they are downloaded, never shipped here: both model pages say mit, but the finder's own file says agpl-3.0 (it's an ultralytics yolo), so mind that if you plan to redistribute it. everything lives in `~/.local/share/paper-exorcist/formulas`, away from your other python packages, and `make uninstall` takes it along.
 
-on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect less from yours. a second book, unseen, got [32 of 42](#how-good-is-it-really). sums and products have met real photos since; matrices and floor brackets have not. on a made-up photo a matrix came out right, `⌊x⌋` and a big union did not. a 1 in italics is still read as an `l` now and then. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
+on three photographed pages of a discrete math book it got 130 of 131 formulas exactly right (sets, quantifiers, probabilities, small fractions). the rules were tuned on those very pages, so expect less from yours. two other books, unseen, got [32 of 42 and 39 of 49](#how-good-is-it-really). sums and products have met real photos since; matrices and floor brackets have not. on a made-up photo a matrix came out right, `⌊x⌋` and a big union did not. a 1 in italics used to be read as an `l`; the page around it settles that now, mostly. turkish endings stay outside: `p(E)`'yi is an equation and a suffix.
 
 the ones it isn't sure about are marked yellow. **it can also be wrong with great confidence**, so check the formulas against the photo before you hand in homework. `--no-formulas` turns it off.
 
@@ -196,7 +198,7 @@ the ones it isn't sure about are marked yellow. **it can also be wrong with grea
 
 graphs, trees, venn diagrams, plots and the portrait of a bearded mathematician are cut out of the page and put back between the same paragraphs. drawings land on white paper, photographs keep their shades, and two figures side by side stay side by side. labels inside a drawing stay in the picture; the caption under it is text.
 
-definitions in a box are text, not pictures. karnaugh maps are pictures too: a table cannot draw a loop around its cells. the hand that holds the book, the desk and the ends of lines from the next page are recognized and left out, most of the time. a figure the page edge cuts through is taken for a finger as well, and text that ran beside a picture now runs below it, sometimes with its first line left behind above. `--no-figures` leaves them all behind.
+definitions in a box are text, not pictures. karnaugh maps are pictures too, since a table cannot draw a loop around its cells, and so are boxes joined by arrows. the hand that holds the book, the desk and the ends of lines from the next page are recognized and left out, most of the time. a figure the page edge cuts through is taken for a finger as well, and text that ran beside a picture now runs below it, sometimes with its first line left behind above. `--no-figures` leaves them all behind.
 
 ### tables
 
@@ -221,28 +223,36 @@ fonts and letter sizes (apart from headings). and the docx is only as good as th
 
 ## how good is it, really
 
-measured on phone photos of two turkish math textbooks, taken by hand, compared with text typed off the page.
+measured on phone photos of three turkish textbooks, taken by hand, compared with text typed off the page.
 
-the first book is the one everything was tuned on. the second was 44 pages it had never seen, boolean algebra full of truth tables, karnaugh maps, circuits and the fingers that held the book. four of its pages were picked for measuring before anybody looked at the result:
+the first book is the one everything was tuned on. the second was 44 pages it had never seen, boolean algebra full of truth tables, karnaugh maps, circuits and the fingers that held the book. the third was 19 pages about deep learning: arrows, circles, more fingers, and a back side that shines through. four pages of each stranger were picked for measuring before anybody looked at the result:
 
-| | the book it grew up with | a stranger, first contact |
+| | the book it grew up with | a stranger, first contact | another one, first contact |
+| :--- | :--- | :--- | :--- |
+| formulas exactly right | 130 of 131 | **32 of 42** | **39 of 49** |
+| words found in the document | 98.6% | **96.8%** | **97.4%** |
+| pages that looked fine at a glance | nobody counted | **about 29 of 44** | **about 8 of 19** |
+
+the strangers' columns are what to expect from your book. note that the third one met everything learned from the second and still looked worse at a glance: thumbs were read as equations, diagrams became tables, and lines lost their first letters at the binding. most of that is fixed by now, looking at those very pages, so the next numbers prove little about the next book:
+
+| today, on the same pages | second book | third book |
 | :--- | :--- | :--- |
-| formulas exactly right | 130 of 131 | **32 of 42** |
-| words found in the document | 98.6% | **97.1%** |
-| pages that looked fine at a glance | nobody counted | **about 29 of 44** |
+| formulas exactly right | 37 of 42 | 43 of 49 |
+| words found in the document | 97.8% | 98.9% |
 
-the right column is what to expect from your book. karnaugh maps came out as confetti, a hand was read as trigonometry, and zeros and ones in truth tables turned into `ol` and `Il`. most of that is fixed now (36 of 42 formulas on the same four pages; every zero and one right in 12 of 15 truth tables, and in a thirteenth right down to the book's own misprints), but the fixes were made looking at those pages, so they prove little about the next book. the share of words found did not move: still about 97%.
+the zeros and ones that list the cases are right in all 17 truth tables of the second book. two of its own misprints, an empty box where a digit should be, came out as a polite 0.
 
-what that second book still gets wrong today:
+what they still get wrong:
 
-- a truth table of 16 rows has its digits right and its rows scattered. a quine-mccluskey table is rubble.
-- white letters on a dark title bar are misread, and one such bar was taken for a formula.
-- small indices in table cells: `m₅` tends to become `ms`.
+- text beside a picture or a karnaugh map can end up in the wrong order, last line first.
+- small indices in table cells: `m₅` tends to become `ms`, and `m₆` an `M6`. circled numbers become `©` or a dot.
 - equations of several lines, lined up at their `=`, show a red `¿` in libreoffice. nobody has looked at them in word yet.
+- bold single letters: a `V` for a tensor comes out small now and then. `(9.8)` became `(98)`.
+- where a page bends hard, a paragraph can fall into two, and a drawing can lose the letters at its edge to the text below it.
 
 now the small print, which is not small:
 
-- it is **two books, one language, one kind of phone photo**.
+- it is **three books, one language, one kind of phone photo**.
 - 99.4% of the letters still means some fifteen wrong ones on a full page. proofread what you hand in.
 - the crop used to cut the last line off one of those pages, and it took a human to notice. there is a rule and a test against it now. look at the bottom of your pages anyway.
 - not tried on real photos: two-column articles, handwriting, exam sheets, receipts longer than a page, right-to-left or vertical scripts, languages other than turkish and english. handwriting won't work; the others might surprise either of us.
