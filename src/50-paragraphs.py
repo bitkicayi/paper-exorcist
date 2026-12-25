@@ -182,6 +182,9 @@ def take_running_heads(lines, size, body, pitch):
         if not cut and (len(found) > 9 or not (numbered[0] or numbered[-1]) or numbered.count(True) > 1
                         or first["height"] > 1.5 * body):
             continue
+        # The end of a sentence, and a speck beside it that looks like a number.
+        if not cut and len(found) > 1 and found[1]["text"][0].islower() and not numbered[-1] and re.search(r"\w[.:;,]$", found[-1]["text"]):
+            continue
         middle = (found[0]["x0"] + found[-1]["x1"]) / 2 / size[0]
         taken.append((zone, " ".join(word["text"] for word in found),
                       "left" if middle < 0.4 else "right" if middle > 0.6 else "center", found))
@@ -387,6 +390,66 @@ def take_titles(lines, figures, size, body):
     return titles
 
 
+def order_beside(lines, boxes, body):
+    """Tesseract reads the text beside a picture or a table in any order. Where a clean cut
+    goes between them the left side comes first, each from top to bottom. Sorts the lines;
+    returns [items as they follow each other] for each such place, an item being a line
+    or the number of a box (x0, y0, x1, y1)."""
+    items = [{"x0": line["x0"], "x1": line["x1"], "y0": line["mid"] - 0.25 * body, "y1": line["mid"] + 0.25 * body, "item": line} for line in lines]
+    for number, (x0, y0, x1, y1) in enumerate(boxes):
+        # Its title may share a row with the text beside it.
+        near = [middle for left, right, middle in [(line["x0"], line["x1"], line["mid"]) for line in lines if len(line["words"]) <= 8]
+                + [(a, c, (b + d) / 2) for a, b, c, d in boxes if d - b < 2 * body]
+                if y0 - 2.6 * body < middle < y0 + 0.3 * body and left > x0 - 1.5 * body and right < x1 + 1.5 * body]
+        items.append({"x0": x0 + 0.5 * body, "x1": x1 - 0.5 * body, "y0": y0 + 0.3 * body, "y1": y1 - 0.3 * body, "item": number,
+                      "top": min([y0 + 0.3 * body] + [middle - 0.25 * body for middle in near])})
+
+    def runs(items, start, end):
+        """Groups with nothing but paper between them."""
+        result, last = [], -math.inf
+        for item in sorted(items, key=lambda item: item.get(start, item["y0"])):
+            if item.get(start, item["y0"]) > last:
+                result.append([])
+            result[-1].append(item)
+            last = max(last, item[end])
+        return result
+
+    def has_box(items):
+        return any(isinstance(item["item"], int) for item in items)
+
+    def columns(items):
+        result = []
+        for column in runs(items, "x0", "x1"):
+            if result and not has_box(column) and not has_box(result[-1]):
+                result[-1] += column
+            else:
+                result.append(column)
+        return result
+
+    def ordered(items):
+        sides = columns(items)
+        if len(sides) > 1:
+            return [item for side in sides for item in ordered(side)]
+        rows = runs(items, "y0", "y1")
+        if len(rows) > 1:
+            return [item for row in rows for item in ordered(row)]
+        return sorted(items, key=lambda item: item["y0" if has_box(items) else "x0"])
+
+    result = []
+    for band in runs(items, "top", "y1"):
+        beside = [item for item in band if not isinstance(item["item"], int)]
+        if not beside or not has_box(band) or len(columns(band)) < 2:
+            continue
+        places = [i for i, line in enumerate(lines) if any(line is item["item"] for item in beside)]
+        # Two columns of text, and the picture in one of them, are another matter.
+        if places[-1] - places[0] + 1 != len(places):
+            continue
+        found = [item["item"] for item in ordered(band)]
+        lines[places[0]:places[-1] + 1] = [item for item in found if not isinstance(item, int)]
+        result.append(found)
+    return result
+
+
 def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
     every_word = words
@@ -481,6 +544,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         line["words"] = words[:end]
     lines = [measure_line(line) for line in lines if line["words"]]
     text_width = max(text_right - text_left, 0.2 * size[0])
+    pictures = blocks(text_left, text_right)
+    beside = order_beside(lines, [[side * full for side, full in zip(block["box"], (*size, *size))] for _, block in pictures], body)
     spaces = [b["x0"] - a["x1"] for line in lines for a, b in zip(line["words"], line["words"][1:])]
     label_gap = max(1.8 * (statistics.median(spaces) if spaces else 0.3 * body), 0.7 * body)
 
@@ -559,7 +624,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     # Beside a figure the text ends where its neighbors end, not at the margin.
     for line in lines:
         line["right"] = text_right
-        for (x0, y0, _, y1), *_ in figures:
+        for x0, y0, _, y1 in [figure[0] for figure in figures] + [table["box"] for table in tables]:
             ends = [other["x1"] for other in lines
                     if y0 * size[1] < other["mid"] < y1 * size[1] and other["x1"] <= x0 * size[0]]
             # The picture keeps its distance from the line above it, too.
@@ -727,7 +792,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         paragraph["box"] = word_box(source["words"], size)
         paragraph["words"] = list(dict.fromkeys(numbers[word["index"]] for word in source["words"]))
     tops = [paragraph["top"] for paragraph in paragraphs]
-    for top, paragraph in blocks(text_left, text_right)[::-1]:
+    written_down = list(result)
+    for top, paragraph in pictures[::-1]:
         # Before the first paragraph below its top; text beside a picture follows it.
         place = next((i for i, other in enumerate(tops) if other > top - 0.7 * body), len(tops))
         if place < len(result) and not result[place]["heading"]:
@@ -735,6 +801,17 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             result[place]["before"] = 6 if "table" in paragraph else min(6, result[place]["before"])
         result.insert(place, paragraph)
         tops.insert(place, top)
+    owner = {id(word): paragraph for paragraph, source in zip(written_down, paragraphs) for word in source["words"]}
+    for items in beside:
+        found = [pictures[item][1] if isinstance(item, int) else next((owner[id(word)] for word in item["words"] if id(word) in owner), None) for item in items]
+        found = [paragraph for i, paragraph in enumerate(found) if paragraph is not None and not any(paragraph is other for other in found[:i])]
+        moving = [paragraph for paragraph in found if any(paragraph is block for _, block in pictures)]
+        texts = [paragraph for paragraph in found if not any(paragraph is block for block in moving)]
+        if not texts:
+            continue
+        result = [paragraph for paragraph in result if not any(paragraph is block for block in moving)]
+        place = next(i for i, paragraph in enumerate(result) if paragraph is texts[0])
+        result[place:place + len(texts)] = found
     for zone, text, align, found in running:
         result.append({"text": text, "heading": 0, "formulas": formulas, "align": align, "left": 0,
                        "first": 0, "before": 0, "tabs": [], "zone": zone, "styles": style_spans(text, found),

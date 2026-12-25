@@ -1480,6 +1480,41 @@ class PaperExorcistTest(unittest.TestCase):
         result, lost = engine["corrected"](page("Nothing alike at all"), [fix(0, "The quick brown f0x jumps", "The quick brown fox jumps")])
         self.assertEqual((shown(result)[0], len(lost)), ("Nothing alike at all", 1))
 
+    def test_text_beside_a_picture_comes_in_order(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def line(text, left, top, block):
+            """Words of 20 px letters on a page of 1000 x 1000."""
+            result, x = [], left
+            for word in text.split():
+                result.append((word, x / 1000, top / 1000, len(word) * 10 / 1000, 0.02, ("1", str(block), "1", str(top))))
+                x += len(word) * 10 + 8
+            return result
+
+        full = "a line that goes from one side of the page to the other side of the page and ends"
+        above = line(full, 100, 100, 1) + line(full, 100, 130, 1) + line(full + ".", 100, 160, 1)
+        below = line(full, 100, 600, 9) + line(full, 100, 630, 9) + line(full + ".", 100, 660, 9)
+        first = line("The text on the left of it is what", 100, 300, 5) + line("you read first, from its first line", 100, 330, 5)
+        last = line("to its last one, wherever it was in", 100, 360, 3) + line("the list.", 100, 390, 3)
+        title = line("Title of it", 600, 285, 4)
+        picture = [0.55, 0.32, 0.85, 0.5]
+
+        def read(words, *boxes):
+            figures = [(box, b"", []) for box in boxes]
+            return ["[picture]" if "pictures" in paragraph else paragraph["text"][:12] + "~" + paragraph["text"][-9:]
+                    for paragraph in engine["page_paragraphs"](words, (1000, 1000), (), figures)]
+
+        text = "The text on ~the list."
+        page = [full[:12] + "~" + (full + ".")[-9:]]
+        for middle in (last + title + first, title + last + first, first + title + last):
+            self.assertEqual(read(above + middle + below, picture), page + [text, "Title of it~tle of it", "[picture]"] + page)
+        # A picture on the left comes before the text on the right.
+        right = [(word, x + 0.47, *rest) for word, x, *rest in last + first]
+        self.assertEqual(read(above + right + below, [0.1, 0.29, 0.4, 0.45]), page + ["[picture]", text] + page)
+        # No clean cut between them, no opinion.
+        self.assertEqual(engine["order_beside"]([], [[0, 0, 100, 100]], 20), [])
+
     def test_doubtful_lines_are_read_once_more(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
