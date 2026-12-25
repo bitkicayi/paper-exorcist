@@ -40,7 +40,7 @@ from xml.etree import ElementTree
 import zipfile
 from xml.sax.saxutils import escape as xml_escape, unescape as xml_unescape
 
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 IMAGE_FORMATS = {
     ".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP",
     ".bmp": "BMP", ".tif": "TIFF", ".tiff": "TIFF",

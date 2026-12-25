@@ -2,7 +2,7 @@
 
 the rectangle's medical history.
 
-## unreleased
+## 1.9.0
 
 - after a first look at a book it had never seen:
   - karnaugh maps are pictures, not shredded tables, and the text beside them stays text. a frame around tables and drawings is only a frame.

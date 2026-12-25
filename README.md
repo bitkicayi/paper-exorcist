@@ -29,8 +29,6 @@ make install
 if your terminal still forgets the command, add `$HOME/.local/bin` to its `PATH`.
 `make uninstall` sends it back. you can also skip installation and run `bash paper-exorcist.sh` with the same options.
 
-the clone is ahead of the last release: `--book`, `--check`, markdown, latex, colors, spelling, tables without rules and **Exorcise to Word** came after 1.8.0.
-
 ## or don't open a terminal at all
 
 ```bash
