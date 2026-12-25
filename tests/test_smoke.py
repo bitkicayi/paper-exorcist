@@ -1480,6 +1480,46 @@ class PaperExorcistTest(unittest.TestCase):
         result, lost = engine["corrected"](page("Nothing alike at all"), [fix(0, "The quick brown f0x jumps", "The quick brown fox jumps")])
         self.assertEqual((shown(result)[0], len(lost)), ("Nothing alike at all", 1))
 
+    def test_doubtful_lines_are_read_once_more(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        engine["spellers"] = lambda languages: {"eng": types.SimpleNamespace(knows=lambda word: word.lower() in (
+            "the convolution is defined for any function varsa vars").split())}
+        args = types.SimpleNamespace(ocr_lang="eng")
+        shown = []
+
+        def words(line, *texts):
+            """Ten letters a word, 100 px each, with their confidence."""
+            return [(text, 0.1 * (i + 1), 0.1 * line, 0.09, 0.02, ("1", "1", "1", str(line)), sure) for i, (text, sure) in enumerate(texts) if text]
+
+        def read(first, again, formulas=()):
+            def patches(boxes, *_):
+                shown.append(boxes)
+                for i, box in enumerate(boxes):
+                    for text, x, y, wide, tall, _, sure in words(1, *again):
+                        yield i, text, x * 1000, y * 1000, wide * 1000, tall * 1000, sure
+            engine["read_patches"] = patches
+            page = words(1, *first) + words(3, ("Nothing", 96), ("wrong", 95), ("here", 96))
+            result = engine["reread_lines"](page, engine["np"].full((1000, 1000), 255, "uint8"), 20, args, 300, "", formulas)
+            self.assertEqual([word[0] for word in result if word[2] > 0.2], ["Nothing", "wrong", "here"])
+            self.assertEqual(result, sorted(result, key=lambda word: (word[2], word[1])))
+            return " ".join(word[0] for word in result if word[2] < 0.2)
+
+        clear = [("The", 96), ("convolution", 95), ("function", 96)]
+        self.assertEqual(read([("BIRE", 0), *clear[1:]], clear), "The convolution function")
+        # Only the line in doubt was read again, and only its sure words count.
+        self.assertEqual([len(boxes) for boxes in shown], [1])
+        self.assertEqual(read([*clear, ("BIRE", 40)], [*clear, ("Bjre", 70)]), "The convolution function BIRE")
+        self.assertEqual(read([*clear, ("defincd", 40)], [*clear, ("defined", 70)]), "The convolution function defined")
+        self.assertEqual(read([*clear, ("fine", 90)], [*clear, ("defined", 96)]), "The convolution function fine")
+        # What was overlooked, if it is a word; a word does not lose its last letter.
+        self.assertEqual(read([*clear, ("", 0), ("BIRE", 0)], [*clear, ("for", 93), ("any", 95)]), "The convolution function for any")
+        self.assertEqual(read([*clear, ("", 0), ("BIRE", 0)], [*clear, ("|", 93), ("any", 95)]), "The convolution function any")
+        self.assertEqual(read([*clear, ("varsa", 40)], [*clear, ("vars", 90)]), "The convolution function varsa")
+        # Formulas have a reader of their own.
+        self.assertEqual(read([*clear, ("x(t)", 20)], [*clear, ("function", 96)], [((0.4, 0.09, 0.5, 0.13), False, "x", 1.0)]), "The convolution function x(t)")
+
     def test_marks_stay_on_what_nobody_corrected(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

@@ -81,6 +81,10 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             if not crumb:
                 trust.append(sure)
         if pixels is not None:
+            read = reread_lines([(*word, sure) for word, sure in zip(words + doubted, trust + [-1] * len(doubted))],
+                                pixels, letters, args, effective_dpi * scale, directory, formulas)
+            words, doubted = [word[:6] for word in read if word[6] >= 0], [word[:6] for word in read if word[6] < 0]
+            trust = [word[6] for word in read if word[6] >= 0]
             doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
             words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
             words = lone_signs(words, (letters / size[0], letters / size[1]), np.asarray(image.convert("L")))

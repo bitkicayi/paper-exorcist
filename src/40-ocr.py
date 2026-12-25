@@ -142,6 +142,67 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
     return found
 
 
+def reread_lines(words, pixels, letter, args, dpi, directory, formulas=()):
+    """Tesseract loses its way on a page now and then, and makes 'BİRE A' of a word that is
+    as clear as the next one. A line with such a word is read once more by itself, and what
+    was in doubt gives way to what is not. Takes and returns words with their confidence."""
+    rows, columns = pixels.shape
+    lines = {}
+    for word in words:
+        lines.setdefault(word[5], []).append(word)
+
+    def in_formula(word):
+        return any(x0 < word[1] + word[3] and word[1] < x1 and y0 < word[2] + word[4] / 2 < y1 for (x0, y0, x1, y1), *_ in formulas)
+
+    def is_doubtful(word):
+        return word[6] < WORD_DOUBT and not in_formula(word)
+
+    chosen, patches = [], []
+    for key, line in lines.items():
+        good = [word for word in line if word[6] >= 80 and len(word[0]) > 2]
+        if len(good) < 2 or not any(is_doubtful(word) for word in line):
+            continue
+        top, bottom = np.median([word[2] for word in good]) * rows, np.median([word[2] + word[4] for word in good]) * rows
+        left, right = min(word[1] for word in line) * columns, max(word[1] + word[3] for word in line) * columns
+        chosen.append(key)
+        patches.append((max(0, int(left - 0.3 * letter)), max(0, int(top - 0.4 * letter)),
+                        min(columns, int(right + 0.3 * letter)), min(rows, int(bottom + 0.4 * letter))))
+    if not patches:
+        return words
+    fresh = [[] for _ in patches]
+    for i, text, x, y, width, height, confidence in read_patches(patches, pixels, letter, args, dpi, directory):
+        fresh[i].append((text, x / columns, y / rows, width / columns, height / rows, chosen[i], confidence))
+    dictionaries = spellers(args.ocr_lang).values()
+
+    def is_known(words):
+        plain = [re.fullmatch(r"\W*([^\W\d_]{2,})[.,;:!?”\")]*", word[0]) for word in words]
+        return all(plain) and all(any(speller.knows(word[1]) for speller in dictionaries) for word in plain)
+
+    for key, others in zip(chosen, fresh):
+        line, lines[key] = lines[key], []
+        # What stands in the same place: groups of words from both readings.
+        both = sorted([(word[1], word[1] + word[3], 0, word) for word in line] + [(word[1], word[1] + word[3], 1, word) for word in others], key=lambda item: item[:3])
+        groups, end = [], -1
+        for x0, x1, side, word in both:
+            if not groups or x0 > end - 0.25 * letter / columns:
+                groups.append(([], []))
+            groups[-1][side].append(word)
+            end = max(end, x1) if groups[-1] != ([], []) and len(groups[-1][0]) + len(groups[-1][1]) > 1 else x1
+        for old, new in groups:
+            sure = min((word[6] for word in new), default=-1)
+            before, after = (sum(map(str.isalnum, "".join(word[0] for word in side))) for side in (old, new))
+            if not old:
+                better = sure >= 85 and is_known(new)
+            else:
+                better = (any(is_doubtful(word) for word in old) and not any(in_formula(word) for word in old + new)
+                          and sure > min(word[6] for word in old) and after >= 3
+                          # A word stays a word, and whole.
+                          and (not is_known(old) or is_known(new) and after >= before) and (sure >= 80 or sure >= 60 and is_known(new) and not is_known(old)))
+            lines[key] += new if better else old
+    # Each line where it was: their order is the order of the text.
+    return [word for line in lines.values() for word in line]
+
+
 # What Tesseract takes for one another.
 LOOKALIKE_LETTERS = str.maketrans("ıI1¢gG60", "iiicccoo")
 # Not Turkish as it is spelled: 'gösterildıgı', 'ıkemiz', 'elemani', 'özdeşligi'. The vowels
