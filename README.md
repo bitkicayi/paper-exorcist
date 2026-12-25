@@ -29,7 +29,7 @@ make install
 if your terminal still forgets the command, add `$HOME/.local/bin` to its `PATH`.
 `make uninstall` sends it back. you can also skip installation and run `bash paper-exorcist.sh` with the same options.
 
-the clone is ahead of the last release: `--book`, `--check`, markdown, latex, colors and tables without rules came after 1.8.0.
+the clone is ahead of the last release: `--book`, `--check`, markdown, latex, colors, spelling, tables without rules and **Exorcise to Word** came after 1.8.0.
 
 ## or don't open a terminal at all
 
@@ -119,7 +119,7 @@ it speaks english, or turkish when your locale is turkish: messages, `--help` an
 
 ## a whole book
 
-900 photos take hours: on a four-core laptop, 14 pages took two and a half minutes, and pages full of formulas half a minute each. laptops close, batteries die, and next week there are 50 more pages.
+900 photos take hours: on a four-core laptop, 14 pages took two and a half minutes, and 44 pages full of formulas and tables took fourteen. laptops close, batteries die, and next week there are 50 more pages.
 
 ```bash
 paper-exorcist --book math -o math.docx ./photos      # first evening
@@ -196,7 +196,7 @@ the ones it isn't sure about are marked yellow. **it can also be wrong with grea
 
 graphs, trees, venn diagrams, plots and the portrait of a bearded mathematician are cut out of the page and put back between the same paragraphs. drawings land on white paper, photographs keep their shades, and two figures side by side stay side by side. labels inside a drawing stay in the picture; the caption under it is text.
 
-definitions in a box are text, not pictures. karnaugh maps are pictures too: a table cannot draw a loop around its cells. the hand that holds the book, the desk and the ends of lines from the next page are recognized and left out, most of the time. a figure the page edge cuts through is taken for a finger as well, and text that ran beside a picture now runs below it. `--no-figures` leaves them all behind.
+definitions in a box are text, not pictures. karnaugh maps are pictures too: a table cannot draw a loop around its cells. the hand that holds the book, the desk and the ends of lines from the next page are recognized and left out, most of the time. a figure the page edge cuts through is taken for a finger as well, and text that ran beside a picture now runs below it, sometimes with its first line left behind above. `--no-figures` leaves them all behind.
 
 ### tables
 
@@ -231,7 +231,14 @@ the first book is the one everything was tuned on. the second was 44 pages it ha
 | words found in the document | 98.6% | **97.1%** |
 | pages that looked fine at a glance | nobody counted | **about 29 of 44** |
 
-the right column is what to expect from your book. karnaugh maps came out as confetti, a hand was read as trigonometry, and zeros and ones in truth tables turned into `ol` and `Il`. most of that is fixed now (36 of 42 formulas on the same four pages; every zero and one right in 12 of 15 truth tables, and in a thirteenth right down to the book's own misprints), but the fixes were made looking at those pages, so they prove little about the next book.
+the right column is what to expect from your book. karnaugh maps came out as confetti, a hand was read as trigonometry, and zeros and ones in truth tables turned into `ol` and `Il`. most of that is fixed now (36 of 42 formulas on the same four pages; every zero and one right in 12 of 15 truth tables, and in a thirteenth right down to the book's own misprints), but the fixes were made looking at those pages, so they prove little about the next book. the share of words found did not move: still about 97%.
+
+what that second book still gets wrong today:
+
+- a truth table of 16 rows has its digits right and its rows scattered. a quine-mccluskey table is rubble.
+- white letters on a dark title bar are misread, and one such bar was taken for a formula.
+- small indices in table cells: `m₅` tends to become `ms`.
+- equations of several lines, lined up at their `=`, show a red `¿` in libreoffice. nobody has looked at them in word yet.
 
 now the small print, which is not small:
 
