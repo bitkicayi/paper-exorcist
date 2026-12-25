@@ -5,6 +5,7 @@
 - [Formulas](#formulas)
 - [Pictures](#pictures)
 - [Tables](#tables)
+- [Program code](#program-code)
 - [Markdown and LaTeX](#markdown-and-latex)
 - [What is not carried over](#what-is-not-carried-over)
 
@@ -43,7 +44,7 @@ Fractions, sets, quantifiers, probabilities, sums and products have been tested 
 
 ## Pictures
 
-Drawings, plots and photographs are cut out and placed between the same paragraphs as on the page. Labels inside a drawing stay part of the picture; the caption below it becomes text. Karnaugh maps and boxes connected by arrows are also kept as pictures. Definitions in a frame are treated as text.
+Drawings, plots and photographs are cut out and placed between the same paragraphs as on the page. Labels inside a drawing stay part of the picture; the caption below it becomes text. Everything between the text and a caption such as "Şekil 8.4" or "Figure 3" is kept as one picture, even if it consists of several drawings or contains a small table. Karnaugh maps and boxes connected by arrows are also kept as pictures. Definitions in a frame are treated as text.
 
 Hands, the desk and the edge of the neighboring page are recognized and left out in most cases.
 
@@ -59,6 +60,16 @@ Known limits:
 Tables with ruled lines become Word tables with the same columns, borders, merged cells and alignment. Every cell is read a second time by itself, which makes numbers more reliable. Zeros and ones in truth tables are recognized by their shape. Check the numbers anyway, because a wrong digit is hard to notice.
 
 Tables without vertical lines are recognized if the gaps between the columns run through every row. They need at least three columns, or two columns with bold headings. This has been tested on only a few tables from real books.
+
+## Program code
+
+Listings printed in a typewriter font, where every letter is equally wide, are kept as code: line by line, with their indentation, in Courier New inside a frame. In Markdown they become a fenced block, in LaTeX a `verbatim` environment. If the lines are numbered, a badly read number is corrected from its neighbors.
+
+- A listing needs at least five lines, or it is treated as normal text.
+- Code printed in a font with letters of different widths is not recognized as code.
+- On the check page, a listing is corrected as one piece.
+- This has been developed with VHDL from one book. Other programming languages have not been tried.
+- Compare code with the photo before you run it. One wrong character is enough to break it.
 
 ## Markdown and LaTeX
 

@@ -55,13 +55,15 @@ everything happens on your own computer. the ghosts are not uploaded anywhere.
 
 ## does it work
 
-often. it met two books it had never seen, and this is how the first dates went:
+often. it met three books it had never seen. two of the first dates went like this:
 
 | | a logic book | a deep learning book |
 | :--- | :--- | :--- |
 | words found | 96.8% | 97.4% |
 | formulas exactly right | 32 of 42 | 39 of 49 |
 | pages that looked fine at a glance | about 29 of 44 | about 8 of 19 |
+
+the third book was about hardware, with program code in it. the exorcist found 77.7% of the words and the book did not call back. code stays code now.
 
 it read a thumb as an equation. we talked about it, and it does better on those pages now, but your book has thumbs of its own. **proofread what you hand in.** the whole confession is in [accuracy](docs/accuracy.md).
 

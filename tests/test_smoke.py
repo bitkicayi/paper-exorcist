@@ -1,5 +1,4 @@
 """Black-box tests: run the real script on synthetic photos and inspect the PDF."""
-MONO = str(Path(FONT).with_name("DejaVuSansMono.ttf"))
 import os
 from pathlib import Path
 import shutil
@@ -32,6 +31,7 @@ from synthetic import (FONT, make_curved_photo, make_document_photo, make_figure
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
 
+MONO = str(Path(FONT).with_name("DejaVuSansMono.ttf"))
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "paper-exorcist.sh"
 LINES = [f"Line {i}: the haunted rectangle signs a lease." for i in range(1, 25)]

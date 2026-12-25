@@ -7,6 +7,12 @@ the rectangle's medical history.
 - on the check page a word stays yellow until it is corrected or somebody says that it is right. until now, correcting one word took the yellow off the whole paragraph. the text field shows it too. paragraphs corrected with 1.9.0 may turn yellow in places again: those are the places nobody was told about.
 - when tesseract loses its way in a line and reads `BİRE A` where the photo clearly says `kullanılabileceği`, the line is read once more by itself, and the reading that is sure wins. books read before need `--reread` for this.
 - what stands beside a picture or a table is read from left to right, each side from top to bottom, and the text beside a table is a paragraph again. the last line of a page is no longer sent to the footer because a speck beside it looked like a number.
+- a fourth stranger, about hardware, with program code in it. it was the worst first date so far: 77.7% of the words.
+  - program code in a typewriter font stays program code, line by line, with its indentation and its line numbers. courier in word, a fence in markdown, verbatim in latex. on the check page it is one piece.
+  - everything between the text and a caption like `şekil 8.4` is one picture, also when it is three drawings and a table, or a screenshot as dark as the desk.
+  - the crop no longer runs through the first letters of the lines, and the edge of the neighboring page is painted over before anybody reads it.
+  - letters squeezed beside the fold are given their width back, where they are narrow enough to be misread.
+  - `8.3*te` is `8.3'te` and `I-bitlik` is `1-bitlik`. empty grids and lone big signs are not formulas. a word cut at the end of a line finds its other half on a bent page too.
 
 ## 1.9.0
 

@@ -4,13 +4,15 @@ The program makes mistakes. This page shows how many were found in real books, a
 
 ## First contact with an unknown book
 
-The measurements use phone photos of three Turkish textbooks, taken by hand. The result was compared with text typed from the pages.
+The measurements use phone photos of four Turkish textbooks, taken by hand. The result was compared with text typed from the pages.
 
 - **Book 1**, discrete mathematics, is the book the program was developed with.
 - **Book 2**, Boolean algebra, was new to the program: 44 pages with truth tables, Karnaugh maps and circuits.
 - **Book 3**, deep learning, was also new: 19 pages with diagrams, and with print showing through from the back of the paper.
 
-For books 2 and 3, four pages each were chosen for measuring before anyone looked at the result.
+- **Book 4**, digital design with FPGAs, was new as well: 11 pages with VHDL program code, circuits and screenshots.
+
+For books 2 and 3, four pages each were chosen for measuring before anyone looked at the result. Of book 4, all 11 pages were measured. It has almost no formulas, so it is not in the table: **77.7% of its words were found at first contact**. Program code was the main reason, because the program did not know it yet.
 
 | | Book 1 (used for development) | Book 2 (first contact) | Book 3 (first contact) |
 | :--- | :--- | :--- | :--- |
@@ -18,21 +20,26 @@ For books 2 and 3, four pages each were chosen for measuring before anyone looke
 | Words found in the document | 98.6% | 96.8% | 97.4% |
 | Pages that looked fine at a glance | not counted | about 29 of 44 | about 8 of 19 |
 
-**Expect results like those of books 2 and 3.** Typical problems were fingers read as formulas, diagrams turned into tables, and missing letters near the binding.
+**Expect results like those of books 2 and 3**, or worse if your book contains something the program has not seen, as book 4 did. Typical problems were fingers read as formulas, diagrams turned into tables, and missing letters near the binding.
 
 ## After the corrections
 
 Most of these problems have been fixed since. The table shows the same pages with the current version. Because the fixes were made with these pages in view, the numbers say little about the next book.
 
-| | Book 2 | Book 3 |
-| :--- | :--- | :--- |
-| Formulas exactly right | 37 of 42 | 43 of 49 |
-| Words found in the document | 97.8% | 99.3% |
+| | Book 2 | Book 3 | Book 4 |
+| :--- | :--- | :--- | :--- |
+| Formulas exactly right | 38 of 42 | 44 of 49 | not counted |
+| Words found in the document | 97.6% | 99.1% | 97.6% |
 
 In the 17 truth tables of book 2, all zeros and ones that list the cases are right. In two places where the book itself has a misprint, an empty box instead of a digit, the program wrote 0.
 
+Book 4 has 129 lines of program code on the measured pages. 100 of them are exactly as printed, including the spaces, and another 21 differ only in their spaces. A comparison of three listings side by side, printed as a table without rules, is not counted; it is kept as one piece of code. All eleven figures are kept as pictures.
+
 ## Known mistakes
 
+- Program code: an `if` was read as `Gf`, and `uyg83` as `uygs3`. An underscore in normal text gets lost: `ara_reg` became `ara reg`.
+- A publisher's logo beside the running head is read as a word.
+- Words at the edge of a page that bends into the binding are the first to be misread.
 - Text that wraps closely around a picture can end up in the wrong order.
 - Small indices in table cells are misread: `m₅` becomes `ms`, and `m₆` becomes `M6`.
 - Circled numbers become `©` or a dot.
