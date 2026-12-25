@@ -180,13 +180,16 @@ def render_page(index, path, label, args):
             if args.ocr:
                 photos = [np.asarray(image.convert("RGB")) for image in images]
                 # What the readers get to see. The page itself keeps its dark boxes.
-                colors = [without_next_page(without_dark_boxes(rgb)) for rgb in photos]
+                sheets = [without_dark_boxes(rgb) for rgb in photos]
+                colors = [without_next_page(rgb) for rgb in sheets]
+                beyond = [(sheet[::8, ::8] != rgb[::8, ::8]).any(axis=2) for sheet, rgb in zip(sheets, colors)]
                 codes = [()] * len(images)
                 if args.docx:
                     # Program code is read by itself, and gone before anybody takes it for formulas or a drawing.
                     codes = [read_code(find_code(view), rgb, args, layout[2]) if view else ()
                              for rgb, layout in zip(colors, layouts) for view in [reading_view(rgb)]]
-                    colors = [without_boxes(rgb, [block["box"] for block in found]) for rgb, found in zip(colors, codes)]
+                    colors, sheets = ([without_boxes(rgb, [block["box"] for block in found]) for rgb, found in zip(looks, codes)]
+                                      for looks in (colors, sheets))
                     if any(codes):
                         messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
                 if args.formulas:
@@ -198,17 +201,21 @@ def render_page(index, path, label, args):
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
                 if args.docx:
-                    views = [reading_view(rgb) for rgb in colors]
+                    # Tables and drawings are looked for with the next page in sight: painted over, the
+                    # shade of the fold would end before the rim and be a drawing itself. What is
+                    # found on that page goes afterwards.
+                    views = [reading_view(rgb) for rgb in sheets]
                     tables, drawings, frames = [], [[] for _ in images], [[] for _ in images]
                     for rgb, view, found, equations, layout, *sketches in zip(colors, views, words, formulas, layouts, drawings, frames):
                         # Only a page with something like a table needs to know this early.
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
                                                   lambda number, early=early: "b" in early()[number], *sketches) if view else ())
+                    tables = [[table for table in found if share_painted(table["box"], there) < 0.4] for found, there in zip(tables, beyond)]
                     titled = [[] for _ in images]
                     if args.figures:
                         for number, (view, found, equations, code) in enumerate(zip(views, words, formulas, codes)):
-                            whole = captioned_drawings(view, found, equations, tables[number], code) if view and found else []
+                            whole = captioned_drawings(view, found, equations, tables[number], code, beyond[number]) if view and found else []
                             # What was taken for a table or a drawing of its own in there is a piece of it.
                             tables[number] = [table for table in tables[number] if not any(share_within(table["box"], box) > 0.5 for box in whole)]
                             drawings[number][:] = [box for box in drawings[number] if not any(share_within(box, other) > 0.5 for other in whole)]
@@ -227,6 +234,7 @@ def render_page(index, path, label, args):
                 if args.figures:
                     figures = [find_figures(view, *page) if view else () for view, *page in zip(
                         views, photos, words, formulas, [[*table, *code] for table, code in zip(tables, codes)], drawings, frames, titled)]
+                    figures = [[figure for figure in found if share_painted(figure[0], there) < 0.4] for found, there in zip(figures, beyond)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 for number, found in enumerate(codes):

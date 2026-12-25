@@ -53,9 +53,10 @@ def line_runs(words, boxes, letter):
         yield runs
 
 
-def captioned_drawings(view, words, formulas=(), tables=(), codes=()):
+def captioned_drawings(view, words, formulas=(), tables=(), codes=(), beyond=None):
     """What stands between the text and the 'Figure 8.2.' under it is one drawing, however
-    many pieces it has: boxes in page fractions. A table with that title stays a table."""
+    many pieces it has: boxes in page fractions. A table with that title stays a table.
+    Nothing in it comes from `beyond` the fold, a mask of the page."""
     small, clean, letter, _ = view
     rows, columns = clean.shape
     boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
@@ -90,6 +91,16 @@ def captioned_drawings(view, words, formulas=(), tables=(), codes=()):
     paper = cv2.morphologyEx(cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA), cv2.MORPH_CLOSE, np.ones((window, window), np.uint8))
     paper = cv2.resize(cv2.blur(paper, (9, 9)), (columns, rows), interpolation=cv2.INTER_LINEAR)
     ink = ((clean < 170) | (gray < 0.55 * paper)).astype(np.uint8)
+    if beyond is not None and beyond.any():
+        # The shade beside the fold goes with it.
+        wide = np.ones((1, 2 * round(letter) + 1), np.uint8)
+        gone = cv2.dilate(cv2.resize(beyond.astype(np.uint8), (columns, rows), interpolation=cv2.INTER_NEAREST), wide)
+        ink[gone > 0] = 0
+        # What is left of it hangs on the cut.
+        count, labels = cv2.connectedComponents(ink, None, 8)
+        rim = labels[(cv2.dilate(gone, np.ones((1, 5), np.uint8)) > 0) & (ink > 0)]
+        shade = np.bincount(rim, minlength=count) > 2 * letter
+        ink[shade[labels]] = 0
     found = []
     for x0, y0, x1, y1 in captions:
         above = [box for box in texts if box[3] < y0 + 0.5 * letter and box[1] < y0 - 0.5 * letter and box[0] < x1 and box[2] > x0]
@@ -214,6 +225,7 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
             continue  # already among the words
         cv2.rectangle(prose, (int(x0 * columns) - 3, int(y0 * rows) - 3), (int(x1 * columns) + 3, int(y1 * rows) + 3), 1, -1)
 
+    text_x, text_y = (np.flatnonzero(prose.any(axis=axis)) for axis in (0, 1))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
     left, top, wide, tall, area = stats.T
     counted = np.maximum(area, 1)
@@ -278,6 +290,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 or covered[start].mean() > 0.6
                 or 1 - np.percentile(shade[inside], 5) < 0.5 * print_dark
                 or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
+                # Beside the text and higher than its first line: the corner of the page.
+                or len(text_x) and (x1 < text_x[0] or x0 > text_x[-1]) and y0 < text_y[0]
                 # A frame around sentences is a definition in a box, not a drawing.
                 or prose[y0:y1, x0:x1].mean() > 0.25):
             continue

@@ -999,6 +999,10 @@ class PaperExorcistTest(unittest.TestCase):
         clean = engine["without_next_page"](photo)
         self.assertGreater(clean[60:-60, 20:230].min(), 150)
         self.assertTrue((clean[:, 280:] == photo[:, 280:]).all())
+        # What is found over there is no table or drawing of this page.
+        painted, wide = (clean != photo).any(axis=2), photo.shape[1]
+        self.assertGreater(engine["share_painted"]((0, 0.1, 230 / wide, 0.9), painted), 0.4)
+        self.assertLess(engine["share_painted"]((200 / wide, 0.1, 0.9, 0.9), painted), 0.1)
         mirrored = engine["without_next_page"](np.ascontiguousarray(photo[:, ::-1]))
         self.assertGreater(mirrored[60:-60, -230:-20].min(), 150)
         # A shadow that falls across the lines is no fold.
@@ -1136,6 +1140,28 @@ class PaperExorcistTest(unittest.TestCase):
             del words[3 * len(text.split()):]
             line(3, title, 400, 660)
             self.assertEqual(engine["captioned_drawings"](view, words), [])
+
+    def test_the_corner_of_the_page_is_no_drawing(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        page = Image.new("RGB", (1240, 1100), "white")
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 30)
+        words = []
+        for row in range(8):
+            for i in range(6):
+                x, y = 400 + 100 * i, 300 + 50 * row
+                draw.text((x, y), "plain", fill="black", font=font)
+                words.append(("plain", x / 1240, y / 1100, 80 / 1240, 34 / 1100, ("1", "1", "1", str(row))))
+
+        def figures(top):
+            sheet = page.copy()
+            ImageDraw.Draw(sheet).line([(60, top + 260), (60, top), (260, top + 40), (300, top + 150)], fill=(60, 60, 60), width=9)
+            sheet = np.asarray(sheet)
+            return engine["find_figures"](engine["reading_view"](sheet), sheet, words)
+
+        self.assertEqual(len(figures(40)), 0)
+        self.assertEqual(len(figures(420)), 1)  # a drawing in the margin
 
     def test_a_sign_from_the_page_beside_it_is_no_line(self):
         engine = {"__name__": "engine"}

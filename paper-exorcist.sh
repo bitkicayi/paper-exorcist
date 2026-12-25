@@ -1410,6 +1410,13 @@ def without_next_page(rgb):
     return rgb
 
 
+def share_painted(box, painted):
+    """How much of a box, in page fractions, lies where the next page was painted over."""
+    rows, columns = painted.shape
+    part = painted[int(box[1] * rows):int(box[3] * rows) + 1, int(box[0] * columns):int(box[2] * columns) + 1]
+    return part.mean() if part.size else 0
+
+
 def detect_rotation(rgb, args):
     """Ask Tesseract OSD how far the page must turn clockwise to stand upright."""
     gray = scan_image(rgb)
@@ -3633,9 +3640,10 @@ def line_runs(words, boxes, letter):
         yield runs
 
 
-def captioned_drawings(view, words, formulas=(), tables=(), codes=()):
+def captioned_drawings(view, words, formulas=(), tables=(), codes=(), beyond=None):
     """What stands between the text and the 'Figure 8.2.' under it is one drawing, however
-    many pieces it has: boxes in page fractions. A table with that title stays a table."""
+    many pieces it has: boxes in page fractions. A table with that title stays a table.
+    Nothing in it comes from `beyond` the fold, a mask of the page."""
     small, clean, letter, _ = view
     rows, columns = clean.shape
     boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
@@ -3670,6 +3678,16 @@ def captioned_drawings(view, words, formulas=(), tables=(), codes=()):
     paper = cv2.morphologyEx(cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA), cv2.MORPH_CLOSE, np.ones((window, window), np.uint8))
     paper = cv2.resize(cv2.blur(paper, (9, 9)), (columns, rows), interpolation=cv2.INTER_LINEAR)
     ink = ((clean < 170) | (gray < 0.55 * paper)).astype(np.uint8)
+    if beyond is not None and beyond.any():
+        # The shade beside the fold goes with it.
+        wide = np.ones((1, 2 * round(letter) + 1), np.uint8)
+        gone = cv2.dilate(cv2.resize(beyond.astype(np.uint8), (columns, rows), interpolation=cv2.INTER_NEAREST), wide)
+        ink[gone > 0] = 0
+        # What is left of it hangs on the cut.
+        count, labels = cv2.connectedComponents(ink, None, 8)
+        rim = labels[(cv2.dilate(gone, np.ones((1, 5), np.uint8)) > 0) & (ink > 0)]
+        shade = np.bincount(rim, minlength=count) > 2 * letter
+        ink[shade[labels]] = 0
     found = []
     for x0, y0, x1, y1 in captions:
         above = [box for box in texts if box[3] < y0 + 0.5 * letter and box[1] < y0 - 0.5 * letter and box[0] < x1 and box[2] > x0]
@@ -3794,6 +3812,7 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
             continue  # already among the words
         cv2.rectangle(prose, (int(x0 * columns) - 3, int(y0 * rows) - 3), (int(x1 * columns) + 3, int(y1 * rows) + 3), 1, -1)
 
+    text_x, text_y = (np.flatnonzero(prose.any(axis=axis)) for axis in (0, 1))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
     left, top, wide, tall, area = stats.T
     counted = np.maximum(area, 1)
@@ -3858,6 +3877,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 or covered[start].mean() > 0.6
                 or 1 - np.percentile(shade[inside], 5) < 0.5 * print_dark
                 or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
+                # Beside the text and higher than its first line: the corner of the page.
+                or len(text_x) and (x1 < text_x[0] or x0 > text_x[-1]) and y0 < text_y[0]
                 # A frame around sentences is a definition in a box, not a drawing.
                 or prose[y0:y1, x0:x1].mean() > 0.25):
             continue
@@ -4165,13 +4186,16 @@ def render_page(index, path, label, args):
             if args.ocr:
                 photos = [np.asarray(image.convert("RGB")) for image in images]
                 # What the readers get to see. The page itself keeps its dark boxes.
-                colors = [without_next_page(without_dark_boxes(rgb)) for rgb in photos]
+                sheets = [without_dark_boxes(rgb) for rgb in photos]
+                colors = [without_next_page(rgb) for rgb in sheets]
+                beyond = [(sheet[::8, ::8] != rgb[::8, ::8]).any(axis=2) for sheet, rgb in zip(sheets, colors)]
                 codes = [()] * len(images)
                 if args.docx:
                     # Program code is read by itself, and gone before anybody takes it for formulas or a drawing.
                     codes = [read_code(find_code(view), rgb, args, layout[2]) if view else ()
                              for rgb, layout in zip(colors, layouts) for view in [reading_view(rgb)]]
-                    colors = [without_boxes(rgb, [block["box"] for block in found]) for rgb, found in zip(colors, codes)]
+                    colors, sheets = ([without_boxes(rgb, [block["box"] for block in found]) for rgb, found in zip(looks, codes)]
+                                      for looks in (colors, sheets))
                     if any(codes):
                         messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
                 if args.formulas:
@@ -4183,17 +4207,21 @@ def render_page(index, path, label, args):
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
                 if args.docx:
-                    views = [reading_view(rgb) for rgb in colors]
+                    # Tables and drawings are looked for with the next page in sight: painted over, the
+                    # shade of the fold would end before the rim and be a drawing itself. What is
+                    # found on that page goes afterwards.
+                    views = [reading_view(rgb) for rgb in sheets]
                     tables, drawings, frames = [], [[] for _ in images], [[] for _ in images]
                     for rgb, view, found, equations, layout, *sketches in zip(colors, views, words, formulas, layouts, drawings, frames):
                         # Only a page with something like a table needs to know this early.
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
                                                   lambda number, early=early: "b" in early()[number], *sketches) if view else ())
+                    tables = [[table for table in found if share_painted(table["box"], there) < 0.4] for found, there in zip(tables, beyond)]
                     titled = [[] for _ in images]
                     if args.figures:
                         for number, (view, found, equations, code) in enumerate(zip(views, words, formulas, codes)):
-                            whole = captioned_drawings(view, found, equations, tables[number], code) if view and found else []
+                            whole = captioned_drawings(view, found, equations, tables[number], code, beyond[number]) if view and found else []
                             # What was taken for a table or a drawing of its own in there is a piece of it.
                             tables[number] = [table for table in tables[number] if not any(share_within(table["box"], box) > 0.5 for box in whole)]
                             drawings[number][:] = [box for box in drawings[number] if not any(share_within(box, other) > 0.5 for other in whole)]
@@ -4212,6 +4240,7 @@ def render_page(index, path, label, args):
                 if args.figures:
                     figures = [find_figures(view, *page) if view else () for view, *page in zip(
                         views, photos, words, formulas, [[*table, *code] for table, code in zip(tables, codes)], drawings, frames, titled)]
+                    figures = [[figure for figure in found if share_painted(figure[0], there) < 0.4] for found, there in zip(figures, beyond)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 for number, found in enumerate(codes):

@@ -38,6 +38,8 @@ Book 4 has 129 lines of program code on the measured pages. 100 of them are exac
 ## Known mistakes
 
 - Program code: an `if` was read as `Gf`, and `uyg83` as `uygs3`. An underscore in normal text gets lost: `ara_reg` became `ara reg`.
+- A small drawing can be lost when it is read as a word. In book 2, this happened to one logic gate.
+- A running head that bends with the page can come out as a small picture. This happened on three of the 19 pages of book 3.
 - A publisher's logo beside the running head is read as a word.
 - Words at the edge of a page that bends into the binding are the first to be misread.
 - Text that wraps closely around a picture can end up in the wrong order.

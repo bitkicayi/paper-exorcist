@@ -176,6 +176,13 @@ def without_next_page(rgb):
     return rgb
 
 
+def share_painted(box, painted):
+    """How much of a box, in page fractions, lies where the next page was painted over."""
+    rows, columns = painted.shape
+    part = painted[int(box[1] * rows):int(box[3] * rows) + 1, int(box[0] * columns):int(box[2] * columns) + 1]
+    return part.mean() if part.size else 0
+
+
 def detect_rotation(rgb, args):
     """Ask Tesseract OSD how far the page must turn clockwise to stand upright."""
     gray = scan_image(rgb)
