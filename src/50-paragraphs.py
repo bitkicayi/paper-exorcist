@@ -361,6 +361,32 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
     return result
 
 
+def take_titles(lines, figures, size, body):
+    """The title of a picture that stands beside text shares its row with a line of that
+    text. Takes the titles out of the lines; returns [(figure number, words)]."""
+    titles = []
+    for number, (box, *_) in enumerate(figures):
+        x0, y0, x1, y1 = (side * full for side, full in zip(box, (*size, *size)))
+        for before in (True, False):
+            def beside(words):
+                return words[-1]["x1"] <= x0 + body if before else words[0]["x0"] >= x1 - body
+            if sum(y0 < line["mid"] < y1 and beside(line["words"]) for line in lines) < 2:
+                continue
+            for line in lines:
+                if not y0 - 2.6 * body < line["mid"] < y0 + 0.3 * body:
+                    continue
+                words = line["words"]
+                cut = max(range(1, len(words)), key=lambda i: words[i]["x0"] - words[i - 1]["x1"], default=0)
+                for place in [cut] if cut else []:
+                    text, title = (words[:place], words[place:]) if before else (words[place:], words[:place])
+                    if (words[place]["x0"] - words[place - 1]["x1"] > 0.8 * body and beside(text) and len(title) <= 8
+                            and title[0]["x0"] > x0 - 1.5 * body and title[-1]["x1"] < x1 + 1.5 * body):
+                        line["words"] = text
+                        line.update(measure_line(line))
+                        titles.append((number, title))
+    return titles
+
+
 def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
     every_word = words
@@ -370,9 +396,23 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     words = [words[i] for i in numbers]
     styles = [style for i, style in enumerate(styles) if i not in inside]
 
+    picture_titles = []
+
+    def title_paragraphs(text_left, text_right):
+        for number, found in picture_titles:
+            x0, y0, x1, _ = figures[number][0]
+            middle = ((x0 + x1) / 2 * size[0] - text_left) / (text_right - text_left)
+            text = " ".join(word["text"] for word in found)
+            yield y0 * size[1] - 1, {
+                "text": text, "heading": 0, "formulas": formulas, "align": None if middle < 0.35 else "right" if middle > 0.7 else "center",
+                "left": 0, "first": 0, "before": 6, "tabs": [], "styles": style_spans(text, found),
+                "doubts": style_spans(text, found, "doubt"), "hints": style_spans(text, found, "hint"),
+                "colors": style_spans(text, found, "color"), "box": word_box(found, size),
+                "words": list(dict.fromkeys(numbers[word["index"]] for word in found))}
+
     def blocks(text_left, text_right):
         return sorted(picture_paragraphs(figures, size, text_left, text_right, every_word)
-                      + table_paragraphs(tables, size, text_left, text_right, formulas), key=lambda block: block[0])
+                      + list(title_paragraphs(text_left, text_right)) + table_paragraphs(tables, size, text_left, text_right, formulas), key=lambda block: block[0])
 
     if not words:
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
@@ -410,6 +450,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     rows = sorted(line["mid"] for line in lines)
     steps = [b - a for a, b in zip(rows, rows[1:]) if 0.7 * body < b - a < 2.5 * body]
     running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body)
+    picture_titles += take_titles(lines, figures, size, body)
     tab_gap = max(2.5 * body, 0.04 * size[0])
 
     def core_right(line):
@@ -519,10 +560,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     for line in lines:
         line["right"] = text_right
         for (x0, y0, _, y1), *_ in figures:
-            if y0 * size[1] < line["mid"] < y1 * size[1] and line["x1"] <= x0 * size[0]:
-                line["right"] = min(line["right"], max(
-                    other["x1"] for other in lines
-                    if y0 * size[1] < other["mid"] < y1 * size[1] and other["x1"] <= x0 * size[0]))
+            ends = [other["x1"] for other in lines
+                    if y0 * size[1] < other["mid"] < y1 * size[1] and other["x1"] <= x0 * size[0]]
+            # The picture keeps its distance from the line above it, too.
+            if line["x1"] <= x0 * size[0] and (ends and y0 * size[1] < line["mid"] < y1 * size[1] or len(ends) > 1 and (
+                    0 < y0 * size[1] - line["mid"] < 1.7 * pitch and line["x1"] > max(ends) - 1.5 * body)):
+                line["right"] = min(line["right"], max(ends))
 
     paragraphs = []
     previous = None
@@ -613,7 +656,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         if (previous is not None and simple and previous["simple"] and not label
                 and previous["last_x1"] >= previous["right"] - 2.5 * body
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
-                and abs(x0 - previous["continuation"]) <= 0.8 * body):
+                and abs(x0 - previous["continuation"]) <= 0.8 * body
+                # '5.5 ...' after '5.4 ...' is the next exercise.
+                and not all(re.match(r"\d{1,2}\.\d{1,2}\W", start) for start in (previous["text"], text))):
             joined = previous["text"]
             if re.search(r"\w-$", joined) and re.match(r"[a-zçğıöşü]", text):
                 previous["text"] = joined[:-1] + text

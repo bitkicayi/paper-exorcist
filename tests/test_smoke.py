@@ -761,6 +761,44 @@ class PaperExorcistTest(unittest.TestCase):
         engine["mend_counting"](column, formulas, 400, 100)
         self.assertEqual(formulas, [])
 
+    def test_white_on_dark_is_turned_for_the_readers(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        page = make_page(["", "", "Prose goes on under the box, line after line,", "until there is enough of it to tell",
+                          "how tall a letter is on this page."] + ["More of it, and more of it again."] * 6, size=(1240, 900))
+        plain = np.asarray(page.convert("RGB"))
+        self.assertIs(engine["without_dark_boxes"](plain), plain)
+        draw = ImageDraw.Draw(page)
+        draw.rectangle((90, 80, 420, 140), fill=(50, 50, 60))
+        draw.text((110, 88), "Theorem 5.18", fill="white", font=ImageFont.truetype(FONT, 34))
+        # A dark picture has nothing to say.
+        draw.rectangle((700, 80, 1000, 140), fill=(50, 50, 60))
+        boxed = np.asarray(page.convert("RGB"))
+        turned = engine["without_dark_boxes"](boxed)
+        self.assertGreater(turned[80:140, 90:420].mean(), 180)
+        self.assertLess(turned[80:140, 90:420].min(), 90)
+        self.assertTrue((turned[:, 600:] == boxed[:, 600:]).all())
+        self.assertTrue((turned[180:] == boxed[180:]).all())
+
+    def test_a_title_beside_text_goes_to_its_picture(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def line(y, *words):
+            return engine["measure_line"]({"words": [{"text": text, "x0": x0, "x1": x1, "y0": y, "y1": y + 20} for text, x0, x1 in words]})
+
+        prose = [("prose", 50, 200), ("goes", 210, 300), ("on", 310, 400)]
+        lines = [line(100, *prose, ("Set", 520, 570), ("A", 580, 595)), *(line(140 + 40 * i, *prose) for i in range(4))]
+        figures = [((0.5, 0.13, 0.7, 0.3), None)]
+        titles = engine["take_titles"](lines, figures, (1000, 1000), 20)
+        self.assertEqual([(number, [word["text"] for word in words]) for number, words in titles], [(0, ["Set", "A"])])
+        self.assertEqual([word["text"] for word in lines[0]["words"]], ["prose", "goes", "on"])
+        self.assertEqual(lines[0]["x1"], 400)
+        # No text beside the picture, no title taken out of a line.
+        lines = [line(100, *prose, ("Set", 520, 570))]
+        self.assertEqual(engine["take_titles"](lines, figures, (1000, 1000), 20), [])
+
     def test_ones_in_formulas_are_not_ells(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

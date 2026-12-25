@@ -1221,6 +1221,59 @@ def even_ink(rgb, letter):
     return np.clip((gray / paper - ink) / (0.94 - ink) * 255, 0, 255).astype(np.uint8)
 
 
+def without_dark_boxes(rgb):
+    """The page with 'Theorem 5.18', white in a dark box, turned into dark on white.
+    Readers take such a box for a smudge. Returns the page itself where there is none."""
+    letter = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    if not letter:
+        return rgb
+    scale = min(1.0, 12 / letter)
+    small = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter *= scale
+    around = int(9 * letter) | 1
+    paper = cv2.GaussianBlur(cv2.morphologyEx(small, cv2.MORPH_CLOSE, np.ones((around, around), np.uint8)), (around, around), 0)
+    dark = (small < 0.62 * paper).astype(np.uint8)
+    # The strokes of the letters close, the letters of ordinary print stay apart from it.
+    reach = max(3, round(0.6 * letter)) | 1
+    thick = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((max(2, round(0.25 * letter)),) * 2, np.uint8))
+    solid = cv2.morphologyEx(thick, cv2.MORPH_CLOSE, np.ones((reach, reach), np.uint8))
+    result = rgb
+    for x, y, wide, tall, area in cv2.connectedComponentsWithStats(solid, 8)[2][1:].tolist():
+        if not 1.3 * letter < tall < 5 * letter or wide < max(2.5 * letter, 1.2 * tall) or area < 0.85 * wide * tall:
+            continue
+        # Big bold letters grow together as well, but not along the edge.
+        rim = dark[y:y + tall, x:x + wide].astype(bool)
+        inset = max(1, tall // 10)
+        if min(rim[inset].mean(), rim[-1 - inset].mean(), rim[:, inset].mean(), rim[:, -1 - inset].mean()) < 0.75:
+            continue
+        if x < letter or y < letter or x + wide > small.shape[1] - letter or y + tall > small.shape[0] - letter:
+            continue
+        inside = small[y:y + tall, x:x + wide]
+        ground = float(np.percentile(inside, 30))
+        light = inside > ground + 0.4 * (float(paper[y + tall // 2, x + wide // 2]) - ground)
+        # Letters: several light shapes that touch no side of the box.
+        inner = light[max(1, tall // 12):-max(1, tall // 12), max(1, tall // 12):-max(1, tall // 12)]
+        shapes = cv2.connectedComponentsWithStats(inner.astype(np.uint8), 8)[2][1:]
+        letters = (shapes[:, 3] > 0.35 * letter) & (shapes[:, 3] < 0.9 * tall) & (shapes[:, 2] < 3 * letter)
+        if letters.sum() < 3 or not 0.04 < inner.mean() < 0.5:
+            continue
+        if result is rgb:
+            result = rgb.copy()
+        rim = 0.15 * letter
+        x0, y0 = (max(0, int((side - rim) / scale)) for side in (x, y))
+        x1, y1 = math.ceil((x + wide + rim) / scale), math.ceil((y + tall + rim) / scale)
+        box = result[y0:y1, x0:x1].astype(np.float32)
+        white = np.array(rgb[max(0, y0 - round(letter / scale)):y0, x0:x1].reshape(-1, 3).max(axis=0), np.float32)
+        low, high = np.percentile(box, (30, 99), axis=(0, 1))
+        turned = white * (1 - 0.85 * np.clip((box - low) / np.maximum(high - low, 1) * 1.25 - 0.25, 0, 1))
+        # What is left of the paper around the box would turn into a frame.
+        edge = max(1, round(0.3 * letter / scale))
+        for side in (np.s_[:edge], np.s_[-edge:], np.s_[:, :edge], np.s_[:, -edge:]):
+            turned[side] = white
+        result[y0:y1, x0:x1] = np.clip(turned, 0, 255).astype(np.uint8)
+    return result
+
+
 def detect_rotation(rgb, args):
     """Ask Tesseract OSD how far the page must turn clockwise to stand upright."""
     gray = scan_image(rgb)
@@ -3207,16 +3260,18 @@ def render_page(index, path, label, args):
             tables = [()] * len(images)
             styles = [()] * len(images)
             if args.ocr:
+                photos = [np.asarray(image.convert("RGB")) for image in images]
+                # What the readers get to see. The page itself keeps its dark boxes.
+                colors = [without_dark_boxes(rgb) for rgb in photos]
                 if args.formulas:
-                    formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
-                words, doubts = zip(*(recognize_words(image, args, layout[2], found)
-                                      for image, layout, found in zip(images, layouts, formulas)))
+                    formulas = [page_formulas(rgb, args) for rgb in colors]
+                words, doubts = zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)
+                                      for image, photo, rgb, layout, found in zip(images, photos, colors, layouts, formulas)))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
                 if args.docx:
-                    colors = [np.asarray(image.convert("RGB")) for image in images]
                     views = [reading_view(rgb) for rgb in colors]
                     tables, drawings, frames = [], [[] for _ in images], [[] for _ in images]
                     for rgb, view, found, equations, layout, *sketches in zip(colors, views, words, formulas, layouts, drawings, frames):
@@ -3236,7 +3291,7 @@ def render_page(index, path, label, args):
                                for number, (style, doubt, ink) in enumerate(zip(*page))]
                               for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
-                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables, drawings, frames)]
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, photos, words, formulas, tables, drawings, frames)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 read = [confidence for found in formulas for *_, confidence in found]
@@ -3760,6 +3815,32 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
     return result
 
 
+def take_titles(lines, figures, size, body):
+    """The title of a picture that stands beside text shares its row with a line of that
+    text. Takes the titles out of the lines; returns [(figure number, words)]."""
+    titles = []
+    for number, (box, *_) in enumerate(figures):
+        x0, y0, x1, y1 = (side * full for side, full in zip(box, (*size, *size)))
+        for before in (True, False):
+            def beside(words):
+                return words[-1]["x1"] <= x0 + body if before else words[0]["x0"] >= x1 - body
+            if sum(y0 < line["mid"] < y1 and beside(line["words"]) for line in lines) < 2:
+                continue
+            for line in lines:
+                if not y0 - 2.6 * body < line["mid"] < y0 + 0.3 * body:
+                    continue
+                words = line["words"]
+                cut = max(range(1, len(words)), key=lambda i: words[i]["x0"] - words[i - 1]["x1"], default=0)
+                for place in [cut] if cut else []:
+                    text, title = (words[:place], words[place:]) if before else (words[place:], words[:place])
+                    if (words[place]["x0"] - words[place - 1]["x1"] > 0.8 * body and beside(text) and len(title) <= 8
+                            and title[0]["x0"] > x0 - 1.5 * body and title[-1]["x1"] < x1 + 1.5 * body):
+                        line["words"] = text
+                        line.update(measure_line(line))
+                        titles.append((number, title))
+    return titles
+
+
 def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
     every_word = words
@@ -3769,9 +3850,23 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     words = [words[i] for i in numbers]
     styles = [style for i, style in enumerate(styles) if i not in inside]
 
+    picture_titles = []
+
+    def title_paragraphs(text_left, text_right):
+        for number, found in picture_titles:
+            x0, y0, x1, _ = figures[number][0]
+            middle = ((x0 + x1) / 2 * size[0] - text_left) / (text_right - text_left)
+            text = " ".join(word["text"] for word in found)
+            yield y0 * size[1] - 1, {
+                "text": text, "heading": 0, "formulas": formulas, "align": None if middle < 0.35 else "right" if middle > 0.7 else "center",
+                "left": 0, "first": 0, "before": 6, "tabs": [], "styles": style_spans(text, found),
+                "doubts": style_spans(text, found, "doubt"), "hints": style_spans(text, found, "hint"),
+                "colors": style_spans(text, found, "color"), "box": word_box(found, size),
+                "words": list(dict.fromkeys(numbers[word["index"]] for word in found))}
+
     def blocks(text_left, text_right):
         return sorted(picture_paragraphs(figures, size, text_left, text_right, every_word)
-                      + table_paragraphs(tables, size, text_left, text_right, formulas), key=lambda block: block[0])
+                      + list(title_paragraphs(text_left, text_right)) + table_paragraphs(tables, size, text_left, text_right, formulas), key=lambda block: block[0])
 
     if not words:
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
@@ -3809,6 +3904,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     rows = sorted(line["mid"] for line in lines)
     steps = [b - a for a, b in zip(rows, rows[1:]) if 0.7 * body < b - a < 2.5 * body]
     running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body)
+    picture_titles += take_titles(lines, figures, size, body)
     tab_gap = max(2.5 * body, 0.04 * size[0])
 
     def core_right(line):
@@ -3918,10 +4014,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     for line in lines:
         line["right"] = text_right
         for (x0, y0, _, y1), *_ in figures:
-            if y0 * size[1] < line["mid"] < y1 * size[1] and line["x1"] <= x0 * size[0]:
-                line["right"] = min(line["right"], max(
-                    other["x1"] for other in lines
-                    if y0 * size[1] < other["mid"] < y1 * size[1] and other["x1"] <= x0 * size[0]))
+            ends = [other["x1"] for other in lines
+                    if y0 * size[1] < other["mid"] < y1 * size[1] and other["x1"] <= x0 * size[0]]
+            # The picture keeps its distance from the line above it, too.
+            if line["x1"] <= x0 * size[0] and (ends and y0 * size[1] < line["mid"] < y1 * size[1] or len(ends) > 1 and (
+                    0 < y0 * size[1] - line["mid"] < 1.7 * pitch and line["x1"] > max(ends) - 1.5 * body)):
+                line["right"] = min(line["right"], max(ends))
 
     paragraphs = []
     previous = None
@@ -4012,7 +4110,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         if (previous is not None and simple and previous["simple"] and not label
                 and previous["last_x1"] >= previous["right"] - 2.5 * body
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
-                and abs(x0 - previous["continuation"]) <= 0.8 * body):
+                and abs(x0 - previous["continuation"]) <= 0.8 * body
+                # '5.5 ...' after '5.4 ...' is the next exercise.
+                and not all(re.match(r"\d{1,2}\.\d{1,2}\W", start) for start in (previous["text"], text))):
             joined = previous["text"]
             if re.search(r"\w-$", joined) and re.match(r"[a-zçğıöşü]", text):
                 previous["text"] = joined[:-1] + text

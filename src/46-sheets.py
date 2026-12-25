@@ -171,16 +171,18 @@ def render_page(index, path, label, args):
             tables = [()] * len(images)
             styles = [()] * len(images)
             if args.ocr:
+                photos = [np.asarray(image.convert("RGB")) for image in images]
+                # What the readers get to see. The page itself keeps its dark boxes.
+                colors = [without_dark_boxes(rgb) for rgb in photos]
                 if args.formulas:
-                    formulas = [page_formulas(np.asarray(image.convert("RGB")), args) for image in images]
-                words, doubts = zip(*(recognize_words(image, args, layout[2], found)
-                                      for image, layout, found in zip(images, layouts, formulas)))
+                    formulas = [page_formulas(rgb, args) for rgb in colors]
+                words, doubts = zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)
+                                      for image, photo, rgb, layout, found in zip(images, photos, colors, layouts, formulas)))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
                                 else say("Warning: OCR found no readable text on this page."))
                 if args.docx:
-                    colors = [np.asarray(image.convert("RGB")) for image in images]
                     views = [reading_view(rgb) for rgb in colors]
                     tables, drawings, frames = [], [[] for _ in images], [[] for _ in images]
                     for rgb, view, found, equations, layout, *sketches in zip(colors, views, words, formulas, layouts, drawings, frames):
@@ -200,7 +202,7 @@ def render_page(index, path, label, args):
                                for number, (style, doubt, ink) in enumerate(zip(*page))]
                               for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
-                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, colors, words, formulas, tables, drawings, frames)]
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, photos, words, formulas, tables, drawings, frames)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 read = [confidence for found in formulas for *_, confidence in found]

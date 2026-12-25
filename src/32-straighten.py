@@ -30,6 +30,59 @@ def even_ink(rgb, letter):
     return np.clip((gray / paper - ink) / (0.94 - ink) * 255, 0, 255).astype(np.uint8)
 
 
+def without_dark_boxes(rgb):
+    """The page with 'Theorem 5.18', white in a dark box, turned into dark on white.
+    Readers take such a box for a smudge. Returns the page itself where there is none."""
+    letter = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    if not letter:
+        return rgb
+    scale = min(1.0, 12 / letter)
+    small = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter *= scale
+    around = int(9 * letter) | 1
+    paper = cv2.GaussianBlur(cv2.morphologyEx(small, cv2.MORPH_CLOSE, np.ones((around, around), np.uint8)), (around, around), 0)
+    dark = (small < 0.62 * paper).astype(np.uint8)
+    # The strokes of the letters close, the letters of ordinary print stay apart from it.
+    reach = max(3, round(0.6 * letter)) | 1
+    thick = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((max(2, round(0.25 * letter)),) * 2, np.uint8))
+    solid = cv2.morphologyEx(thick, cv2.MORPH_CLOSE, np.ones((reach, reach), np.uint8))
+    result = rgb
+    for x, y, wide, tall, area in cv2.connectedComponentsWithStats(solid, 8)[2][1:].tolist():
+        if not 1.3 * letter < tall < 5 * letter or wide < max(2.5 * letter, 1.2 * tall) or area < 0.85 * wide * tall:
+            continue
+        # Big bold letters grow together as well, but not along the edge.
+        rim = dark[y:y + tall, x:x + wide].astype(bool)
+        inset = max(1, tall // 10)
+        if min(rim[inset].mean(), rim[-1 - inset].mean(), rim[:, inset].mean(), rim[:, -1 - inset].mean()) < 0.75:
+            continue
+        if x < letter or y < letter or x + wide > small.shape[1] - letter or y + tall > small.shape[0] - letter:
+            continue
+        inside = small[y:y + tall, x:x + wide]
+        ground = float(np.percentile(inside, 30))
+        light = inside > ground + 0.4 * (float(paper[y + tall // 2, x + wide // 2]) - ground)
+        # Letters: several light shapes that touch no side of the box.
+        inner = light[max(1, tall // 12):-max(1, tall // 12), max(1, tall // 12):-max(1, tall // 12)]
+        shapes = cv2.connectedComponentsWithStats(inner.astype(np.uint8), 8)[2][1:]
+        letters = (shapes[:, 3] > 0.35 * letter) & (shapes[:, 3] < 0.9 * tall) & (shapes[:, 2] < 3 * letter)
+        if letters.sum() < 3 or not 0.04 < inner.mean() < 0.5:
+            continue
+        if result is rgb:
+            result = rgb.copy()
+        rim = 0.15 * letter
+        x0, y0 = (max(0, int((side - rim) / scale)) for side in (x, y))
+        x1, y1 = math.ceil((x + wide + rim) / scale), math.ceil((y + tall + rim) / scale)
+        box = result[y0:y1, x0:x1].astype(np.float32)
+        white = np.array(rgb[max(0, y0 - round(letter / scale)):y0, x0:x1].reshape(-1, 3).max(axis=0), np.float32)
+        low, high = np.percentile(box, (30, 99), axis=(0, 1))
+        turned = white * (1 - 0.85 * np.clip((box - low) / np.maximum(high - low, 1) * 1.25 - 0.25, 0, 1))
+        # What is left of the paper around the box would turn into a frame.
+        edge = max(1, round(0.3 * letter / scale))
+        for side in (np.s_[:edge], np.s_[-edge:], np.s_[:, :edge], np.s_[:, -edge:]):
+            turned[side] = white
+        result[y0:y1, x0:x1] = np.clip(turned, 0, 255).astype(np.uint8)
+    return result
+
+
 def detect_rotation(rgb, args):
     """Ask Tesseract OSD how far the page must turn clockwise to stand upright."""
     gray = scan_image(rgb)
