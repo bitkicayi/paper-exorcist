@@ -100,8 +100,10 @@ def corrected(paragraphs, fixes):
 
     A correction knows what it corrects by its text. Should a later reading differ a
     little, the most similar paragraph gets it. Each paragraph and cell learns its
-    "source", and "fixed" when a person has seen it.
+    "source", and "fixed" when a person has seen it. A correction with an "order" says
+    how the paragraphs, tables and pictures follow each other.
     """
+    orders, fixes = [fix for fix in fixes if "order" in fix], [fix for fix in fixes if "order" not in fix]
     spots = []
     for number, paragraph in enumerate(paragraphs):
         if "table" in paragraph:
@@ -113,6 +115,12 @@ def corrected(paragraphs, fixes):
             spots += [(number, picture, i, "![]") for i, picture in enumerate(paragraph["pictures"])]
         else:
             spots.append((number, None, 0, written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
+    # What each paragraph, table or picture is known by when it moves.
+    keys = {}
+    for place, (number, _, _, source) in enumerate(spots):
+        if "zone" not in paragraphs[number]:
+            place, known = keys.get(number, (place, ""))
+            keys[number] = place, f"{known}\t{source}" if known else source
     chosen, lost = {}, []
     for exact in (True, False):
         rest, lost = (fixes if exact else lost), []
@@ -160,7 +168,41 @@ def corrected(paragraphs, fixes):
                                            colors=moved_spans(paragraph["text"], text, paragraph.get("colors", ()))))
         for part in result[number]:
             part["spot"] = (place, source, now)
-    return [paragraph for number in sorted(result) for paragraph in result[number]], lost
+    for number, key in keys.items():
+        for part in result[number]:
+            part["key"] = key
+    sequence = sorted(result)
+    for fix in orders:
+        moved = in_order(keys, fix["order"])
+        if moved is None:
+            lost.append(fix)
+        else:
+            # Heads and what nobody can move keep their places.
+            free = iter(moved)
+            sequence = [next(free) if number in keys else number for number in sequence]
+    return [paragraph for number in sequence for paragraph in result[number]], lost
+
+
+def in_order(keys, order):
+    """The numbers of the paragraphs as a person arranged them. What a later reading
+    brought along stays behind the one it follows. None if too little is left of it all."""
+    found, free = [], dict(keys)
+    for place, was in order:
+        same = [number for number, key in free.items() if key[1] == was]
+        number = min(same, key=lambda number: abs(free[number][0] - place), default=None)
+        if number is None and len(was) >= 12:
+            alike, number = max(((difflib.SequenceMatcher(None, was, key[1], autojunk=False).ratio(), number)
+                                 for number, key in free.items()), default=(0, None))
+            number = number if alike > 0.8 else None
+        if number is not None:
+            found.append(number)
+            del free[number]
+    if len(found) < 0.5 * len(order):
+        return None
+    for number in sorted(free):
+        before = max((other for other in found if other < number), default=None)
+        found.insert(found.index(before) + 1 if before is not None else 0, number)
+    return found
 
 
 def is_removed(spot):

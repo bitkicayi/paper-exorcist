@@ -18,6 +18,9 @@ main{display:grid;grid-template-columns:1fr 1fr;min-height:0}
 #zoom{position:sticky;top:8px;left:8px;z-index:2;display:flex;gap:4px;width:max-content;height:0}#zoom button{background:var(--paper);height:32px;width:36px;padding:0}
 #text::after{content:"";display:block;height:55vh}#text{padding:18px clamp(12px,3vw,44px) 0;background:var(--paper);font:17px/1.5 "Liberation Serif","Times New Roman",serif}
 .p{position:relative;white-space:pre-wrap;tab-size:5;padding:3px 10px;margin:0 -10px 6px;border-radius:6px;border-left:3px solid transparent;cursor:text;overflow-wrap:anywhere}
+.block{position:relative}.grip{position:absolute;z-index:1;left:-30px;top:3px;padding:0 3px;border-color:transparent;color:var(--quiet);cursor:grab;opacity:0;font:16px/1.4 system-ui,sans-serif}
+.block:hover>.grip,.grip:focus-visible{opacity:1}.block.above::before,.block.below::after{content:"";position:absolute;left:-10px;right:-10px;height:3px;background:var(--act);border-radius:2px}
+.block.above::before{top:-5px}.block.below::after{bottom:-2px}.block.lifted{opacity:.4}@media (hover:none){.grip{opacity:.6}}
 .p:hover,.p.on{background:var(--spot)}.p.fixed{border-left-color:var(--done)}.p.gone{color:var(--quiet);font-style:italic}
 .h1{font-size:1.5em;font-weight:700}.h2{font-size:1.25em;font-weight:700}.h3{font-weight:700}.zone{color:var(--quiet);font-size:.9em}.center{text-align:center}.right{text-align:right}
 mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.on{outline:2px solid var(--act)}
@@ -69,14 +72,25 @@ function edit(p){if(open)open();light(p,true);const box=document.createElement("
  box.className="edit";area.defaultValue=old;area.rows=Math.min(14,2+Math.ceil(old.length/60)+old.split("\n").length-1);
  const add=(name,does,main)=>{const b=document.createElement("button");b.textContent=name;b.onclick=does;if(main)b.className="main";row.append(b)};
  const shut=()=>{box.replaceWith(p);open=null},keep=()=>save(p,area.value);
- add(W.save,keep,1);add(W.cancel,shut);if(p.matches("#body>.p")&&!p.classList.contains("zone")&&p.previousElementSibling)add(W.join,async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});show(await ask("join",{sheet:at,place:+p.dataset.place,was:p.dataset.was}));text.scrollTop=y;pages()});if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
+ add(W.save,keep,1);add(W.cancel,shut);if(p.matches(".block>.p")&&!p.classList.contains("zone")&&p.parentNode.previousElementSibling)add(W.join,async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});show(await ask("join",{sheet:at,place:+p.dataset.place,was:p.dataset.was}));text.scrollTop=y;pages()});if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
  const hint=document.createElement("small");hint.textContent=W.hint;row.append(hint);box.append(area,row);p.replaceWith(box);area.focus();open=()=>area.value===old?shut():keep();
  area.onkeydown=e=>{if(e.key=="Escape"){e.stopPropagation();shut()}if(e.key=="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();keep()}}}
+async function move(item,before){if(open)return tell(W.first);const y=text.scrollTop;show(await ask("move",{sheet:at,item,before}));text.scrollTop=y;const b=page.querySelector(`[data-item="${item}"]`);
+ if(b){b.scrollIntoView({block:"nearest"});b.querySelector(".grip").focus();const p=b.querySelector(".p");if(p)light(p,true)}}
+const blocks=()=>[...page.querySelectorAll("[data-item]")],clean=()=>blocks().forEach(b=>b.classList.remove("above","below","lifted"));let lifted=null;
+function target(y){const all=blocks().filter(b=>b!==lifted);let last=null;for(const b of all){const r=b.getBoundingClientRect();if(y<r.top+r.height/2)return[b,true];last=b}return[last,false]}
+page.ondragstart=e=>{const g=e.target.closest(".grip");if(!g)return;if(open){e.preventDefault();return tell(W.first)}lifted=g.parentNode;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain","");e.dataTransfer.setDragImage(lifted,20,10);setTimeout(()=>lifted&&lifted.classList.add("lifted"))};
+text.ondragover=e=>{if(!lifted)return;e.preventDefault();const b=text.getBoundingClientRect();if(e.clientY<b.top+50)text.scrollTop-=14;if(e.clientY>b.bottom-50)text.scrollTop+=14;
+ const[t,above]=target(e.clientY);blocks().forEach(x=>x.classList.remove("above","below"));if(t)t.classList.add(above?"above":"below")};
+text.ondrop=e=>{if(!lifted)return;e.preventDefault();const[t,above]=target(e.clientY),item=+lifted.dataset.item;clean();lifted=null;if(t)move(item,above?+t.dataset.item:null)};
+page.ondragend=()=>{clean();lifted=null};
+page.onkeydown=e=>{const g=e.target.closest(".grip");if(!g||e.key!="ArrowUp"&&e.key!="ArrowDown")return;e.preventDefault();const all=blocks(),i=all.indexOf(g.parentNode),up=e.key=="ArrowUp";
+ if(up?i>0:i<all.length-1)move(+g.parentNode.dataset.item,up?+all[i-1].dataset.item:i+2<all.length?+all[i+2].dataset.item:null)};
 async function next(){const all=[...page.querySelectorAll("mark")],i=all.findIndex(m=>m.classList.contains("on"));all.forEach(m=>m.classList.remove("on"));
  const m=all[i+1];if(m){m.classList.add("on");m.scrollIntoView({block:"center"});light(m.closest(".p"),true);return}
  for(let k=1;k<list.length;k++){const n=(at+k)%list.length;if(list[n].doubts!==0&&!list[n].hidden){await go(n);if(text.querySelector("mark"))return next()}}
  if(all.length)return next.call(null,all.forEach(m=>m.classList.remove("on")));tell(W.none)}
-text.onclick=e=>{const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="hint")(async()=>{const y=text.scrollTop;show(await ask("hint",{sheet:at,place:+p.dataset.place,was:p.dataset.was,number:+e.target.dataset.number}));text.scrollTop=y;pages()})();else if(c=="ok")save(p,p.dataset.now??p.dataset.was);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
+text.onclick=e=>{if(e.target.closest(".grip"))return;const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="hint")(async()=>{const y=text.scrollTop;show(await ask("hint",{sheet:at,place:+p.dataset.place,was:p.dataset.was,number:+e.target.dataset.number}));text.scrollTop=y;pages()})();else if(c=="ok")save(p,p.dataset.now??p.dataset.was);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
 text.onmouseover=e=>{const p=e.target.closest(".p");if(p&&!open)light(p)};
 $("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>go(at-1);$("on").onclick=()=>go(at+1);$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
 const zoom=f=>{wide=Math.min(4,Math.max(1,wide*f));$("sheet").style.width=wide*100+"%"};$("more").onclick=()=>zoom(1.4);$("less").onclick=()=>zoom(1/1.4);

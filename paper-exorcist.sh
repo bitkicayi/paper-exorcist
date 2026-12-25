@@ -435,6 +435,8 @@ TURKISH = {
         "Geri koy",
     "Take it out":
         "Çıkar",
+    "Drag to move it, or use the arrow keys":
+        "Taşımak için sürükle ya da ok tuşlarını kullan",
     "Join to the one before":
         "Öncekiyle birleştir",
     "left out":
@@ -5868,8 +5870,10 @@ def corrected(paragraphs, fixes):
 
     A correction knows what it corrects by its text. Should a later reading differ a
     little, the most similar paragraph gets it. Each paragraph and cell learns its
-    "source", and "fixed" when a person has seen it.
+    "source", and "fixed" when a person has seen it. A correction with an "order" says
+    how the paragraphs, tables and pictures follow each other.
     """
+    orders, fixes = [fix for fix in fixes if "order" in fix], [fix for fix in fixes if "order" not in fix]
     spots = []
     for number, paragraph in enumerate(paragraphs):
         if "table" in paragraph:
@@ -5881,6 +5885,12 @@ def corrected(paragraphs, fixes):
             spots += [(number, picture, i, "![]") for i, picture in enumerate(paragraph["pictures"])]
         else:
             spots.append((number, None, 0, written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
+    # What each paragraph, table or picture is known by when it moves.
+    keys = {}
+    for place, (number, _, _, source) in enumerate(spots):
+        if "zone" not in paragraphs[number]:
+            place, known = keys.get(number, (place, ""))
+            keys[number] = place, f"{known}\t{source}" if known else source
     chosen, lost = {}, []
     for exact in (True, False):
         rest, lost = (fixes if exact else lost), []
@@ -5928,7 +5938,41 @@ def corrected(paragraphs, fixes):
                                            colors=moved_spans(paragraph["text"], text, paragraph.get("colors", ()))))
         for part in result[number]:
             part["spot"] = (place, source, now)
-    return [paragraph for number in sorted(result) for paragraph in result[number]], lost
+    for number, key in keys.items():
+        for part in result[number]:
+            part["key"] = key
+    sequence = sorted(result)
+    for fix in orders:
+        moved = in_order(keys, fix["order"])
+        if moved is None:
+            lost.append(fix)
+        else:
+            # Heads and what nobody can move keep their places.
+            free = iter(moved)
+            sequence = [next(free) if number in keys else number for number in sequence]
+    return [paragraph for number in sequence for paragraph in result[number]], lost
+
+
+def in_order(keys, order):
+    """The numbers of the paragraphs as a person arranged them. What a later reading
+    brought along stays behind the one it follows. None if too little is left of it all."""
+    found, free = [], dict(keys)
+    for place, was in order:
+        same = [number for number, key in free.items() if key[1] == was]
+        number = min(same, key=lambda number: abs(free[number][0] - place), default=None)
+        if number is None and len(was) >= 12:
+            alike, number = max(((difflib.SequenceMatcher(None, was, key[1], autojunk=False).ratio(), number)
+                                 for number, key in free.items()), default=(0, None))
+            number = number if alike > 0.8 else None
+        if number is not None:
+            found.append(number)
+            del free[number]
+    if len(found) < 0.5 * len(order):
+        return None
+    for number in sorted(free):
+        before = max((other for other in found if other < number), default=None)
+        found.insert(found.index(before) + 1 if before is not None else 0, number)
+    return found
 
 
 def is_removed(spot):
@@ -6755,6 +6799,9 @@ main{display:grid;grid-template-columns:1fr 1fr;min-height:0}
 #zoom{position:sticky;top:8px;left:8px;z-index:2;display:flex;gap:4px;width:max-content;height:0}#zoom button{background:var(--paper);height:32px;width:36px;padding:0}
 #text::after{content:"";display:block;height:55vh}#text{padding:18px clamp(12px,3vw,44px) 0;background:var(--paper);font:17px/1.5 "Liberation Serif","Times New Roman",serif}
 .p{position:relative;white-space:pre-wrap;tab-size:5;padding:3px 10px;margin:0 -10px 6px;border-radius:6px;border-left:3px solid transparent;cursor:text;overflow-wrap:anywhere}
+.block{position:relative}.grip{position:absolute;z-index:1;left:-30px;top:3px;padding:0 3px;border-color:transparent;color:var(--quiet);cursor:grab;opacity:0;font:16px/1.4 system-ui,sans-serif}
+.block:hover>.grip,.grip:focus-visible{opacity:1}.block.above::before,.block.below::after{content:"";position:absolute;left:-10px;right:-10px;height:3px;background:var(--act);border-radius:2px}
+.block.above::before{top:-5px}.block.below::after{bottom:-2px}.block.lifted{opacity:.4}@media (hover:none){.grip{opacity:.6}}
 .p:hover,.p.on{background:var(--spot)}.p.fixed{border-left-color:var(--done)}.p.gone{color:var(--quiet);font-style:italic}
 .h1{font-size:1.5em;font-weight:700}.h2{font-size:1.25em;font-weight:700}.h3{font-weight:700}.zone{color:var(--quiet);font-size:.9em}.center{text-align:center}.right{text-align:right}
 mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.on{outline:2px solid var(--act)}
@@ -6806,14 +6853,25 @@ function edit(p){if(open)open();light(p,true);const box=document.createElement("
  box.className="edit";area.defaultValue=old;area.rows=Math.min(14,2+Math.ceil(old.length/60)+old.split("\n").length-1);
  const add=(name,does,main)=>{const b=document.createElement("button");b.textContent=name;b.onclick=does;if(main)b.className="main";row.append(b)};
  const shut=()=>{box.replaceWith(p);open=null},keep=()=>save(p,area.value);
- add(W.save,keep,1);add(W.cancel,shut);if(p.matches("#body>.p")&&!p.classList.contains("zone")&&p.previousElementSibling)add(W.join,async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});show(await ask("join",{sheet:at,place:+p.dataset.place,was:p.dataset.was}));text.scrollTop=y;pages()});if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
+ add(W.save,keep,1);add(W.cancel,shut);if(p.matches(".block>.p")&&!p.classList.contains("zone")&&p.parentNode.previousElementSibling)add(W.join,async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});show(await ask("join",{sheet:at,place:+p.dataset.place,was:p.dataset.was}));text.scrollTop=y;pages()});if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
  const hint=document.createElement("small");hint.textContent=W.hint;row.append(hint);box.append(area,row);p.replaceWith(box);area.focus();open=()=>area.value===old?shut():keep();
  area.onkeydown=e=>{if(e.key=="Escape"){e.stopPropagation();shut()}if(e.key=="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();keep()}}}
+async function move(item,before){if(open)return tell(W.first);const y=text.scrollTop;show(await ask("move",{sheet:at,item,before}));text.scrollTop=y;const b=page.querySelector(`[data-item="${item}"]`);
+ if(b){b.scrollIntoView({block:"nearest"});b.querySelector(".grip").focus();const p=b.querySelector(".p");if(p)light(p,true)}}
+const blocks=()=>[...page.querySelectorAll("[data-item]")],clean=()=>blocks().forEach(b=>b.classList.remove("above","below","lifted"));let lifted=null;
+function target(y){const all=blocks().filter(b=>b!==lifted);let last=null;for(const b of all){const r=b.getBoundingClientRect();if(y<r.top+r.height/2)return[b,true];last=b}return[last,false]}
+page.ondragstart=e=>{const g=e.target.closest(".grip");if(!g)return;if(open){e.preventDefault();return tell(W.first)}lifted=g.parentNode;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain","");e.dataTransfer.setDragImage(lifted,20,10);setTimeout(()=>lifted&&lifted.classList.add("lifted"))};
+text.ondragover=e=>{if(!lifted)return;e.preventDefault();const b=text.getBoundingClientRect();if(e.clientY<b.top+50)text.scrollTop-=14;if(e.clientY>b.bottom-50)text.scrollTop+=14;
+ const[t,above]=target(e.clientY);blocks().forEach(x=>x.classList.remove("above","below"));if(t)t.classList.add(above?"above":"below")};
+text.ondrop=e=>{if(!lifted)return;e.preventDefault();const[t,above]=target(e.clientY),item=+lifted.dataset.item;clean();lifted=null;if(t)move(item,above?+t.dataset.item:null)};
+page.ondragend=()=>{clean();lifted=null};
+page.onkeydown=e=>{const g=e.target.closest(".grip");if(!g||e.key!="ArrowUp"&&e.key!="ArrowDown")return;e.preventDefault();const all=blocks(),i=all.indexOf(g.parentNode),up=e.key=="ArrowUp";
+ if(up?i>0:i<all.length-1)move(+g.parentNode.dataset.item,up?+all[i-1].dataset.item:i+2<all.length?+all[i+2].dataset.item:null)};
 async function next(){const all=[...page.querySelectorAll("mark")],i=all.findIndex(m=>m.classList.contains("on"));all.forEach(m=>m.classList.remove("on"));
  const m=all[i+1];if(m){m.classList.add("on");m.scrollIntoView({block:"center"});light(m.closest(".p"),true);return}
  for(let k=1;k<list.length;k++){const n=(at+k)%list.length;if(list[n].doubts!==0&&!list[n].hidden){await go(n);if(text.querySelector("mark"))return next()}}
  if(all.length)return next.call(null,all.forEach(m=>m.classList.remove("on")));tell(W.none)}
-text.onclick=e=>{const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="hint")(async()=>{const y=text.scrollTop;show(await ask("hint",{sheet:at,place:+p.dataset.place,was:p.dataset.was,number:+e.target.dataset.number}));text.scrollTop=y;pages()})();else if(c=="ok")save(p,p.dataset.now??p.dataset.was);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
+text.onclick=e=>{if(e.target.closest(".grip"))return;const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="hint")(async()=>{const y=text.scrollTop;show(await ask("hint",{sheet:at,place:+p.dataset.place,was:p.dataset.was,number:+e.target.dataset.number}));text.scrollTop=y;pages()})();else if(c=="ok")save(p,p.dataset.now??p.dataset.was);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
 text.onmouseover=e=>{const p=e.target.closest(".p");if(p&&!open)light(p)};
 $("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>go(at-1);$("on").onclick=()=>go(at+1);$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
 const zoom=f=>{wide=Math.min(4,Math.max(1,wide*f));$("sheet").style.width=wide*100+"%"};$("more").onclick=()=>zoom(1.4);$("less").onclick=()=>zoom(1/1.4);
@@ -6865,9 +6923,11 @@ def sheet_html(paragraphs):
     result = []
     order = {"header": 0, None: 1, "footer": 2}
     paragraphs = sorted(paragraphs, key=lambda paragraph: order[paragraph.get("zone")])
+    grip = f'<button class="grip" draggable="true" title="{html.escape(say("Drag to move it, or use the arrow keys"))}">⠿</button>'
     for _, group in itertools.groupby(enumerate(paragraphs), key=lambda item: item[1]["spot"][0] if "spot" in item[1] else ~item[0]):
         group = [paragraph for _, paragraph in group]
         first = group[0]
+        moves = f' data-item="{first["key"][0]}"' if "key" in first else ""
         if "table" in first:
             rows = []
             for row in first["table"]["rows"]:
@@ -6880,19 +6940,21 @@ def sheet_html(paragraphs):
                         lines += spot[3]
                     cells.append(f'<td colspan="{cell["span"]}">{"".join(parts)}</td>')
                 rows.append(f"<tr>{''.join(cells)}</tr>")
-            result.append(f'<div class="scroll"><table>{"".join(rows)}</table></div>')
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}<div class="scroll"><table>{"".join(rows)}</table></div></div>')
         elif "pictures" in first:
+            parts = []
             for picture in first["pictures"]:
                 image = (f'<img alt="{html.escape(picture["about"])}" src="data:image/{picture_kind(picture["data"])};base64,'
                          f'{base64.b64encode(picture["data"]).decode()}">')
                 removed = is_removed(picture["spot"])
                 button = f'<button class="{"undo" if removed else "drop"}">{html.escape(say("Put it back") if removed else say("Take it out"))}</button>'
-                result.append(spot_html(picture["spot"], image, " center picture", first["box"]).replace("</div>", f"{button}</div>"))
+                parts.append(spot_html(picture["spot"], image, " center picture", first["box"]).replace("</div>", f"{button}</div>"))
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}{"".join(parts)}</div>')
         else:
             looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
             content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"], part.get("hints", ())) for part in group)
-            result.append(spot_html(first["spot"], content, looks, first["box"]))
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}{spot_html(first["spot"], content, looks, first["box"])}</div>')
     return "".join(result)
 
 
@@ -6972,7 +7034,7 @@ class Checker:
         changes = {}
         for name in {entry["name"] for entry, _ in self.places}:
             for fix in self.book.corrections(name):
-                for old, new in changed_words(fix["was"], fix["now"]):
+                for old, new in () if "was" not in fix else changed_words(fix["was"], fix["now"]):
                     changes.setdefault(old, set()).add(new)
         best = None
         for old, new in changes.items():
@@ -6991,14 +7053,17 @@ class Checker:
                 best = {"old": old, "new": next(iter(new)), "places": places}
         return best
 
-    def keep(self, index, changes):
-        """Save corrections of one sheet: {(place, source): text, or None for what was read}."""
+    def keep(self, index, changes, order=None):
+        """Save corrections of one sheet: {(place, source): text, or None for what was read},
+        and the `order` of its paragraphs."""
         entry, number = self.places[index]
         # By the text as it is read today; an older correction may know it a little differently.
         self.sheet(index)
         now = {(place, source): text for place, source, text, _ in self.spots[index]}
         now.update((spot, text) for spot, text in changes.items() if spot in now)
-        fixes = [fix for fix in self.book.corrections(entry["name"]) if fix["sheet"] != number] + self.lost[index]
+        known = self.book.corrections(entry["name"])
+        fixes = [fix for fix in known if fix["sheet"] != number or "order" in fix and order is None]
+        fixes += [fix for fix in self.lost[index] if "order" not in fix] + ([{"sheet": number, "order": order}] if order else [])
         fixes += [{"sheet": number, "place": place, "was": was, "now": text.replace("\r", "")}
                   for (place, was), text in now.items() if text is not None]
         self.book.correct(entry["name"], fixes)
@@ -7030,12 +7095,27 @@ class Checker:
                 entry["hidden"] = bool(wish["hidden"])
                 self.book.save()
                 return self.sheet(index)
+            if kind == "move":
+                paragraphs = [paragraph for paragraph in self.paragraphs(index) if "key" in paragraph]
+                order = [list(key) for key, _ in itertools.groupby(paragraph["key"] for paragraph in paragraphs)]
+                moved = next((key for key in order if key[0] == wish["item"]), None)
+                order = [key for key in order if key is not moved]
+                # Before this one, or behind them all.
+                place = next((i for i, key in enumerate(order) if key[0] == wish["before"]), len(order) if wish["before"] is None else None)
+                if moved is None or place is None:
+                    raise ValueError("bad request")
+                order.insert(place, moved)
+                # Back where it was read, there is nothing left to remember.
+                self.keep(index, {}, order if order != sorted(order) else [])
+                return self.sheet(index)
             place, was = wish["place"], wish["was"]
             if not isinstance(place, int) or not isinstance(was, str):
                 raise ValueError("bad request")
             if kind == "join":
                 self.sheet(index)
-                spots = [spot for spot in self.spots[index] if spot[3] == "text"]
+                # As they stand on the page now, which a person may have rearranged.
+                spots = [spot for spot, _ in itertools.groupby(paragraph["spot"] for paragraph in self.paragraphs(index)
+                                                               if "spot" in paragraph and "zone" not in paragraph)]
                 here = next(i for i, spot in enumerate(spots) if spot[:2] == (place, was))
                 before = next((spot for spot in reversed(spots[:here]) if not is_removed(spot)), None)
                 if before is None:

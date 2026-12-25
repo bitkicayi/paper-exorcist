@@ -296,6 +296,8 @@ TURKISH = {
         "Geri koy",
     "Take it out":
         "Çıkar",
+    "Drag to move it, or use the arrow keys":
+        "Taşımak için sürükle ya da ok tuşlarını kullan",
     "Join to the one before":
         "Öncekiyle birleştir",
     "left out":

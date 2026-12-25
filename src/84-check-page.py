@@ -45,9 +45,11 @@ def sheet_html(paragraphs):
     result = []
     order = {"header": 0, None: 1, "footer": 2}
     paragraphs = sorted(paragraphs, key=lambda paragraph: order[paragraph.get("zone")])
+    grip = f'<button class="grip" draggable="true" title="{html.escape(say("Drag to move it, or use the arrow keys"))}">⠿</button>'
     for _, group in itertools.groupby(enumerate(paragraphs), key=lambda item: item[1]["spot"][0] if "spot" in item[1] else ~item[0]):
         group = [paragraph for _, paragraph in group]
         first = group[0]
+        moves = f' data-item="{first["key"][0]}"' if "key" in first else ""
         if "table" in first:
             rows = []
             for row in first["table"]["rows"]:
@@ -60,19 +62,21 @@ def sheet_html(paragraphs):
                         lines += spot[3]
                     cells.append(f'<td colspan="{cell["span"]}">{"".join(parts)}</td>')
                 rows.append(f"<tr>{''.join(cells)}</tr>")
-            result.append(f'<div class="scroll"><table>{"".join(rows)}</table></div>')
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}<div class="scroll"><table>{"".join(rows)}</table></div></div>')
         elif "pictures" in first:
+            parts = []
             for picture in first["pictures"]:
                 image = (f'<img alt="{html.escape(picture["about"])}" src="data:image/{picture_kind(picture["data"])};base64,'
                          f'{base64.b64encode(picture["data"]).decode()}">')
                 removed = is_removed(picture["spot"])
                 button = f'<button class="{"undo" if removed else "drop"}">{html.escape(say("Put it back") if removed else say("Take it out"))}</button>'
-                result.append(spot_html(picture["spot"], image, " center picture", first["box"]).replace("</div>", f"{button}</div>"))
+                parts.append(spot_html(picture["spot"], image, " center picture", first["box"]).replace("</div>", f"{button}</div>"))
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}{"".join(parts)}</div>')
         else:
             looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
             content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"], part.get("hints", ())) for part in group)
-            result.append(spot_html(first["spot"], content, looks, first["box"]))
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}{spot_html(first["spot"], content, looks, first["box"])}</div>')
     return "".join(result)
 
 
@@ -152,7 +156,7 @@ class Checker:
         changes = {}
         for name in {entry["name"] for entry, _ in self.places}:
             for fix in self.book.corrections(name):
-                for old, new in changed_words(fix["was"], fix["now"]):
+                for old, new in () if "was" not in fix else changed_words(fix["was"], fix["now"]):
                     changes.setdefault(old, set()).add(new)
         best = None
         for old, new in changes.items():
@@ -171,14 +175,17 @@ class Checker:
                 best = {"old": old, "new": next(iter(new)), "places": places}
         return best
 
-    def keep(self, index, changes):
-        """Save corrections of one sheet: {(place, source): text, or None for what was read}."""
+    def keep(self, index, changes, order=None):
+        """Save corrections of one sheet: {(place, source): text, or None for what was read},
+        and the `order` of its paragraphs."""
         entry, number = self.places[index]
         # By the text as it is read today; an older correction may know it a little differently.
         self.sheet(index)
         now = {(place, source): text for place, source, text, _ in self.spots[index]}
         now.update((spot, text) for spot, text in changes.items() if spot in now)
-        fixes = [fix for fix in self.book.corrections(entry["name"]) if fix["sheet"] != number] + self.lost[index]
+        known = self.book.corrections(entry["name"])
+        fixes = [fix for fix in known if fix["sheet"] != number or "order" in fix and order is None]
+        fixes += [fix for fix in self.lost[index] if "order" not in fix] + ([{"sheet": number, "order": order}] if order else [])
         fixes += [{"sheet": number, "place": place, "was": was, "now": text.replace("\r", "")}
                   for (place, was), text in now.items() if text is not None]
         self.book.correct(entry["name"], fixes)
@@ -210,12 +217,27 @@ class Checker:
                 entry["hidden"] = bool(wish["hidden"])
                 self.book.save()
                 return self.sheet(index)
+            if kind == "move":
+                paragraphs = [paragraph for paragraph in self.paragraphs(index) if "key" in paragraph]
+                order = [list(key) for key, _ in itertools.groupby(paragraph["key"] for paragraph in paragraphs)]
+                moved = next((key for key in order if key[0] == wish["item"]), None)
+                order = [key for key in order if key is not moved]
+                # Before this one, or behind them all.
+                place = next((i for i, key in enumerate(order) if key[0] == wish["before"]), len(order) if wish["before"] is None else None)
+                if moved is None or place is None:
+                    raise ValueError("bad request")
+                order.insert(place, moved)
+                # Back where it was read, there is nothing left to remember.
+                self.keep(index, {}, order if order != sorted(order) else [])
+                return self.sheet(index)
             place, was = wish["place"], wish["was"]
             if not isinstance(place, int) or not isinstance(was, str):
                 raise ValueError("bad request")
             if kind == "join":
                 self.sheet(index)
-                spots = [spot for spot in self.spots[index] if spot[3] == "text"]
+                # As they stand on the page now, which a person may have rearranged.
+                spots = [spot for spot, _ in itertools.groupby(paragraph["spot"] for paragraph in self.paragraphs(index)
+                                                               if "spot" in paragraph and "zone" not in paragraph)]
                 here = next(i for i, spot in enumerate(spots) if spot[:2] == (place, was))
                 before = next((spot for spot in reversed(spots[:here]) if not is_removed(spot)), None)
                 if before is None:

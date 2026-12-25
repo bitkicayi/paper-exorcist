@@ -1584,6 +1584,41 @@ class PaperExorcistTest(unittest.TestCase):
         self.run_script(*common, "--reread", "-f", "-o", output, photos)
         self.assertEqual(sum("fox" in text for text in texts()), 1)
 
+    def test_check_page_moves_things(self):
+        photos, book = self.work / "photos", self.work / "book"
+        photos.mkdir()
+        make_table_page(photos / "p1.png")
+        common = ("--no-auto-crop", "--ocr-lang", "eng", "--book", book)
+        output = self.work / "out.docx"
+        self.run_script(*common, "-o", output, photos)
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        args = types.SimpleNamespace(ocr_lang="eng", paper="a4", margin_mm=5, dpi=300, contents=False)
+        checker = engine["Checker"](engine["Book"](str(book)), args)
+
+        def blocks():
+            """What stands on the page, top to bottom: (item, first words)."""
+            return [(one["key"][0], one["key"][1][:9]) for one in checker.paragraphs(0) if "key" in one]
+
+        # The second table before everything else, then back.
+        read = blocks()
+        last = read[-1]
+        checker.act("move", {"sheet": 0, "item": last[0], "before": read[0][0]})
+        self.assertEqual(blocks(), [last, *read[:-1]])
+        self.assertEqual(len(checker.book.corrections(checker.places[0][0]["name"])), 1)
+        with self.assertRaises(ValueError):
+            checker.act("move", {"sheet": 0, "item": last[0], "before": 999})
+        checker.act("move", {"sheet": 0, "item": last[0], "before": None})
+        self.assertEqual((blocks(), checker.book.corrections(checker.places[0][0]["name"])), (read, []))
+        checker.act("move", {"sheet": 0, "item": last[0], "before": read[0][0]})
+        os.close(checker.book.lock)
+        # Read again, it still holds.
+        self.run_script(*common, "--reread", "-f", "-o", output, photos)
+        checker = engine["Checker"](engine["Book"](str(book)), args)
+        self.assertEqual([was for _, was in blocks()], [was for _, was in [last, *read[:-1]]])
+        os.close(checker.book.lock)
+
     def test_a_hint_is_one_click_away(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
