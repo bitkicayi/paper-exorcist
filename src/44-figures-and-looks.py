@@ -38,12 +38,127 @@ def share_in(chart, box):
     return float(part.mean()) if part.size else 0.0
 
 
-def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=()):
+def line_runs(words, boxes, letter):
+    """The words of each line as runs of [(box, text)], cut where the line has a wide gap."""
+    lines = {}
+    for word, box in zip(words, boxes):
+        lines.setdefault(word[5], []).append((box, word[0]))
+    for line in lines.values():
+        line.sort()
+        runs = [[line[0]]]
+        for item in line[1:]:
+            if item[0][0] - runs[-1][-1][0][2] > 2 * letter:
+                runs.append([])
+            runs[-1].append(item)
+        yield runs
+
+
+def captioned_drawings(view, words, formulas=(), tables=(), codes=()):
+    """What stands between the text and the 'Figure 8.2.' under it is one drawing, however
+    many pieces it has: boxes in page fractions. A table with that title stays a table."""
+    small, clean, letter, _ = view
+    rows, columns = clean.shape
+    boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
+    texts, captions, short, unsure = [], [], [], []
+    for run in (run for runs in line_runs(words, boxes, letter) for run in runs):
+        around = [pick(box[i] for box, _ in run) for i, pick in enumerate((min, min, max, max))]
+        if len(run) > 1 and FIGURE_CAPTION.fullmatch(run[0][1]) and not TABLE_CAPTION.match(run[0][1]) and re.fullmatch(r"\d+([.-]\d+)*[a-z]?[.,:)]", run[1][1]):
+            captions.append(around)
+            if run[1][1].endswith(","):
+                unsure.append(around)
+            texts.append(around)
+        elif len(run) > 3 and around[2] - around[0] > 12 * letter and sum(len(re.sub(r"[\W\d_]", "", text)) > 2 for _, text in run) >= 0.4 * len(run):
+            texts.append(around)
+        elif sum(len(re.sub(r"[\W\d_]", "", text)) > 2 for _, text in run) >= 0.5 * len(run):
+            short.append(around)
+    # Text starts at the margin or fills the page; what is written in a drawing does neither.
+    wide = sorted(box[2] - box[0] for box in texts)[-max(1, len(texts) // 4)] if texts else 0
+    margin = statistics.median([box[0] for box in texts if box[2] - box[0] > 0.8 * wide]) if texts else 0
+    texts = [box for box in texts if box in captions or box[2] - box[0] > 0.8 * wide or abs(box[0] - margin) < 5 * letter
+             or sum(abs(box[0] - other[0]) < letter for other in texts) > 3]
+    # 'Figure 8.5, which ...' is a sentence, unless it stands in the middle of the page.
+    captions = [box for box in captions if box not in unsure or box[0] - margin > 8 * letter]
+    full = (columns, rows) * 2
+    texts += [[side * size for side, size in zip(box, full)] for box in [block["box"] for block in codes]
+              + [box for box, alone, *_ in formulas if alone and box[2] - box[0] > 0.4]]
+    if not captions:
+        return []
+    # The last line of a paragraph may be a word or two.
+    texts += [box for box in short if any(other not in captions and abs(box[0] - other[0]) < 2 * letter and -letter < box[1] - other[3] < letter for other in texts)]
+    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    window = max(3, round(30 * letter / 4)) | 1
+    paper = cv2.morphologyEx(cv2.resize(gray, None, fx=0.25, fy=0.25, interpolation=cv2.INTER_AREA), cv2.MORPH_CLOSE, np.ones((window, window), np.uint8))
+    paper = cv2.resize(cv2.blur(paper, (9, 9)), (columns, rows), interpolation=cv2.INTER_LINEAR)
+    ink = ((clean < 170) | (gray < 0.55 * paper)).astype(np.uint8)
+    found = []
+    for x0, y0, x1, y1 in captions:
+        above = [box for box in texts if box[3] < y0 + 0.5 * letter and box[1] < y0 - 0.5 * letter and box[0] < x1 and box[2] > x0]
+        top = max((box[3] for box in above), default=0) + 0.4 * letter
+        level = [box for box in texts if box[1] < y0 - letter and box[3] > top + letter]
+        left = max((box[2] for box in level if box[2] <= x0), default=0) + letter
+        right = min((box[0] for box in level if box[0] >= x1), default=columns) - letter
+        for a, b, c, d in captions:
+            # Two drawings side by side, each with a title of its own.
+            if abs(b - y0) < 2 * letter and (a, b, c, d) != (x0, y0, x1, y1):
+                left, right = (max(left, (c + x0) / 2), right) if c < x0 else (left, min(right, (x1 + a) / 2))
+        # Where the text of the page stands; beside it is the desk or another page.
+        width = [box for box in texts if box[2] - box[0] > 20 * letter]
+        if width:
+            left, right = max(left, min(box[0] for box in width) - 4 * letter), min(right, max(box[2] for box in width) + 4 * letter)
+        left, right, top, bottom = (int(side) for side in (left, right, top, y0 - 0.3 * letter))
+        if bottom - top < 4 * letter or right - left < 8 * letter:
+            continue
+        _, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:bottom, left:right], 8)
+        parts = [(x, y, x + wide, y + tall, area) for x, y, wide, tall, area in stats[1:].tolist() if area > 0.1 * letter * letter]
+        # The shade of the fold, from top to bottom.
+        parts = [part for part in parts if not (part[3] - part[1] > max(0.7 * (bottom - top), 3 * (part[2] - part[0])) and part[4] > 0.5 * (part[2] - part[0]) * (part[3] - part[1])
+                                                and min(part[0], right - left - part[2]) < 3 * letter)]
+        # What hangs in from the text above or from beside the page is not of it.
+        parts = [part for part in parts if not (part[1] == 0 and part[3] < 1.5 * letter)
+                 and not ((part[0] == 0 or part[2] == right - left) and part[2] - part[0] < 2 * letter)]
+        if not above:
+            # At the top of the page: its running head, down to the rule under it.
+            rules = [part for part in parts if part[2] - part[0] > 0.5 * (right - left) and part[3] - part[1] < 0.14 * (part[2] - part[0])
+                     and part[4] < 0.4 * letter * (part[2] - part[0]) and top + part[3] < 0.16 * rows]
+            for rule in rules:
+                parts = [part for part in parts if part is not rule and (part[1] + part[3]) / 2 > rule[3]]
+        large = [part for part in parts if max(part[2] - part[0], part[3] - part[1]) > 4 * letter and min(part[2] - part[0], part[3] - part[1]) > letter]
+        if not large:
+            continue
+        # Dust lies further away than the labels do.
+        mass = np.zeros((bottom - top, right - left), np.uint8)
+        for a, b, c, d, _ in parts:
+            cv2.rectangle(mass, (a, b), (c, d), 1, -1)
+        near = cv2.connectedComponents(cv2.dilate(mass, np.ones((round(5 * letter) | 1,) * 2, np.uint8)))[1]
+        main = {near[(part[1] + part[3]) // 2, (part[0] + part[2]) // 2] for part in large}
+        parts = [part for part in parts if near[(part[1] + part[3]) // 2, (part[0] + part[2]) // 2] in main]
+        box = [left + min(part[0] for part in parts), top + min(part[1] for part in parts), left + max(part[2] for part in parts), top + max(part[3] for part in parts)]
+        if box[3] - box[1] < 4 * letter or box[2] - box[0] < 8 * letter:
+            continue
+        inside = [table for table in tables if share_within([side * size for side, size in zip(table["box"], full)], box) > 0.5]
+        cells = [cell for table in inside for row in table["rows"] for cell in row]
+        area = sum((table["box"][2] - table["box"][0]) * columns * (table["box"][3] - table["box"][1]) * rows for table in inside)
+        beside = [part for part in parts if not any(share_within((left + part[0], top + part[1], left + part[2], top + part[3]), [
+            side * size for side, size in zip(table["box"], full)]) > 0.5 for table in inside)]
+        if len(beside) < 0.1 * len(parts) and area > 0.6 * (box[2] - box[0]) * (box[3] - box[1]) and sum(bool(cell["lines"]) for cell in cells) >= 0.6 * len(cells):
+            continue
+        found.append([side / size for side, size in zip(box, full)])
+    return found
+
+
+def share_within(box, other):
+    """How much of a box lies in the other one."""
+    wide, tall = (max(0, min(box[i + 2], other[i + 2]) - max(box[i], other[i])) for i in (0, 1))
+    return wide * tall / max(1e-9, (box[2] - box[0]) * (box[3] - box[1]))
+
+
+def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(), titled=()):
     """Drawings and photographs on a page: (box in page fractions, picture file, labels).
 
     Whatever is too big to be a letter and is neither a rule nor a table starts a
     figure; the marks and short labels close to it belong to it as well. `drawings` are
-    boxes known to be figures, `frames` lines that only stand around things.
+    boxes known to be figures, `titled` those with their title under them, which may be as
+    dark as the desk; `frames` lines that only stand around things.
     """
     small, clean, letter, scale = view
     rows, columns = small.shape[:2]
@@ -71,23 +186,14 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
     ink = ((clean < 170) | photos).astype(np.uint8)
     for x0, y0, x1, y1 in frames:
         cv2.line(ink, (round(x0 * columns), round(y0 * rows)), (round(x1 * columns), round(y1 * rows)), 0, max(3, round(0.9 * letter)))
-    for x0, y0, x1, y1 in [*(table["box"] for table in tables), *drawings]:
+    for x0, y0, x1, y1 in [*(table["box"] for table in tables), *drawings, *titled]:
         air = round(0.5 * letter)
         ink[max(0, round(y0 * rows) - air):round(y1 * rows) + air, max(0, round(x0 * columns) - air):round(x1 * columns) + air] = 0
     boxes = [(x * columns, y * rows, (x + w) * columns, (y + h) * rows) for _, x, y, w, h, _ in words]
     # A word is a label unless it stands in a row of others: that is a sentence.
-    lines = {}
-    for word, box in zip(words, boxes):
-        lines.setdefault(word[5], []).append((box, word[0]))
     prose = np.zeros((rows, columns), np.uint8)
     label_boxes = []
-    for line in lines.values():
-        line.sort()
-        runs = [[line[0]]]
-        for item in line[1:]:
-            if item[0][0] - runs[-1][-1][0][2] > 2 * letter:
-                runs.append([])
-            runs[-1].append(item)
+    for runs in line_runs(words, boxes, letter):
         for run in runs:
             caption = FIGURE_CAPTION.match(run[0][1]) or (run is not runs[0] and FIGURE_CAPTION.match(runs[0][0][1]))
             if len(run) > 3 or caption:
@@ -158,7 +264,8 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
     strange = off_page(small, 0.4)
     # What shines through from the back of the sheet is not half as dark as the print.
     print_dark = 1 - np.percentile(shade[(covered > 0) & (ink > 0)], 5) if (covered[ink > 0] > 0).sum() > 50 * letter else 0
-    drawings = [[round(side * full) for side, full in zip(box, (columns, rows) * 2)] for box in drawings if share_in(strange, box) < 0.25]
+    drawings = [[round(side * full) for side, full in zip(box, (columns, rows) * 2)]
+                for box in [*(box for box in drawings if share_in(strange, box) < 0.25), *titled]]
     for group in np.unique(groups[started]):
         inside = (groups == group) & (mass > 0)
         ys, xs = np.nonzero(inside)

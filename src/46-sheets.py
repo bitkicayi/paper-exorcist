@@ -203,6 +203,14 @@ def render_page(index, path, label, args):
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
                                                   lambda number, early=early: "b" in early()[number], *sketches) if view else ())
+                    titled = [[] for _ in images]
+                    if args.figures:
+                        for number, (view, found, equations, code) in enumerate(zip(views, words, formulas, codes)):
+                            whole = captioned_drawings(view, found, equations, tables[number], code) if view and found else []
+                            # What was taken for a table or a drawing of its own in there is a piece of it.
+                            tables[number] = [table for table in tables[number] if not any(share_within(table["box"], box) > 0.5 for box in whole)]
+                            drawings[number][:] = [box for box in drawings[number] if not any(share_within(box, other) > 0.5 for other in whole)]
+                            titled[number] = whole
                     if any(tables):
                         messages.append(say("Tables: {count} rebuilt", count=sum(map(len, tables))))
                     styles = [word_styles(rgb, *page) if page[0] else [""] * len(page[1])
@@ -216,7 +224,7 @@ def render_page(index, path, label, args):
                               for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
                     figures = [find_figures(view, *page) if view else () for view, *page in zip(
-                        views, photos, words, formulas, [[*table, *code] for table, code in zip(tables, codes)], drawings, frames)]
+                        views, photos, words, formulas, [[*table, *code] for table, code in zip(tables, codes)], drawings, frames, titled)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
                 for number, found in enumerate(codes):

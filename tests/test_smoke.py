@@ -1096,6 +1096,47 @@ class PaperExorcistTest(unittest.TestCase):
         fixed = engine["corrected"](fresh(), [{"sheet": 0, "place": 0, "was": code, "now": now}])[0]
         self.assertEqual([(paragraph["text"], paragraph["styles"], len(paragraph["doubts"])) for paragraph in fixed], [(now, [], 1)])
 
+    def test_a_drawing_and_its_title_belong_together(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        text = "This line of plain text runs from one margin to the other"
+        page = make_page([text, text, text], size=(1240, 1100))
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 34)
+        # Two boxes far from each other, a dark picture, and the title below them all.
+        draw.rectangle((150, 330, 330, 430), outline="black", width=4)
+        draw.rectangle((420, 330, 620, 430), outline="black", width=4)
+        draw.rectangle((700, 320, 1000, 600), fill=(40, 40, 45))
+        draw.text((400, 660), "Figure 8.2. Two of a kind", fill="black", font=font)
+        draw.text((80, 800), text, fill="black", font=font)
+        view = engine["reading_view"](np.asarray(page))
+        words = []
+
+        def line(number, content, x, y):
+            for word in content.split():
+                wide = font.getlength(word)
+                words.append((word, x / 1240, y / 1100, wide / 1240, 34 / 1100, ("1", "1", "1", str(number))))
+                x += wide + font.getlength(" ")
+
+        for i in range(3):
+            line(i, text, 80, 80 + 50 * i)
+        line(3, "Figure 8.2. Two of a kind", 400, 660)
+        line(4, text, 80, 800)
+        boxes = engine["captioned_drawings"](view, words)
+        self.assertEqual(len(boxes), 1)
+        for side, expected in zip(boxes[0], (150 / 1240, 320 / 1100, 1000 / 1240, 600 / 1100)):
+            self.assertLess(abs(side - expected), 0.02)
+        # A dot read as a comma ends a title in the middle of the page, but not at the margin.
+        place = next(i for i, word in enumerate(words) if word[0] == "8.2.")
+        words[place] = ("8.2,", *words[place][1:])
+        self.assertEqual(engine["captioned_drawings"](view, words), boxes)
+        self.assertEqual(engine["captioned_drawings"](view, [(w, x - 320 / 1240 if tag[3] == "3" else x, *rest, tag) for w, x, *rest, tag in words]), [])
+        # 'Figure 8.2 shows ...' is a sentence, and what stands above a table's title is no drawing.
+        for title in ("Figure 8.2 shows two of a kind", "Table 8.2. Two of a kind"):
+            del words[3 * len(text.split()):]
+            line(3, title, 400, 660)
+            self.assertEqual(engine["captioned_drawings"](view, words), [])
+
     def test_guessing_ahead_changes_no_reading(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

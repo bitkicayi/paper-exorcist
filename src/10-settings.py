@@ -61,6 +61,7 @@ WORD_DOUBT = 60
 DOUBTFUL_CRUMB = re.compile(r"[^\w]*[A-Za-zÀ-ɏ]{0,2}[^\w]*")
 # What starts the caption of a figure or a table: it stays text.
 FIGURE_CAPTION = re.compile(r"(şekil|şema|figure|fig|tablo|table|çizelge|abbildung|abb|figura|рис)\b\.?", re.IGNORECASE)
+TABLE_CAPTION = re.compile(r"(tablo|table|çizelge)\b", re.IGNORECASE)
 # The long side of a figure's picture in a .docx, at most.
 FIGURE_MOST_PX = 1600
 # Slant and stroke width are measured on letters this tall.
