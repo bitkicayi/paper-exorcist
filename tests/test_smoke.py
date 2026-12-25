@@ -708,6 +708,15 @@ class PaperExorcistTest(unittest.TestCase):
                 self.assertIsNone(shapes(text, font), text)
         self.assertEqual(shapes("\u25af"), "□")
 
+    def test_ones_in_formulas_are_not_ells(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        mend = engine["ones_not_ells"]
+        self.assertEqual(mend(["m _ { l 4 }", "x _ { 0 } + x _ { l }", "n - l"]), ["m _ { 1 4 }", "x _ { 0 } + x _ { 1 }", "n - 1"])
+        # Where l is a name it stays one.
+        self.assertEqual(mend([r"\sum _ { l = 0 }", "n - l", "x _ { 0 } x _ { l }"]), [r"\sum _ { l = 0 }", "n - l", "x _ { 0 } x _ { l }"])
+        self.assertEqual(mend([r"\ln x", r"\mathrm { l o g } x", "a _ { l }"]), [r"\ln x", r"\mathrm { l o g } x", "a _ { l }"])
+
     def test_a_lone_one_does_not_vanish(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

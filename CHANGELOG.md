@@ -10,6 +10,8 @@ the rectangle's medical history.
   - a lone 1, 0 or f in a sentence no longer vanishes as a bar, turns into an O or a slash.
   - fingers, desk and the edge of the next page are neither pictures nor formulas. paper that only changes its color with the lamp is still paper, and real words are never thrown away.
   - the dictionary leaves pieces of divided words alone.
+- the leftovers of that book:
+  - the italic 1 of a formula is not an l anymore, unless the page uses l as a name. bent words at the end of a line are not formulas.
 - `tip` or `tıp`: where both are turkish words, the marks on the letters are counted in the photo, and the check page offers the other word when they speak for it.
 - the source lives in `src/` now, cut into files by topic. `make build` makes the one script out of them, which is still all you need to download.
 - **Exorcise to Word** in the right-click menu. run `make install-nautilus` again to get it.

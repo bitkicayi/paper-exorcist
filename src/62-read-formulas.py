@@ -251,10 +251,41 @@ def whole_formula(box, latex, glyphs, middles, letter):
     return x0, y0, x1, y1, alone
 
 
-def keep_formulas(rgb, found):
+LONE_L = r"(?<![A-Za-z\\])(?<![A-Za-z0-9] )l(?![A-Za-z])(?! [A-Za-z])"
+
+
+def ones_not_ells(readings):
+    """The 1 of italic print is read as an l. Which one it was, the rest of the page tells."""
+    together = " ; ".join(readings)
+    # '[ l ]', 'l = 3', 'l - 1', 'k , l': here l is the name of something.
+    named = re.search(rf"[\[|] *{LONE_L}|\( {LONE_L} \)|{LONE_L} (?:[_^=<>,|]|\\(?:in|le|ge|leq|geq|neq)\b|[-+] 1(?! \d))"
+                      rf"|(?:[,=<>]|\\(?:in|le|ge|leq|geq|neq)) {LONE_L}|(?:^|; ){LONE_L}(?: ;|$)", together)
+    counted = {letter for letter in re.findall(r"([A-Za-z]) _ \{ [02-9]", together)}
+
+    def mended(latex):
+        # No name stands right before a digit: m_{l4} is m_{14}.
+        latex = re.sub(rf"{LONE_L}(?= \d)", "1", latex)
+        if named:
+            return latex
+        latex = re.sub(rf"([A-Za-z]) _ \{{ {LONE_L} \}}", lambda match: f"{match[1]} _ {{ 1 }}" if match[1] in counted else match[0], latex)
+        return re.sub(rf"{LONE_L}(?= [-+])|(?<=[-+] ){LONE_L}", "1", latex)
+
+    return [mended(latex) for latex in readings]
+
+
+def keep_formulas(rgb, found, languages=""):
     """The formulas that are on the page. The reader finds some in the folds of a hand, too."""
     strange = off_page(rgb) if found else None
-    return [formula for formula in found if share_in(strange, formula[0]) < 0.3]
+    kept = []
+    for (box, alone, latex, confidence), mended in zip(found, ones_not_ells([formula[2] for formula in found])):
+        # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
+        upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
+        word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
+        if len(word) > 4 and (word.endswith("-") or any(speller.knows(word) for speller in spellers(languages).values())):
+            continue
+        if share_in(strange, box) < 0.3:
+            kept.append((box, alone, mended, confidence))
+    return kept
 
 
 def page_formulas(rgb, args, boxes=None):
@@ -357,7 +388,7 @@ def page_formulas(rgb, args, boxes=None):
         if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
                 and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
             found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))
-    return keep_formulas(rgb, found)
+    return keep_formulas(rgb, found, args.ocr_lang)
 
 
 def letter_centers(text, left, width):
