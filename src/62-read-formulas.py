@@ -399,8 +399,8 @@ def page_formulas(rgb, args, boxes=None):
                     readings[i] = re.sub(r"\\mathbf \{ (\w) \}", r"\1", latex) if "smooth" in way else latex, confidence
     found = []
     for (x0, y0, x1, y1, alone), (latex, confidence) in zip(boxes, readings):
-        plain = re.sub(r"\\(math|text)[a-z]+|\\[,!:; ]|[{}\s]", "", latex)
-        plain = plain.strip(".,;:~")
+        plain = re.sub(r"\\(math|text|under(left|right)arrow)[a-z]*|\\[,!:; ]|[{}\s]", "", latex)
+        plain = plain.strip(".,;:~`'")
         # 'xi' or '12' is a word or a number, and a block of words (an address, a
         # caption) is no formula either: OCR reads those better.
         written = sum(map(len, re.findall("[A-Za-z]{4,}", re.sub(r"\\[a-z]+|[~.]", " ", plain))))
@@ -415,8 +415,12 @@ def page_formulas(rgb, args, boxes=None):
         tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
         letter = ((alone or body and y1 - y0 > 2.2 * body) and re.fullmatch("[A-Za-z]", (tokens or [""])[-1])
                   and all(token[1:] in {*LATEX_ACCENTS, *LATEX_FONTS, *LATEX_ALPHABETS} for token in tokens[:-1]))
+        # A grid with nothing in it.
+        empty = not re.search(r"\\[A-Za-z]|[^\W_]|[=<>+-]", re.sub(r"\\begin \{[^{}]*\}(?: \{[^{}]*\})?|\\end \{[^{}]*\}|\\hline|\\[hv]space \{[^{}]*\}", "", latex))
+        # One sign as big as a hand: the edge of the page.
+        letter = letter or body and latex_signs(latex) <= 2 and max(x1 - x0, y1 - y0) > 8 * body
         if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
-                and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
+                and not re.fullmatch(r"[A-Za-z]{2,}|\d[\d,]*|\^?[oO]", plain) and not empty):
             found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))
     return keep_formulas(rgb, found, args.ocr_lang)
 

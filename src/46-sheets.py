@@ -76,6 +76,8 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             crumb = sure < 45 and DOUBTFUL_CRUMB.fullmatch(text) and text not in BULLETS
             # No word starts right behind a closing quote: 12"den is 12'den.
             text = re.sub(r"(?<=[\d)])[\"”](?=[a-zçğıöşü]{2})", "’", text)
+            if "tur" in args.ocr_lang.split("+"):
+                text = turkish_signs(text)
             (doubted if crumb else words).append((text, left / size[0], top / size[1], (right - left) / size[0],
                                                   (bottom - top) / size[1], line))
             if not crumb:

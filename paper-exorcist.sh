@@ -2044,6 +2044,18 @@ def run_tesseract(path, args, psm, dpi, language=None):
         yield text, left, top, width, height, line, confidence
 
 
+# What Turkish hangs on a number: 8.3'te, 27'nin, 5'i.
+NUMBER_ENDING = "(?:[dt][ae](?:n|ki)?|n?[ıiuü]n|[yn]?[ae]|[ysn]?[ıiuü]|l[ıiuü]k|y?l[ae])"
+
+
+def turkish_signs(text):
+    """A number and its ending with the apostrophe that came back as something else or not at
+    all, and the 1 of '1-bitlik' that looks like an I."""
+    text = re.sub(rf"(?<=\d)(?:[?&°\"”“]|\*(?=[^\W\d_]{{2}}))(?={NUMBER_ENDING}(?![^\W_]))", "'", text)
+    text = re.sub(r"(?<=\d\.\d)(?=[dt][ae]n?$)", "'", text)
+    return re.sub(r"^(\W*?)[Il|](?=-[a-zçğıöşü]{3})", r"\g<1>1", text)
+
+
 def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
@@ -4049,6 +4061,8 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             crumb = sure < 45 and DOUBTFUL_CRUMB.fullmatch(text) and text not in BULLETS
             # No word starts right behind a closing quote: 12"den is 12'den.
             text = re.sub(r"(?<=[\d)])[\"”](?=[a-zçğıöşü]{2})", "’", text)
+            if "tur" in args.ocr_lang.split("+"):
+                text = turkish_signs(text)
             (doubted if crumb else words).append((text, left / size[0], top / size[1], (right - left) / size[0],
                                                   (bottom - top) / size[1], line))
             if not crumb:
@@ -4916,7 +4930,10 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                     and not FORMULA_MARKS.search(w["text"])
                     and (i == 0 or w["x0"] - words[i - 1]["x1"] > 1.5 * body)), len(words))
         line["words"] = words[:end]
-    lines = [measure_line(line) for line in lines if line["words"]]
+    # So does a sign that stands alone far left of the text.
+    lines = [measure_line(line) for line in lines if line["words"] and not (
+        len(long_lines) > 2 and len(line["words"]) == 1 and len(line["words"][0]["text"]) == 1
+        and not FORMULA_MARKS.search(line["words"][0]["text"]) and line["words"][0]["x1"] < text_left - 6 * body)]
     text_width = max(text_right - text_left, 0.2 * size[0])
     pictures = blocks(text_left, text_right)
     beside = order_beside(lines, [[side * full for side, full in zip(block["box"], (*size, *size))] for _, block in pictures], body)
@@ -5080,7 +5097,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             text = f"{text}\t{right_tab}" if text else right_tab
             # The number of an equation has no dots leading to it.
             numbered = any(FORMULA_MARKS.search(text) for text in texts) and not number
-            tabs.append(("right", DOCX_TEXT_WIDTH, None if numbered else "dot"))
+            # Nor has a running head: what looks like dots is the rule under it.
+            headed = line is lines[0] and line["y1"] < 0.15 * size[1] and not number
+            tabs.append(("right", DOCX_TEXT_WIDTH, None if numbered or headed else "dot"))
         if not text.strip():
             continue
         # Glue the punctuation back that Tesseract read apart from the formula.
@@ -5092,10 +5111,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             align = "center"
         simple = not heading and not align and right_tab is None and len(texts) == 1 and not display
         # A line that merely wraps the previous one continues its paragraph.
+        # Nor does a word end in the middle, wherever a bent page has the next line begin.
+        cut = previous is not None and re.search(r"[a-zçğıöşü]-$", previous["text"]) and re.match(r"[a-zçğıöşü]", text)
         if (previous is not None and simple and previous["simple"] and not label
-                and previous["last_x1"] >= previous["right"] - 2.5 * body
+                and (cut or previous["last_x1"] >= previous["right"] - 2.5 * body)
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
-                and abs(x0 - previous["continuation"]) <= 0.8 * body
+                and abs(x0 - previous["continuation"]) <= (4 if cut else 0.8) * body
                 # '5.5 ...' after '5.4 ...' is the next exercise.
                 and not all(re.match(r"\d{1,2}\.\d{1,2}\W", start) for start in (previous["text"], text))):
             joined = previous["text"]
@@ -6502,8 +6523,8 @@ def page_formulas(rgb, args, boxes=None):
                     readings[i] = re.sub(r"\\mathbf \{ (\w) \}", r"\1", latex) if "smooth" in way else latex, confidence
     found = []
     for (x0, y0, x1, y1, alone), (latex, confidence) in zip(boxes, readings):
-        plain = re.sub(r"\\(math|text)[a-z]+|\\[,!:; ]|[{}\s]", "", latex)
-        plain = plain.strip(".,;:~")
+        plain = re.sub(r"\\(math|text|under(left|right)arrow)[a-z]*|\\[,!:; ]|[{}\s]", "", latex)
+        plain = plain.strip(".,;:~`'")
         # 'xi' or '12' is a word or a number, and a block of words (an address, a
         # caption) is no formula either: OCR reads those better.
         written = sum(map(len, re.findall("[A-Za-z]{4,}", re.sub(r"\\[a-z]+|[~.]", " ", plain))))
@@ -6518,8 +6539,12 @@ def page_formulas(rgb, args, boxes=None):
         tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
         letter = ((alone or body and y1 - y0 > 2.2 * body) and re.fullmatch("[A-Za-z]", (tokens or [""])[-1])
                   and all(token[1:] in {*LATEX_ACCENTS, *LATEX_FONTS, *LATEX_ALPHABETS} for token in tokens[:-1]))
+        # A grid with nothing in it.
+        empty = not re.search(r"\\[A-Za-z]|[^\W_]|[=<>+-]", re.sub(r"\\begin \{[^{}]*\}(?: \{[^{}]*\})?|\\end \{[^{}]*\}|\\hline|\\[hv]space \{[^{}]*\}", "", latex))
+        # One sign as big as a hand: the edge of the page.
+        letter = letter or body and latex_signs(latex) <= 2 and max(x1 - x0, y1 - y0) > 8 * body
         if (confidence >= FORMULA_NONSENSE and plain and not prose and not letter
-                and not re.fullmatch(r"[A-Za-z]{2,}|\d+", plain)):
+                and not re.fullmatch(r"[A-Za-z]{2,}|\d[\d,]*|\^?[oO]", plain) and not empty):
             found.append(((x0 / w, y0 / h, x1 / w, y1 / h), alone, latex, confidence))
     return keep_formulas(rgb, found, args.ocr_lang)
 

@@ -1137,6 +1137,24 @@ class PaperExorcistTest(unittest.TestCase):
             line(3, title, 400, 660)
             self.assertEqual(engine["captioned_drawings"](view, words), [])
 
+    def test_a_sign_from_the_page_beside_it_is_no_line(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        words = [(word, (300 + 70 * i) / 1240, (200 + 60 * row) / 1754, 60 / 1240, 24 / 1754, ("1", "1", "1", str(row)))
+                 for row in range(6) for i, word in enumerate(["plain"] * 11)]
+        words.append(("4", 10 / 1240, 380 / 1754, 16 / 1240, 24 / 1754, ("1", "2", "1", "1")))
+        texts = [paragraph["text"] for paragraph in engine["page_paragraphs"](words, (1240, 1754))]
+        self.assertNotIn("4", " ".join(texts))
+        self.assertEqual(" ".join(texts).count("plain"), 66)
+
+    def test_numbers_keep_their_turkish_endings(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        for read, right in (("8.8*de", "8.8'de"), ("1?den", "1'den"), ("8.4&te", "8.4'te"), ("8.6da", "8.6'da"), ("“I-bitlik", "“1-bitlik"),
+                            ("3*a", "3*a"), ("8.3?", "8.3?"), ("I-V", "I-V"), ("12*4", "12*4")):
+            self.assertEqual(engine["turkish_signs"](read), right)
+
     def test_guessing_ahead_changes_no_reading(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

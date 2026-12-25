@@ -548,7 +548,10 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                     and not FORMULA_MARKS.search(w["text"])
                     and (i == 0 or w["x0"] - words[i - 1]["x1"] > 1.5 * body)), len(words))
         line["words"] = words[:end]
-    lines = [measure_line(line) for line in lines if line["words"]]
+    # So does a sign that stands alone far left of the text.
+    lines = [measure_line(line) for line in lines if line["words"] and not (
+        len(long_lines) > 2 and len(line["words"]) == 1 and len(line["words"][0]["text"]) == 1
+        and not FORMULA_MARKS.search(line["words"][0]["text"]) and line["words"][0]["x1"] < text_left - 6 * body)]
     text_width = max(text_right - text_left, 0.2 * size[0])
     pictures = blocks(text_left, text_right)
     beside = order_beside(lines, [[side * full for side, full in zip(block["box"], (*size, *size))] for _, block in pictures], body)
@@ -712,7 +715,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             text = f"{text}\t{right_tab}" if text else right_tab
             # The number of an equation has no dots leading to it.
             numbered = any(FORMULA_MARKS.search(text) for text in texts) and not number
-            tabs.append(("right", DOCX_TEXT_WIDTH, None if numbered else "dot"))
+            # Nor has a running head: what looks like dots is the rule under it.
+            headed = line is lines[0] and line["y1"] < 0.15 * size[1] and not number
+            tabs.append(("right", DOCX_TEXT_WIDTH, None if numbered or headed else "dot"))
         if not text.strip():
             continue
         # Glue the punctuation back that Tesseract read apart from the formula.
@@ -724,10 +729,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             align = "center"
         simple = not heading and not align and right_tab is None and len(texts) == 1 and not display
         # A line that merely wraps the previous one continues its paragraph.
+        # Nor does a word end in the middle, wherever a bent page has the next line begin.
+        cut = previous is not None and re.search(r"[a-zçğıöşü]-$", previous["text"]) and re.match(r"[a-zçğıöşü]", text)
         if (previous is not None and simple and previous["simple"] and not label
-                and previous["last_x1"] >= previous["right"] - 2.5 * body
+                and (cut or previous["last_x1"] >= previous["right"] - 2.5 * body)
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
-                and abs(x0 - previous["continuation"]) <= 0.8 * body
+                and abs(x0 - previous["continuation"]) <= (4 if cut else 0.8) * body
                 # '5.5 ...' after '5.4 ...' is the next exercise.
                 and not all(re.match(r"\d{1,2}\.\d{1,2}\W", start) for start in (previous["text"], text))):
             joined = previous["text"]

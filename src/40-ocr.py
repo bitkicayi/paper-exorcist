@@ -77,6 +77,18 @@ def run_tesseract(path, args, psm, dpi, language=None):
         yield text, left, top, width, height, line, confidence
 
 
+# What Turkish hangs on a number: 8.3'te, 27'nin, 5'i.
+NUMBER_ENDING = "(?:[dt][ae](?:n|ki)?|n?[ıiuü]n|[yn]?[ae]|[ysn]?[ıiuü]|l[ıiuü]k|y?l[ae])"
+
+
+def turkish_signs(text):
+    """A number and its ending with the apostrophe that came back as something else or not at
+    all, and the 1 of '1-bitlik' that looks like an I."""
+    text = re.sub(rf"(?<=\d)(?:[?&°\"”“]|\*(?=[^\W\d_]{{2}}))(?={NUMBER_ENDING}(?![^\W_]))", "'", text)
+    text = re.sub(r"(?<=\d\.\d)(?=[dt][ae]n?$)", "'", text)
+    return re.sub(r"^(\W*?)[Il|](?=-[a-zçğıöşü]{3})", r"\g<1>1", text)
+
+
 def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
