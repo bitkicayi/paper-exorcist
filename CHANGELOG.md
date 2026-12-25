@@ -2,6 +2,12 @@
 
 the rectangle's medical history.
 
+## not released yet
+
+- on the check page a word stays yellow until it is corrected or somebody says that it is right. until now, correcting one word took the yellow off the whole paragraph. the text field shows it too. paragraphs corrected with 1.9.0 may turn yellow in places again: those are the places nobody was told about.
+- when tesseract loses its way in a line and reads `BİRE A` where the photo clearly says `kullanılabileceği`, the line is read once more by itself, and the reading that is sure wins. books read before need `--reread` for this.
+- what stands beside a picture or a table is read from left to right, each side from top to bottom, and the text beside a table is a paragraph again. the last line of a page is no longer sent to the footer because a speck beside it looked like a number.
+
 ## 1.9.0
 
 - after a first look at a book it had never seen:

@@ -22,18 +22,18 @@ For books 2 and 3, four pages each were chosen for measuring before anyone looke
 
 ## After the corrections
 
-Most of these problems have been fixed since. The table shows the same pages with version 1.9.0. Because the fixes were made with these pages in view, the numbers say little about the next book.
+Most of these problems have been fixed since. The table shows the same pages with the current version. Because the fixes were made with these pages in view, the numbers say little about the next book.
 
 | | Book 2 | Book 3 |
 | :--- | :--- | :--- |
 | Formulas exactly right | 37 of 42 | 43 of 49 |
-| Words found in the document | 97.8% | 98.9% |
+| Words found in the document | 97.8% | 99.3% |
 
 In the 17 truth tables of book 2, all zeros and ones that list the cases are right. In two places where the book itself has a misprint, an empty box instead of a digit, the program wrote 0.
 
 ## Known mistakes
 
-- Text beside a picture or Karnaugh map can end up in the wrong order.
+- Text that wraps closely around a picture can end up in the wrong order.
 - Small indices in table cells are misread: `m₅` becomes `ms`, and `m₆` becomes `M6`.
 - Circled numbers become `©` or a dot.
 - Equations of several lines, aligned at the equals sign, show a red `¿` in LibreOffice. They have not been checked in Word.

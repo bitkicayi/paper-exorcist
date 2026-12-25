@@ -70,7 +70,9 @@ If you correct a word that no dictionary knows, the page lists the other places 
 
 ## What the marks mean
 
-Places are marked yellow when OCR was unsure, when a word is not in the dictionary, or when a bracket or quotation mark has no partner. Not every mistake is marked, and not everything marked is a mistake. In particular, a wrong word that exists, such as "form" instead of "from", is not noticed. Read important pages in full.
+Places are marked yellow when OCR was unsure, when a word is not in the dictionary, or when a bracket or quotation mark has no partner. A mark stays, also in the text box while you edit, until you correct that word. **Right as it is** removes all marks of the paragraph, and so does saving it without a change.
+
+Not every mistake is marked, and not everything marked is a mistake. In particular, a wrong word that exists, such as "form" instead of "from", is not noticed. Read important pages in full.
 
 For Turkish words that differ only in their dots and tails, such as `tip` and `tıp`, the program counts these marks in the photo. If they speak for the other word, a button offers it. On 14 real pages this never questioned a correct word. Out of 243 words that were misspelled on purpose, it found 190 and never suggested a third word. It needs `hunspell-tr` and does not work where the print is too faint.
 

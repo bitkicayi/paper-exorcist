@@ -50,7 +50,7 @@ Hands, the desk and the edge of the neighboring page are recognized and left out
 Known limits:
 
 - A figure that is cut off by the edge of the photo may be mistaken for a finger and left out.
-- Text beside a picture is placed below it, sometimes in the wrong order.
+- Word shows text and pictures one after the other, not side by side. Of what stands side by side on the page, the left side comes first. If nothing separates the two sides clearly, the order can be wrong.
 
 `--no-figures` leaves out all pictures.
 
