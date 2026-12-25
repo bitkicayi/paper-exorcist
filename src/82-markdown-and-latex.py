@@ -15,7 +15,7 @@ def numbered_items(paragraphs):
     for paragraph in paragraphs:
         label = re.match(r"([^\t]{1,8})\t", paragraph.get("text", ""))
         listed = label and not any(leader == "dot" for *_, leader in paragraph.get("tabs", ())) and (
-            label[1] == "•" or ENUMERATOR.fullmatch(label[1]))
+            label[1] == "•" or ENUMERATOR.fullmatch(label[1])) and "code" not in paragraph
         yield label[1] if listed else None, paragraph, label.end() if listed else 0
 
 
@@ -57,6 +57,10 @@ def markdown_document(pages, picture):
             if "pictures" in paragraph:
                 blocks.append(("picture", "\n".join("![{}](<{}>)".format(re.sub(r"[\[\]\n]", " ", one["about"]), picture(one["data"]))
                                                    for one in paragraph["pictures"])))
+                continue
+            if "code" in paragraph:
+                fence = "`" * max(3, 1 + max(map(len, re.findall("`+", paragraph["text"])), default=0))
+                blocks.append(("code", f"{fence}\n{paragraph['text']}\n{fence}"))
                 continue
             text, styles = cut_front(paragraph, start)
             if not text.strip():
@@ -168,6 +172,11 @@ def latex_document(pages, picture, title, ocr_lang, contents):
                 body.append("\\begin{center}\n" + "\\quad\n".join(
                     f"\\includegraphics[width={min(share, one['size'][0] / DOCX_TEXT_WIDTH):.3f}\\linewidth]{{{picture(one['data'])}}}"
                     for one in paragraph["pictures"]) + "\n\\end{center}")
+                continue
+            if "code" in paragraph:
+                # Lines that begin at the margin, whatever stands in them.
+                shown = XML_FORBIDDEN.sub("", paragraph["text"]).replace(r"\end{verbatim}", r"\end {verbatim}")
+                body.append(f"{{\\small\n\\begin{{verbatim}}\n{shown}\n\\end{{verbatim}}\n}}")
                 continue
             text, styles = cut_front(paragraph, start)
             colors = cut_front(paragraph, start, "colors")[1]

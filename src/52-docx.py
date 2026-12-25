@@ -97,6 +97,8 @@ def page_height(paragraphs, tight=TIGHTER[0]):
                 total += max(sum(text_height({"text": text, "heading": 0, "formulas": paragraph["formulas"], "first": 0},
                                              sum(widths[cell["column"]:cell["column"] + cell["span"]]) / 20 - 11, tight)
                                  for text in cell["texts"] or [""]) for cell in row) + 0.5
+        elif "code" in paragraph:
+            total += 1.14 * code_size(paragraph["text"], tight[2]) * (1 + paragraph["text"].count("\n")) + 6 * tight[1] + 9
         elif "pictures" in paragraph:
             total += max(picture["size"][1] for picture in paragraph["pictures"]) / 20 + 3
         else:
@@ -136,11 +138,32 @@ def heading_title(paragraph):
     return " ".join(plain_text(paragraph["text"], paragraph["formulas"]).split())
 
 
+def code_size(text, size):
+    """The size of letters at which the longest line of code still fits, in half points down to 6."""
+    longest = max(map(len, text.split("\n")), default=1)
+    # Every letter of Courier New is 0.6 of its size wide.
+    return max(6, min(size - 1, math.floor(2 * (DOCX_TEXT_WIDTH / 20 - 8) / (0.6 * max(1, longest))) / 2))
+
+
+def docx_code(paragraph, page_break=False, section=""):
+    _, room, size = paragraph.get("tight", TIGHTER[0])
+    text = XML_FORBIDDEN.sub("", paragraph["text"])
+    lines = "<w:br/>".join(f'<w:t xml:space="preserve">{xml_escape(line)}</w:t>' for line in text.split("\n"))
+    edges = "".join(f'<w:{side} w:val="single" w:sz="4" w:space="4" w:color="A0A0A0"/>' for side in ("top", "left", "bottom", "right"))
+    return (f'<w:p><w:pPr>{"<w:pageBreakBefore/>" * page_break}<w:pBdr>{edges}</w:pBdr>'
+            f'<w:spacing w:before="{round(20 * paragraph["before"] * room)}" w:after="{round(120 * room)}" w:line="240" w:lineRule="auto"/>'
+            f'<w:ind w:left="80" w:right="80"/><w:jc w:val="left"/>{section}</w:pPr><w:r><w:rPr>'
+            '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/><w:noProof/>'
+            f'<w:sz w:val="{round(2 * code_size(text, size))}"/></w:rPr>{lines}</w:r></w:p>')
+
+
 def docx_paragraph(paragraph, page_break=False, section=""):
     if "contents" in paragraph:
         return docx_contents(paragraph["contents"], page_break, section)
     if "table" in paragraph:
         return docx_table(paragraph, page_break, section)
+    if "code" in paragraph:
+        return docx_code(paragraph, page_break, section)
     properties = []
     if paragraph["heading"]:
         properties.append(f'<w:pStyle w:val="Heading{paragraph["heading"]}"/>')

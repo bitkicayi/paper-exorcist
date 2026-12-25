@@ -288,6 +288,12 @@ def table_paragraphs(tables, size, text_left, text_right, formulas):
     unit = DOCX_TEXT_WIDTH / max(1.0, text_right - text_left)
     result = []
     for table in tables:
+        if "code" in table:
+            result.append((table["box"][1] * size[1], {
+                "text": table["code"], "code": True, "heading": 0, "formulas": formulas, "align": None, "first": 0, "before": 6, "tabs": [],
+                "left": 0, "styles": [], "doubts": [tuple(span) for span in table["doubts"]], "hints": [], "colors": [],
+                "box": table["box"], "words": table["words"]}))
+            continue
         letter = table["letter"]
         x0, y0, x1, _ = (side * full for side, full in zip(table["box"], (size[0], size[1]) * 2))
         scale = (x1 - x0) * unit / sum(table["columns"])

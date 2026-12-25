@@ -179,10 +179,18 @@ def render_page(index, path, label, args):
                 photos = [np.asarray(image.convert("RGB")) for image in images]
                 # What the readers get to see. The page itself keeps its dark boxes.
                 colors = [without_next_page(without_dark_boxes(rgb)) for rgb in photos]
+                codes = [()] * len(images)
+                if args.docx:
+                    # Program code is read by itself, and gone before anybody takes it for formulas or a drawing.
+                    codes = [read_code(find_code(view), rgb, args, layout[2]) if view else ()
+                             for rgb, layout in zip(colors, layouts) for view in [reading_view(rgb)]]
+                    colors = [without_boxes(rgb, [block["box"] for block in found]) for rgb, found in zip(colors, codes)]
+                    if any(codes):
+                        messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
                 if args.formulas:
                     formulas = [page_formulas(rgb, args) for rgb in colors]
-                words, doubts = zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)
-                                      for image, photo, rgb, layout, found in zip(images, photos, colors, layouts, formulas)))
+                words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)
+                                      for image, photo, rgb, layout, found in zip(images, photos, colors, layouts, formulas))))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
@@ -207,9 +215,18 @@ def render_page(index, path, label, args):
                                for number, (style, doubt, ink) in enumerate(zip(*page))]
                               for *page, others in zip(styles, doubts, inks, spellings)]
                 if args.figures:
-                    figures = [find_figures(view, *page) if view else () for view, *page in zip(views, photos, words, formulas, tables, drawings, frames)]
+                    figures = [find_figures(view, *page) if view else () for view, *page in zip(
+                        views, photos, words, formulas, [[*table, *code] for table, code in zip(tables, codes)], drawings, frames)]
                     if any(figures):
                         messages.append(say("Figures: {count} placed in the document", count=sum(map(len, figures))))
+                for number, found in enumerate(codes):
+                    # Its words come last, so that they move no other.
+                    for block in found:
+                        first = len(words[number])
+                        words[number] = [*words[number], *block.pop("found")]
+                        block["words"] = list(range(first, len(words[number])))
+                        styles[number] = [*styles[number], *[""] * len(block["words"])]
+                    tables[number] = [*tables[number], *found]
                 read = [confidence for found in formulas for *_, confidence in found]
                 if read:
                     messages.append(say("Formulas: {count} turned into equations", count=len(read)))

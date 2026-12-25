@@ -352,6 +352,10 @@ TURKISH = {
         "Tablolar: {count} tanesi yeniden kuruldu",
     "Figures: {count} placed in the document":
         "Şekiller: {count} tanesi belgeye yerleştirildi",
+    "Program code: {count} pieces kept as code":
+        "Program kodu: {count} parça kod olarak yazıldı",
+    "Program code stays a piece of its own.":
+        "Program kodu ayrı bir parça olarak kalır.",
     "Formulas: {count} turned into equations":
         "Formüller: {count} tanesi denkleme çevrildi",
     "; {count} of them unsure, marked yellow":

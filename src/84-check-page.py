@@ -99,10 +99,13 @@ def sheet_html(paragraphs):
                 parts.append(spot_html(picture["spot"], image, " center picture", first["box"]).replace("</div>", f"{button}</div>"))
             result.append(f'<div class="block"{moves}>{grip * bool(moves)}{"".join(parts)}</div>')
         else:
-            looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
+            looks = " code" * ("code" in first) + (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
             content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"], part.get("hints", ())) for part in group)
             doubts = doubts_in_source(shown_source(first["spot"]), [(part["text"], part["formulas"], part["doubts"]) for part in group])
+            if "code" in first:
+                # What a person edits here is the code as it is.
+                doubts = [[len(first["text"][:side].encode("utf-16-le")) // 2 for side in span[:2]] for span in first["doubts"]]
             result.append(f'<div class="block"{moves}>{grip * bool(moves)}{spot_html(first["spot"], content, looks, first["box"], doubts)}</div>')
     return "".join(result)
 
@@ -278,6 +281,8 @@ class Checker:
                 before = next((spot for spot in reversed(spots[:here]) if not is_removed(spot)), None)
                 if before is None:
                     raise ValueError(say("There is no paragraph before it on this page."))
+                if any("code" in paragraph for paragraph in self.paragraphs(index) if paragraph.get("spot") in (before, spots[here])):
+                    raise ValueError(say("Program code stays a piece of its own."))
                 first, second = (spot[1] if spot[2] is None else spot[2] for spot in (before, spots[here]))
                 second = re.sub(r"^#+ +", "", second)
                 cut = re.search(r"\w-$", first) and second[:1].islower()

@@ -157,7 +157,7 @@ def corrected(paragraphs, fixes):
         elif "pictures" in paragraph:
             spots += [(number, picture, i, "![]") for i, picture in enumerate(paragraph["pictures"])]
         else:
-            spots.append((number, None, 0, written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
+            spots.append((number, None, 0, paragraph["text"] if "code" in paragraph else written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
     # Empty cells can be filled. They come last, so that they move no other place.
     spots += blank
     # What each paragraph, table or picture is known by when it moves.
@@ -221,6 +221,11 @@ def corrected(paragraphs, fixes):
                     joined = paragraphs[spots[other][0]]
                     doubts += [(start + len(before) + 1, end + len(before) + 1, value) for start, end, value in joined["doubts"]]
                     before += " " + joined["text"]
+            if "code" in paragraph:
+                # Its lines belong together, and its signs are nobody's but its own.
+                doubts = [] if right else kept_marks(before, now, paragraph["doubts"])
+                result[number] = [dict(paragraph, text=now.strip("\n"), doubts=doubts, spot=(place, source, now), settled=right)]
+                continue
             for line in lines or [""]:
                 text, formulas, styles, heading = unwritten(line, paragraph["formulas"])
                 if right:

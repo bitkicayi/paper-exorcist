@@ -77,7 +77,7 @@ def run_tesseract(path, args, psm, dpi, language=None):
         yield text, left, top, width, height, line, confidence
 
 
-def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5):
+def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
     tallest = max(y1 - y0 for _, y0, _, y1 in patches)
@@ -88,7 +88,7 @@ def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5):
     path = Path(directory) / "pieces.pnm"
     sheet = cv2.resize(sheet, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
     Image.fromarray(sheet).save(path, format="PPM")
-    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi):
+    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language):
         x, y, width, height = (side / zoom for side in box)
         i = int((y + height / 2 - margin + 0.5 * letter) // step)
         if 0 <= i < len(patches):

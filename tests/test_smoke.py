@@ -1,4 +1,5 @@
 """Black-box tests: run the real script on synthetic photos and inspect the PDF."""
+MONO = str(Path(FONT).with_name("DejaVuSansMono.ttf"))
 import os
 from pathlib import Path
 import shutil
@@ -1024,6 +1025,76 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertLess(share, 0.65)
         was, narrow, now = (np.ptp(np.flatnonzero((image < 100).any(axis=(0, 2)))) for image in (page, squeezed, wider))
         self.assertLess(abs(was - now), 0.6 * (was - narrow))
+
+    def test_program_code_stays_program_code(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        code = ["1.  library IEEE;", "2.  use IEEE.STD_LOGIC_1164.ALL;", "3.", "4.  entity counter is", "5.      Port (",
+                "6.          clk : in std_logic;", "7.          rst : in std_logic;", "8.          sum : out std_logic_vector(3 downto 0)",
+                "9.      );", "10. end counter;"]
+        page = Image.new("RGB", (1240, 1200), "white")
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 30)
+        prose = ["The counter below is written in a language for hardware.", "Its lines are numbered, and its spaces mean something."]
+        for y, text in zip((60, 110, 960, 1010), prose * 2):
+            draw.text((90, y), text, fill="black", font=font)
+        draw.rectangle((80, 200, 1160, 900), outline="black", width=3)
+        mono = ImageFont.truetype(MONO, 30)
+        for i, line in enumerate(code):
+            draw.text((110, 230 + 64 * i), line, fill="black", font=mono)
+        found = engine["find_code"](engine["reading_view"](np.asarray(page)))
+        self.assertEqual(len(found), 1)
+        for side, expected in zip(found[0]["box"], (80 / 1240, 200 / 1200, 1160 / 1240, 900 / 1200)):
+            self.assertLess(abs(side - expected), 0.01)
+        self.assertFalse(engine["find_code"](engine["reading_view"](np.asarray(make_page(prose * 8, size=(1240, 1000))))))
+        page.save(self.work / "code.png")
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", self.work / "code.md", self.work / "code.png")
+        self.assertIn("Program kodu: 1 parça", result.stderr)
+        text = (self.work / "code.md").read_text(encoding="utf-8")
+        self.assertIn("```\n" + "\n".join(code) + "\n```", text)
+        self.assertIn("written in a language", text)
+        self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", self.work / "code.docx", self.work / "code.png")
+        with zipfile.ZipFile(self.work / "code.docx") as document:
+            body = document.read("word/document.xml").decode()
+        self.assertIn('<w:t xml:space="preserve">8.          sum : out std_logic_vector(3 downto 0)</w:t>', body)
+        self.assertIn("Courier New", body)
+
+    def test_code_is_mended_where_it_can_only_mean_one_thing(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        # Two of three readings win, a slashed zero looks like many things, a dash at the foot is easily missed.
+        self.assertEqual(engine["agreed_line"](["a <= b(0);", "a <= b(@);", "a <= b(Q);"]), ("a <= b(0);", []))
+        self.assertEqual(engine["agreed_line"](["std logic", "std logic", "std_logic"])[0], "std_logic")
+        self.assertEqual(engine["agreed_line"](["cat", "cut", "cot"])[1], [1])
+        self.assertEqual(engine["mended_code"]("x <= ‘@’ & y(@)3"), "x <= '0' & y(0);")
+        self.assertEqual(engine["mended_code"]("@Override"), "@Override")
+        lines = ["I.  begin", "2.  a;", "3.", "4,  b;", "qs      c;", "6.  end;"]
+        self.assertEqual(engine["numbered_code"](lines, [[] for _ in lines]), ["1.  begin", "2.  a;", "3.", "4.  b;", "5.      c;", "6.  end;"])
+        # A row of dust shifts no number, and what does not fit stays as it was read.
+        lines = ["1.  a", "2.  b", "·", "3.  c", "4.  d", "x7.  e", "6.  f"]
+        self.assertEqual(engine["numbered_code"](lines, [[] for _ in lines]), ["1.  a", "2.  b", None, "3.  c", "4.  d", "5.   e", "6.  f"])
+        self.assertEqual(engine["numbered_code"](["if a:", "    b"], [[], []]), ["if a:", "    b"])
+
+    def test_code_goes_through_every_document_and_the_check_page(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        code = "if a[0] * 2 < b:\n    c = '$x$'  # \\end{verbatim}\n\n\td"
+        table = {"code": code, "doubts": [(3, 7, "?")], "box": [0.1, 0.1, 0.9, 0.4], "words": [], "letter": 0.01, "rows": [], "columns": []}
+        fresh = lambda: engine["page_paragraphs"]([], (1000, 1000), (), (), [table], [])  # noqa: E731
+        page = engine["spelled"](fresh(), "tur+eng")
+        self.assertEqual([paragraph["text"] for paragraph in page], [code])
+        self.assertIn(f"```\n{code}\n```", engine["markdown_document"]([page], None))
+        latex = engine["latex_document"]([page], None, "x", "eng", False)
+        self.assertIn("\\begin{verbatim}\nif a[0] * 2 < b:\n    c = '$x$'", latex)
+        self.assertEqual(latex.count("\\end{verbatim}"), 1)
+        ElementTree.fromstring(f'<w:x xmlns:w="w">{engine["docx_paragraph"](page[0])}</w:x>')
+        # A person edits the code as it is, all lines at once.
+        shown = engine["corrected"](fresh(), [])[0]
+        self.assertEqual(html.unescape(re.search(r'data-was="([^"]*)"', engine["sheet_html"](shown)).group(1)), code)
+        self.assertIn("<mark>a[0]</mark>", engine["sheet_html"](shown))
+        now = code.replace("c =", "cc =") + "\n# **not bold**"
+        fixed = engine["corrected"](fresh(), [{"sheet": 0, "place": 0, "was": code, "now": now}])[0]
+        self.assertEqual([(paragraph["text"], paragraph["styles"], len(paragraph["doubts"])) for paragraph in fixed], [(now, [], 1)])
 
     def test_guessing_ahead_changes_no_reading(self):
         engine = {"__name__": "engine"}

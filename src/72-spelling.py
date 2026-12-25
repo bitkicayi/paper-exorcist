@@ -87,7 +87,7 @@ def spelled(paragraphs, ocr_lang):
                     for cell in row:
                         for i in range(len(cell["texts"])):
                             yield cell["texts"], i, cell["doubts"], i
-            elif "pictures" not in paragraph:
+            elif "pictures" not in paragraph and "code" not in paragraph:
                 yield paragraph, "text", paragraph, "doubts"
 
     whole = " ".join(holder[key] for holder, key, _, _ in texts())

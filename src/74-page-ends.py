@@ -83,7 +83,7 @@ def joined_pages(pages, whole):
     open_end = None
     for index, paragraphs in enumerate(pages):
         body = [place for place, paragraph in enumerate(paragraphs) if "zone" not in paragraph]
-        texts = [place for place in body if "table" not in paragraphs[place] and "pictures" not in paragraphs[place]]
+        texts = [place for place in body if not {"table", "pictures", "code"} & paragraphs[place].keys()]
         number = printed_number(paragraphs)
         if open_end and body and texts[:1] == body[:1]:
             page, place, before = open_end
