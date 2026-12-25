@@ -96,6 +96,8 @@ EDGE_BRIGHTER = 7
 EDGE_TINTED = 8
 # This many pixels of print on a supposed edge make it a line of text.
 PRINT_ON_EDGE = 20
+# Rows (4 px each) with letters on both sides of an edge: at most 7 beside a real one, 22 where it cut the text.
+ROWS_CUT = 12
 # Letters shorter than this (in pixels) cost Tesseract words; measured on real phone photos.
 SMALL_LETTER_PX = 10
 # Sharpness near the ink with letters scaled to 20 px. Real phone photos measured 84
@@ -1078,6 +1080,16 @@ def detect_border_document(gray, lab, min_area):
             b += shift * inward
         selected[side] = (a, b)
         clearest = max(clearest, best[0])
+    # The text of the page may begin that close to the rim of the photo that the search above
+    # took no notice of it. A side with letters just before and just behind it on many rows
+    # runs through the first letters of the lines.
+    for side, inward in (("left", 1), ("right", -1)):
+        if side in selected:
+            a, b = selected[side]
+            depths = (print_x - a * print_y - b) * inward
+            before, behind = (set((print_y[(depths >= low) & (depths < low + 6)] // 4).tolist()) for low in (-6, 0))
+            if len(before & behind) > ROWS_CUT:
+                del selected[side]
     # One edge will do if it is beyond doubt: the page may leave the photo elsewhere.
     if len(selected) < 2 and clearest < 0.9:
         return None

@@ -80,6 +80,8 @@ EDGE_BRIGHTER = 7
 EDGE_TINTED = 8
 # This many pixels of print on a supposed edge make it a line of text.
 PRINT_ON_EDGE = 20
+# Rows (4 px each) with letters on both sides of an edge: at most 7 beside a real one, 22 where it cut the text.
+ROWS_CUT = 12
 # Letters shorter than this (in pixels) cost Tesseract words; measured on real phone photos.
 SMALL_LETTER_PX = 10
 # Sharpness near the ink with letters scaled to 20 px. Real phone photos measured 84
