@@ -95,6 +95,43 @@ def moved_spans(old, new, spans):
     return [(start, end, value) for start, end, value in places if start < end]
 
 
+def kept_marks(old, new, marks):
+    """The marks of the old text on the words that are still the same in the new one."""
+    before, after = ([match.span() for match in re.finditer(r"\S+", text)] for text in (old, new))
+    same = difflib.SequenceMatcher(None, [old[a:b] for a, b in before], [new[a:b] for a, b in after], autojunk=False)
+    moved = {before[a + i]: after[b + i][0] for a, b, length in same.get_matching_blocks() for i in range(length)}
+    result = []
+    for start, end, value in marks:
+        for low, high in moved:
+            a, b = max(start, low), min(end, high)
+            if a < b and re.search(r"\w", old[a:b]):
+                result.append((a - low + moved[low, high], b - low + moved[low, high], value))
+    return sorted(result)
+
+
+def marks_by_line(old, lines, marks):
+    """The same for a text that a person may have cut into several lines."""
+    left, start, result = kept_marks(old, "\n".join(lines), marks), 0, []
+    for line in lines:
+        result.append([(a - start, b - start, value) for a, b, value in left if start <= a < start + len(line)])
+        start += len(line) + 1
+    return result
+
+
+def settled_formulas(text, formulas):
+    """Text and formulas after a person said that they are right."""
+    for number in {ord(ch) - FORMULA_MARK for ch in text}:
+        if 0 <= number < len(formulas) and formulas[number][3] < 1:
+            text = text.replace(chr(FORMULA_MARK + number), chr(FORMULA_MARK + len(formulas)))
+            formulas = [*formulas, (*formulas[number][:3], 1.0)]
+    return text, formulas
+
+
+def is_right(fix):
+    """Whether a person looked at all of it, and not only at the word they changed."""
+    return fix.get("right", False) or fix["now"] == fix["was"]
+
+
 def corrected(paragraphs, fixes):
     """The paragraphs with a person's corrections, and the corrections that found no place.
 
@@ -103,6 +140,7 @@ def corrected(paragraphs, fixes):
     "source", and "fixed" when a person has seen it. A correction with an "order" says
     how the paragraphs, tables and pictures follow each other, one with "steps" which rows
     and columns of a table came and went. The cells of new ones have places below zero.
+    What was doubtful stays so until the word is another one, or the fix says "right".
     """
     orders, shapes = [fix for fix in fixes if "order" in fix], [fix for fix in fixes if "steps" in fix]
     fresh = {fix["place"]: fix for fix in fixes if "was" in fix and fix["place"] < 0}
@@ -143,12 +181,13 @@ def corrected(paragraphs, fixes):
             if place is None:
                 lost.append(fix)
             else:
-                chosen[place] = fix["now"]
+                chosen[place] = fix
     result = {number: [paragraph] for number, paragraph in enumerate(paragraphs)}
     # From the end, so that a line added to a cell moves none still to come.
     for place in reversed(range(len(spots))):
         number, cell, i, source = spots[place]
-        now = chosen.get(place)
+        fix = chosen.get(place)
+        now, right = (fix["now"], is_right(fix)) if fix else (None, False)
         lines = [line for line in now.split("\n") if line.strip()] if now is not None else ()
         if cell is not None and "data" in cell:
             cell["spot"] = (place, source, now)
@@ -156,26 +195,45 @@ def corrected(paragraphs, fixes):
         if cell is not None:
             table = result[number][0]
             empty = not cell["texts"]
+            if right:
+                cell.setdefault("settled", set()).add(place)
             cell.setdefault("spots", []).insert(0, (place, source, now, len(lines) if now is not None else int(not empty), None if empty else cell["boxes"][i]))
             if now is not None:
                 parts, before, inks = [], "" if empty else cell["texts"][i], () if empty else cell["colors"][i]
                 for line in lines:
                     text, table["formulas"], styles, _ = unwritten(line, table["formulas"])
+                    if right:
+                        text, table["formulas"] = settled_formulas(text, table["formulas"])
                     parts.append((text, styles))
+                doubts = () if empty or right else cell["doubts"][i]
                 cell["colors"][i:i + 1] = [moved_spans(before, text, inks) for text, _ in parts]
                 cell["texts"][i:i + 1] = [text for text, _ in parts]
                 cell["styles"][i:i + 1] = [styles for _, styles in parts]
-                cell["doubts"][i:i + 1] = [[] for _ in parts]
+                cell["doubts"][i:i + 1] = marks_by_line(before, [text for text, _ in parts], doubts)
             continue
         paragraph = result[number][0]
         if now is not None:
             result[number] = []
+            before, doubts, hints = paragraph["text"], list(paragraph["doubts"]), paragraph.get("hints", ())
+            # What was joined to it brings its own doubts along.
+            for other, other_fix in sorted(chosen.items()):
+                if spots[other][1] is None and spots[other][3] and not other_fix["now"].strip() and spots[other][3] in now:
+                    joined = paragraphs[spots[other][0]]
+                    doubts += [(start + len(before) + 1, end + len(before) + 1, value) for start, end, value in joined["doubts"]]
+                    before += " " + joined["text"]
             for line in lines or [""]:
                 text, formulas, styles, heading = unwritten(line, paragraph["formulas"])
+                if right:
+                    text, formulas = settled_formulas(text, formulas)
                 result[number].append(dict(paragraph, text=text, formulas=formulas, styles=styles, heading=heading, doubts=[], hints=[],
                                            colors=moved_spans(paragraph["text"], text, paragraph.get("colors", ()))))
+            if not right:
+                for part, left in zip(result[number], marks_by_line(before, [part["text"] for part in result[number]], doubts)):
+                    part["doubts"] = merged_doubts(left, odd_places(part["text"], part["formulas"]))
+                if len(lines) == 1:
+                    result[number][0]["hints"] = kept_marks(paragraph["text"], result[number][0]["text"], hints)
         for part in result[number]:
-            part["spot"] = (place, source, now)
+            part["spot"], part["settled"] = (place, source, now), right
     for number, key in keys.items():
         for part in result[number]:
             part["key"] = key

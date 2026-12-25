@@ -29,15 +29,40 @@ def text_html(text, formulas, styles, doubts, colors=(), hints=()):
     return re.sub("</mark>(\\s*)<mark>", r"\1", "".join(result))
 
 
-def spot_html(spot, content, looks="", box=None):
+def shown_source(spot):
+    """The text that a person gets to edit."""
+    return spot[1] if spot[2] is None else spot[2]
+
+
+def doubts_in_source(source, parts):
+    """Where the doubtful places of [(text, formulas, doubts)], one for each line, stand in the text a person edits."""
+    result, start = [], 0
+    lines = [line for line in re.finditer(r"[^\n]+", source) if line.group().strip()]
+    for line, (text, formulas, doubts) in zip(lines, parts):
+        pieces = [match.span() for low, high, _ in doubts for match in re.compile(r"[^\s\ue000-\uf8ff]+").finditer(text, low, high)]
+        pieces += [(i, i + 1) for i, ch in enumerate(text) if 0 <= ord(ch) - FORMULA_MARK < len(formulas)
+                   and formulas[ord(ch) - FORMULA_MARK][3] < FORMULA_DOUBT]
+        for low, high in pieces:
+            piece = text[low:high]
+            shown = written(piece, formulas)
+            # The same word may stand there more than once.
+            found = list(itertools.islice(re.finditer(re.escape(shown), line.group()), text.count(piece, 0, low), None))
+            if found:
+                start = line.start() + found[0].start()
+                result.append([len(source[:side].encode("utf-16-le")) // 2 for side in (start, start + len(shown))])
+    return sorted(result)
+
+
+def spot_html(spot, content, looks="", box=None, doubts=()):
     """A paragraph or a line of a cell that can be clicked and corrected."""
     place, was, now = spot[:3]
     empty = now is not None and not now.strip()
     known = f' data-now="{html.escape(now)}"' if now is not None else ""
     where = f' data-box="{",".join(f"{side:.4f}" for side in box)}"' if box else ""
+    doubtful = f' data-doubts="{json.dumps(doubts)}"' if doubts else ""
     ok = f'<button class="ok">✓ {html.escape(say("Right as it is"))}</button>' if "<mark>" in content else ""
     return (f'<div class="p{looks}{" fixed" * (now is not None)}{" gone" * empty}" data-place="{place}"'
-            f' data-was="{html.escape(was)}"{known}{where}>{html.escape(say("(removed)")) if empty else content}{ok}</div>')
+            f' data-was="{html.escape(was)}"{known}{where}{doubtful}>{html.escape(say("(removed)")) if empty else content}{ok}</div>')
 
 
 def sheet_html(paragraphs):
@@ -57,8 +82,9 @@ def sheet_html(paragraphs):
                 for cell in row:
                     lines, parts = 0, []
                     for spot in cell.get("spots", ()):
-                        texts = zip(cell["texts"][lines:lines + spot[3]], cell["styles"][lines:], cell["doubts"][lines:], cell["colors"][lines:])
-                        parts.append(spot_html(spot, "\n".join(text_html(text, first["formulas"], *found) for text, *found in texts), box=spot[4]))
+                        texts = list(zip(cell["texts"][lines:lines + spot[3]], cell["styles"][lines:], cell["doubts"][lines:], cell["colors"][lines:]))
+                        doubts = doubts_in_source(shown_source(spot), [(text, first["formulas"], doubts) for text, _, doubts, _ in texts])
+                        parts.append(spot_html(spot, "\n".join(text_html(text, first["formulas"], *found) for text, *found in texts), "", spot[4], doubts))
                         lines += spot[3]
                     cells.append(f'<td colspan="{cell["span"]}" data-row="{number}" data-column="{cell["column"]}">{"".join(parts)}</td>')
                 rows.append(f"<tr>{''.join(cells)}</tr>")
@@ -76,23 +102,24 @@ def sheet_html(paragraphs):
             looks = (f" h{first['heading']}" if first["heading"] else "") + " zone" * ("zone" in first) + (
                 f" {first['align']}" if first["align"] in ("center", "right") else "")
             content = "\n".join(text_html(part["text"], part["formulas"], part["styles"], part["doubts"], part["colors"], part.get("hints", ())) for part in group)
-            result.append(f'<div class="block"{moves}>{grip * bool(moves)}{spot_html(first["spot"], content, looks, first["box"])}</div>')
+            doubts = doubts_in_source(shown_source(first["spot"]), [(part["text"], part["formulas"], part["doubts"]) for part in group])
+            result.append(f'<div class="block"{moves}>{grip * bool(moves)}{spot_html(first["spot"], content, looks, first["box"], doubts)}</div>')
     return "".join(result)
 
 
 def sheet_spots(paragraphs):
-    """(place, text as read, correction or None, "text", "head", "cell", "picture" or "gone") of everything on a sheet."""
+    """(place, text as read, correction or None, "text", "head", "cell", "picture" or "gone", whether a person called it right) of everything on a sheet."""
     found = {}
     for paragraph in paragraphs:
         if "table" in paragraph:
             for cell in (cell for row in paragraph["table"]["rows"] for cell in row):
-                found.update({spot[0]: (*spot[:3], "cell") for spot in cell.get("spots", ())})
+                found.update({spot[0]: (*spot[:3], "cell", spot[0] in cell.get("settled", ())) for spot in cell.get("spots", ())})
             # What stood in a row that was taken out comes back with it.
-            found.update({spot[0]: (*spot[:3], "gone") for spot in paragraph["table"].get("gone", ())})
+            found.update({spot[0]: (*spot[:3], "gone", False) for spot in paragraph["table"].get("gone", ())})
         elif "pictures" in paragraph:
-            found.update({picture["spot"][0]: (*picture["spot"], "picture") for picture in paragraph["pictures"]})
+            found.update({picture["spot"][0]: (*picture["spot"], "picture", False) for picture in paragraph["pictures"]})
         else:
-            found[paragraph["spot"][0]] = (*paragraph["spot"], "head" if "zone" in paragraph else "text")
+            found[paragraph["spot"][0]] = (*paragraph["spot"], "head" if "zone" in paragraph else "text", paragraph["settled"])
     return [found[place] for place in sorted(found)]
 
 
@@ -167,7 +194,7 @@ class Checker:
                 continue
             pattern, places = whole_word(old), []
             for index, spots in sorted(self.spots.items()):
-                for place, source, now, kind in spots:
+                for place, source, now, kind, _ in spots:
                     found = pattern.search(source) if now is None and kind != "gone" else None
                     if found:
                         start, end = max(0, found.start() - 40), found.end() + 40
@@ -177,18 +204,23 @@ class Checker:
                 best = {"old": old, "new": next(iter(new)), "places": places}
         return best
 
-    def keep(self, index, changes, order=None, shapes=None):
+    def keep(self, index, changes, order=None, shapes=None, right=False):
         """Save corrections of one sheet: {(place, source): text, or None for what was read},
-        the `order` of its paragraphs and the `shapes` of its tables."""
+        the `order` of its paragraphs and the `shapes` of its tables. All of it is `right`
+        when a person said so, or saved it as it was."""
         entry, number = self.places[index]
         # By the text as it is read today; an older correction may know it a little differently.
         self.sheet(index)
-        now = {(place, source): text for place, source, text, _ in self.spots[index]}
+        now = {(place, source): text for place, source, text, _, _ in self.spots[index]}
+        seen = {(place, source) for place, source, _, _, done in self.spots[index] if done}
+        seen = {spot for spot in seen if spot not in changes or changes[spot] is not None}
+        seen |= {spot for spot, text in changes.items() if spot in now and text is not None and (right or text == now[spot])}
         now.update((spot, text) for spot, text in changes.items() if spot in now)
         known = self.book.corrections(entry["name"])
         fixes = [fix for fix in known if fix["sheet"] != number or "order" in fix and order is None or "steps" in fix and shapes is None]
         fixes += [fix for fix in self.lost[index] if "was" in fix] + ([{"sheet": number, "order": order}] if order else []) + (shapes or [])
-        fixes += [{"sheet": number, "place": place, "was": was, "now": text.replace("\r", "")}
+        fixes += [{"sheet": number, "place": place, "was": was, "now": text.replace("\r", ""),
+                   **({"right": True} if (place, was) in seen and text != was else {})}
                   for (place, was), text in now.items() if text is not None]
         self.book.correct(entry["name"], fixes)
 
@@ -204,7 +236,7 @@ class Checker:
                     return {}
                 pattern, touched = whole_word(offer["old"]), collections.defaultdict(dict)
                 for index, spots in list(self.spots.items()):
-                    for place, source, now, kind in spots:
+                    for place, source, now, kind, _ in spots:
                         if now is None and kind != "gone" and pattern.search(source):
                             touched[index][place, source] = pattern.sub(lambda _: offer["new"], source)
                 for index, changes in touched.items():
@@ -257,7 +289,7 @@ class Checker:
                 text = paragraph["text"][:start] + word + paragraph["text"][end:]
                 self.keep(index, {(place, was): written(text, paragraph["formulas"], paragraph["styles"], paragraph["heading"])})
             elif kind == "fix" and (wish["now"] is None or isinstance(wish["now"], str)):
-                self.keep(index, {(place, was): wish["now"]})
+                self.keep(index, {(place, was): wish["now"]}, right=wish.get("right") is True)
             else:
                 raise ValueError("bad request")
             return self.sheet(index)

@@ -1472,12 +1472,52 @@ class PaperExorcistTest(unittest.TestCase):
         result, lost = engine["corrected"](page(same, same, "Smudge"), fixes)
         self.assertEqual((shown(result), lost), ([same, "The second", "and \ue000 more", "", ["cell", "and a half", "two"]], []))
         self.assertEqual([paragraph.get("heading") for paragraph in result[:3]], [0, 1, 0])
-        self.assertEqual((result[0]["doubts"], result[1]["doubts"]), ([(0, 1, "?")], []))
+        # "The" is still what it was, and as doubtful.
+        self.assertEqual([paragraph.get("doubts") for paragraph in result[:3]], [[(0, 1, "?")], [(0, 1, "?")], []])
         # Read a little differently the next time, and somewhere else on the page.
         result, lost = engine["corrected"](page("New.", "The quick brovvn fox jumps"), [fix(0, "The quick brown f0x jumps", "The quick brown fox jumps")])
         self.assertEqual((shown(result)[:2], lost), (["New.", "The quick brown fox jumps"], []))
         result, lost = engine["corrected"](page("Nothing alike at all"), [fix(0, "The quick brown f0x jumps", "The quick brown fox jumps")])
         self.assertEqual((shown(result)[0], len(lost)), ("Nothing alike at all", 1))
+
+    def test_marks_stay_on_what_nobody_corrected(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        mark = chr(engine["FORMULA_MARK"])
+        text = f"Undy gemisi ve {mark} için Rürüz kestirim (yarım"
+
+        def paragraph(text, *words):
+            doubts = [(text.index(word), text.index(word) + len(word), "?") for word in words]
+            return {"text": text, "formulas": [((0, 0, 1, 1), True, "x _ { 1 }", 0.5)], "styles": [], "doubts": doubts, "hints": [], "colors": [],
+                    "heading": 0, "align": "left", "box": [0, 0, 1, 1]}
+
+        def after(now, *more, **fix):
+            page = [paragraph(text, "Undy gemisi", "Rürüz", "(yarım")]
+            fixes = [{"sheet": 0, "place": 0, "was": engine["written"](text, page[0]["formulas"]), "now": now, **fix}]
+            for other, *words in more:
+                page.append(paragraph(other, *words))
+                fixes.append({"sheet": 0, "place": len(page) - 1, "was": other, "now": ""})
+            result = engine["corrected"](page, fixes)[0]
+            return [[part["text"][a:b] for a, b, _ in part["doubts"]] for part in result], engine["sheet_html"](result)
+
+        marks, page = after("Uzay gemisi ve $x_{1}$ için Rürüz kestirim (yarım")
+        self.assertEqual(marks, [["gemisi", "Rürüz", "(yarım"]])
+        # The page tells the browser where they stand in the text that a person edits: the formula too.
+        found = json.loads(re.search(r'data-doubts="([^"]*)"', page).group(1))
+        now = html.unescape(re.search(r'data-now="([^"]*)"', page).group(1))
+        self.assertEqual([now[a:b] for a, b in found], ["gemisi", "$x_{1}$", "Rürüz", "(yarım"])
+        self.assertIn('class="ok"', page)
+        # A bracket that found its other half, and a line cut in two.
+        self.assertEqual(after("Undy gemisi ve $x_{1}$ için\nRürüz kestirim (yarım)")[0], [["Undy", "gemisi"], ["Rürüz"]])
+        # What is joined to it brings its own marks.
+        self.assertEqual(after("Uzay gemisi. Sonra Pnydo geldi.", ("Sonra Pnydo geldi.", "Pnydo"))[0][0], ["Pnydo"])
+        # All of it is right: the formula too.
+        marks, page = after("Uzay gemisi ve $x_{1}$ için Rürüz kestirim (yarım", right=True)
+        self.assertEqual(marks, [[]])
+        self.assertNotIn("<mark>", page)
+        marks, page = after(engine["written"](text, paragraph(text)["formulas"]))
+        self.assertEqual(marks, [[]])
+        self.assertNotIn("<mark>", page)
 
     def test_check_page_corrects_the_book(self):
         photos, book = self.work / "photos", self.work / "a book"
@@ -1694,9 +1734,14 @@ class PaperExorcistTest(unittest.TestCase):
         paragraph = engine["page_paragraphs"](words, (1000, 1000), styles=["b", "", "?#2F4FA8~tıp,", ""])[0]
         self.assertEqual((paragraph["hints"], paragraph["doubts"], paragraph["colors"]),
                          ([(10, 14, "tıp,")], [(10, 14, "?")], [(10, 14, "2F4FA8")]))
-        # Once a person has said something the hint is gone.
-        fixed = engine["corrected"]([paragraph], [{"sheet": 0, "place": 0, "was": engine["written"](text, [], paragraph["styles"]), "now": text}])[0][0]
-        self.assertEqual((fixed["text"], fixed["hints"], fixed["doubts"]), (text, [], []))
+        # Another word corrected, and it is still there. Once a person has looked at this one, or at all of them, it is gone.
+        def left(**fix):
+            fixed = engine["corrected"]([paragraph], [{"sheet": 0, "place": 0, "was": engine["written"](text, [], paragraph["styles"]), **fix}])[0][0]
+            return fixed["text"], fixed["hints"], fixed["doubts"]
+
+        self.assertEqual(left(now="son on yılda tip, hukuk"), ("son on yılda tip, hukuk", [(13, 17, "tıp,")], [(13, 17, "?")]))
+        self.assertEqual(left(now="son yılda tıp, hukuk"), ("son yılda tıp, hukuk", [], []))
+        self.assertEqual(left(now=text, right=True), (text, [], []))
 
     def test_corrected_words_stay_in_place(self):
         engine = {"__name__": "engine"}
