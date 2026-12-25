@@ -1584,7 +1584,7 @@ class PaperExorcistTest(unittest.TestCase):
         self.run_script(*common, "--reread", "-f", "-o", output, photos)
         self.assertEqual(sum("fox" in text for text in texts()), 1)
 
-    def test_check_page_moves_things(self):
+    def test_check_page_moves_things_and_reshapes_tables(self):
         photos, book = self.work / "photos", self.work / "book"
         photos.mkdir()
         make_table_page(photos / "p1.png")
@@ -1601,6 +1601,20 @@ class PaperExorcistTest(unittest.TestCase):
             """What stands on the page, top to bottom: (item, first words)."""
             return [(one["key"][0], one["key"][1][:9]) for one in checker.paragraphs(0) if "key" in one]
 
+        def grid(number=0):
+            table = [one for one in checker.paragraphs(0) if "table" in one][number]["table"]
+            return [["/".join(cell["texts"]) for cell in row] for row in table["rows"]]
+
+        def written(number=0):
+            self.run_script(*common, "-f", "-o", output)
+            with zipfile.ZipFile(output) as archive:
+                body = ElementTree.fromstring(archive.read("word/document.xml")).find(f"{WORD}body")
+            table = body.findall(f"{WORD}tbl")[number]
+            wide = {sum(int(span.get(f"{WORD}val")) for span in row.iter(f"{WORD}gridSpan")) + sum(
+                cell.find(f".//{WORD}gridSpan") is None for cell in row.iter(f"{WORD}tc")) for row in table.iter(f"{WORD}tr")}
+            self.assertEqual(wide, {len(table.findall(f"{WORD}tblGrid/{WORD}gridCol"))})
+            return [["/".join("".join(p.itertext()) for p in cell.iter(f"{WORD}p")) for cell in row.iter(f"{WORD}tc")] for row in table.iter(f"{WORD}tr")]
+
         # The second table before everything else, then back.
         read = blocks()
         last = read[-1]
@@ -1611,13 +1625,45 @@ class PaperExorcistTest(unittest.TestCase):
             checker.act("move", {"sheet": 0, "item": last[0], "before": 999})
         checker.act("move", {"sheet": 0, "item": last[0], "before": None})
         self.assertEqual((blocks(), checker.book.corrections(checker.places[0][0]["name"])), (read, []))
-        checker.act("move", {"sheet": 0, "item": last[0], "before": read[0][0]})
+        # A row in, words in its cells, a column out.
+        original = grid()
+        item = next(one["key"][0] for one in checker.paragraphs(0) if "table" in one)
+
+        def change(do, at=0):
+            return checker.act("table", {"sheet": 0, "item": item, "do": do, "at": at})
+
+        self.assertIn('data-reshaped', change("row+", 3)["html"])
+        self.assertEqual(grid(), original[:3] + [["", "", ""]] + original[3:])
+        fresh = [spot for spot in checker.spots[0] if spot[0] < 0]
+        self.assertEqual(len(fresh), 3)
+        checker.act("fix", {"sheet": 0, "place": fresh[1][0], "was": "", "now": "77"})
+        genoa = next(spot for spot in checker.spots[0] if spot[1] == "Genoa")
+        checker.act("fix", {"sheet": 0, "place": genoa[0], "was": "Genoa", "now": "Genova"})
+        change("column-", 2)
+        expected = [["TABLE 1 Harbor traffic"], ["Port", "Ships"], ["Bergen", "4811"], ["", "77"], ["Cadiz", "9.5"], ["Genova", "307"], ["Izmir", "6240"]]
+        self.assertEqual(grid(), expected)
+        # A row that goes takes its corrections along, and brings them back.
+        change("row-", 5)
+        self.assertEqual(grid(), expected[:5] + expected[6:])
+        change("undo")
+        self.assertEqual(grid(), expected)
+        change("column+", 0)
+        self.assertEqual(grid()[0:3], [["", "TABLE 1 Harbor traffic"], ["", "Port", "Ships"], ["", "Bergen", "4811"]])
+        change("undo")
         os.close(checker.book.lock)
-        # Read again, it still holds.
-        self.run_script(*common, "--reread", "-f", "-o", output, photos)
+        self.assertEqual(written(), expected)
+        # The other table: a cell over two rows survives the loss of its first, an empty one can be filled.
         checker = engine["Checker"](engine["Book"](str(book)), args)
-        self.assertEqual([was for _, was in blocks()], [was for _, was in [last, *read[:-1]]])
+        item = [one["key"][0] for one in checker.paragraphs(0) if "table" in one][1]
+        change("row-", 1)
+        self.assertEqual(grid(1), [["Kind", "What it means"], ["Fruit", "Also berries"], ["Stone", "Everything else"]])
+        with self.assertRaises(ValueError):
+            change("row-", 3)
+        # Read again, all of it still holds.
         os.close(checker.book.lock)
+        self.run_script(*common, "--reread", "-f", "-o", output, photos)
+        self.assertEqual(written(), expected)
+        self.assertEqual(written(1), [["Kind", "What it means"], ["Fruit", "Also berries"], ["Stone", "Everything else"]])
 
     def test_a_hint_is_one_click_away(self):
         engine = {"__name__": "engine"}

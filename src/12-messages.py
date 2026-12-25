@@ -298,6 +298,22 @@ TURKISH = {
         "Çıkar",
     "Drag to move it, or use the arrow keys":
         "Taşımak için sürükle ya da ok tuşlarını kullan",
+    "Row above":
+        "Üste satır",
+    "Row below":
+        "Alta satır",
+    "Take this row out":
+        "Bu satırı çıkar",
+    "Column before":
+        "Sola sütun",
+    "Column after":
+        "Sağa sütun",
+    "Take this column out":
+        "Bu sütunu çıkar",
+    "Undo the last row or column":
+        "Son satır/sütun değişikliğini geri al",
+    "A table keeps at least one row and one column.":
+        "Tabloda en az bir satır ve bir sütun kalmalı.",
     "Join to the one before":
         "Öncekiyle birleştir",
     "left out":

@@ -52,7 +52,7 @@ def sheet_html(paragraphs):
         moves = f' data-item="{first["key"][0]}"' if "key" in first else ""
         if "table" in first:
             rows = []
-            for row in first["table"]["rows"]:
+            for number, row in enumerate(first["table"]["rows"]):
                 cells = []
                 for cell in row:
                     lines, parts = 0, []
@@ -60,9 +60,9 @@ def sheet_html(paragraphs):
                         texts = zip(cell["texts"][lines:lines + spot[3]], cell["styles"][lines:], cell["doubts"][lines:], cell["colors"][lines:])
                         parts.append(spot_html(spot, "\n".join(text_html(text, first["formulas"], *found) for text, *found in texts), box=spot[4]))
                         lines += spot[3]
-                    cells.append(f'<td colspan="{cell["span"]}">{"".join(parts)}</td>')
+                    cells.append(f'<td colspan="{cell["span"]}" data-row="{number}" data-column="{cell["column"]}">{"".join(parts)}</td>')
                 rows.append(f"<tr>{''.join(cells)}</tr>")
-            result.append(f'<div class="block"{moves}>{grip * bool(moves)}<div class="scroll"><table>{"".join(rows)}</table></div></div>')
+            result.append(f'<div class="block"{moves}{" data-reshaped" * bool(first.get("steps"))}>{grip * bool(moves)}<div class="scroll"><table>{"".join(rows)}</table></div></div>')
         elif "pictures" in first:
             parts = []
             for picture in first["pictures"]:
@@ -81,12 +81,14 @@ def sheet_html(paragraphs):
 
 
 def sheet_spots(paragraphs):
-    """(place, text as read, correction or None, "text", "head", "cell" or "picture") of everything on a sheet."""
+    """(place, text as read, correction or None, "text", "head", "cell", "picture" or "gone") of everything on a sheet."""
     found = {}
     for paragraph in paragraphs:
         if "table" in paragraph:
             for cell in (cell for row in paragraph["table"]["rows"] for cell in row):
                 found.update({spot[0]: (*spot[:3], "cell") for spot in cell.get("spots", ())})
+            # What stood in a row that was taken out comes back with it.
+            found.update({spot[0]: (*spot[:3], "gone") for spot in paragraph["table"].get("gone", ())})
         elif "pictures" in paragraph:
             found.update({picture["spot"][0]: (*picture["spot"], "picture") for picture in paragraph["pictures"]})
         else:
@@ -165,8 +167,8 @@ class Checker:
                 continue
             pattern, places = whole_word(old), []
             for index, spots in sorted(self.spots.items()):
-                for place, source, now, _ in spots:
-                    found = pattern.search(source) if now is None else None
+                for place, source, now, kind in spots:
+                    found = pattern.search(source) if now is None and kind != "gone" else None
                     if found:
                         start, end = max(0, found.start() - 40), found.end() + 40
                         places.append({"sheet": index, "place": place, "title": self.title(index),
@@ -175,17 +177,17 @@ class Checker:
                 best = {"old": old, "new": next(iter(new)), "places": places}
         return best
 
-    def keep(self, index, changes, order=None):
+    def keep(self, index, changes, order=None, shapes=None):
         """Save corrections of one sheet: {(place, source): text, or None for what was read},
-        and the `order` of its paragraphs."""
+        the `order` of its paragraphs and the `shapes` of its tables."""
         entry, number = self.places[index]
         # By the text as it is read today; an older correction may know it a little differently.
         self.sheet(index)
         now = {(place, source): text for place, source, text, _ in self.spots[index]}
         now.update((spot, text) for spot, text in changes.items() if spot in now)
         known = self.book.corrections(entry["name"])
-        fixes = [fix for fix in known if fix["sheet"] != number or "order" in fix and order is None]
-        fixes += [fix for fix in self.lost[index] if "order" not in fix] + ([{"sheet": number, "order": order}] if order else [])
+        fixes = [fix for fix in known if fix["sheet"] != number or "order" in fix and order is None or "steps" in fix and shapes is None]
+        fixes += [fix for fix in self.lost[index] if "was" in fix] + ([{"sheet": number, "order": order}] if order else []) + (shapes or [])
         fixes += [{"sheet": number, "place": place, "was": was, "now": text.replace("\r", "")}
                   for (place, was), text in now.items() if text is not None]
         self.book.correct(entry["name"], fixes)
@@ -202,8 +204,8 @@ class Checker:
                     return {}
                 pattern, touched = whole_word(offer["old"]), collections.defaultdict(dict)
                 for index, spots in list(self.spots.items()):
-                    for place, source, now, _ in spots:
-                        if now is None and pattern.search(source):
+                    for place, source, now, kind in spots:
+                        if now is None and kind != "gone" and pattern.search(source):
                             touched[index][place, source] = pattern.sub(lambda _: offer["new"], source)
                 for index, changes in touched.items():
                     self.keep(index, changes)
@@ -230,6 +232,8 @@ class Checker:
                 # Back where it was read, there is nothing left to remember.
                 self.keep(index, {}, order if order != sorted(order) else [])
                 return self.sheet(index)
+            if kind == "table":
+                return self.reshape(index, wish)
             place, was = wish["place"], wish["was"]
             if not isinstance(place, int) or not isinstance(was, str):
                 raise ValueError("bad request")
@@ -258,6 +262,36 @@ class Checker:
                 raise ValueError("bad request")
             return self.sheet(index)
 
+    def reshape(self, index, wish):
+        """Put a row or a column into a table or take one out, or undo the last such step."""
+        entry, number = self.places[index]
+        paragraph = next((one for one in self.paragraphs(index) if "table" in one and one.get("key", ())[:1] == (wish["item"],)), None)
+        if paragraph is None or wish["do"] not in ("row+", "row-", "column+", "column-", "undo"):
+            raise ValueError("bad request")
+        shapes = [fix for fix in self.book.corrections(entry["name"]) if fix["sheet"] == number and "steps" in fix]
+        mine = next((fix for fix in shapes if fix["steps"] == paragraph.get("steps")), None)
+        shape = dict(mine or {"sheet": number, "place": paragraph["key"][0], "table": paragraph["key"][1], "steps": []})
+        others, changes = [fix for fix in shapes if fix is not mine], {}
+        if wish["do"] == "undo":
+            if not shape["steps"]:
+                raise ValueError("bad request")
+            *shape["steps"], last = shape["steps"]
+            # Its cells are gone, and so is what was written in them.
+            changes = {spot[:2]: None for spot in self.spots[index] if spot[0] < 0 and -spot[0] // 100 == last[2]}
+        else:
+            size = table_size(paragraph["table"])[wish["do"].startswith("column")]
+            at = wish["at"]
+            if not isinstance(at, int) or not 0 <= at < size + wish["do"].endswith("+"):
+                raise ValueError("bad request")
+            if wish["do"].endswith("-") and size == 1:
+                raise ValueError(say("A table keeps at least one row and one column."))
+            step = 1 + max((step[2] for fix in shapes for step in fix["steps"]), default=0)
+            shape["steps"] = [*shape["steps"], [wish["do"], at, step]]
+        if mine is None:
+            shape["size"] = table_size(paragraph["table"])
+        self.keep(index, changes, shapes=others + [shape] * bool(shape["steps"]))
+        return self.sheet(index)
+
     def picture(self, index):
         entry, number = self.places[index]
         return self.book.pages / self.book.record(entry["name"])["sheets"][number]["image"]
@@ -271,7 +305,8 @@ class Checker:
         words = {"left": say("{count} doubtful places left", count="{count}"), "none": say("Nothing doubtful left"),
                  "save": say("Save (Ctrl+Enter)"), "cancel": say("Cancel (Esc)"), "undo": say("Back to what was read"),
                  "hint": say("$x^2$ is a formula, **bold**, *italic*, ## heading. A new line starts a new paragraph; empty removes it."),
-                 "join": say("Join to the one before"), "out": say("left out"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
+                 "join": say("Join to the one before"), "above": say("Row above"), "below": say("Row below"), "norow": say("Take this row out"),
+                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}

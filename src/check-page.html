@@ -27,8 +27,8 @@ mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.
 .ink{color:var(--ink-color)}@media (prefers-color-scheme:dark){.ink{color:color-mix(in srgb,var(--ink-color),#fff 50%)}}
 .over{border-top:1px solid;margin-inline:1px;padding-top:1px}.under{border-bottom:1px solid}
 .p img{max-width:100%;max-height:340px;background:#fff}
-.scroll{overflow-x:auto;margin:10px 0}table{border-collapse:collapse}td{border:1px solid var(--line);vertical-align:top;padding:2px 4px;min-width:3em}td .p{margin:0;padding:1px 6px}
-.ok{font:13px system-ui,sans-serif;padding:1px 8px;margin-left:8px;background:var(--paper);color:var(--done)}
+.scroll{overflow-x:auto;margin:10px 0}table{border-collapse:collapse}td{border:1px solid var(--line);vertical-align:top;padding:2px 4px;min-width:3em}td .p{margin:0;padding:1px 6px;min-height:1.6em}td .edit{min-width:17em;margin:4px 0}.table{border-top:1px solid var(--line);padding-top:8px}
+.ok{white-space:nowrap;font:13px system-ui,sans-serif;padding:1px 8px;margin-left:8px;background:var(--paper);color:var(--done)}
 .hint{font:inherit;font-size:.85em;padding:0 7px;margin:0 3px;background:var(--paper);color:var(--act);border-color:var(--act)}
 .drop,.undo{font:13px system-ui,sans-serif;padding:1px 8px;margin-left:8px;background:var(--paper)}.picture{cursor:default}
 #offer{display:none;position:sticky;top:-18px;z-index:3;margin:-18px -10px 14px;padding:12px;background:var(--paper);border:1px solid var(--act);border-radius:0 0 8px 8px;font:14px system-ui,sans-serif}
@@ -73,7 +73,13 @@ function edit(p){if(open)open();light(p,true);const box=document.createElement("
  const add=(name,does,main)=>{const b=document.createElement("button");b.textContent=name;b.onclick=does;if(main)b.className="main";row.append(b)};
  const shut=()=>{box.replaceWith(p);open=null},keep=()=>save(p,area.value);
  add(W.save,keep,1);add(W.cancel,shut);if(p.matches(".block>.p")&&!p.classList.contains("zone")&&p.parentNode.previousElementSibling)add(W.join,async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});show(await ask("join",{sheet:at,place:+p.dataset.place,was:p.dataset.was}));text.scrollTop=y;pages()});if(p.dataset.now!==undefined)add(W.undo,()=>save(p,null));
- const hint=document.createElement("small");hint.textContent=W.hint;row.append(hint);box.append(area,row);p.replaceWith(box);area.focus();open=()=>area.value===old?shut():keep();
+ const cell=p.closest("td"),block=p.closest(".block"),grid=document.createElement("div");
+ if(cell){grid.className="table";const r=+cell.dataset.row,c=+cell.dataset.column,change=(name,what,n)=>{const b=document.createElement("button");b.textContent=name;grid.append(b);
+  b.onclick=async()=>{const y=text.scrollTop;if(area.value!==old)await ask("fix",{sheet:at,place:+p.dataset.place,was:p.dataset.was,now:area.value});
+   show(await ask("table",{sheet:at,item:+block.dataset.item,do:what,at:n}));text.scrollTop=y;pages()}};
+  change(W.above,"row+",r);change(W.below,"row+",r+1);change(W.norow,"row-",r);change(W.before,"column+",c);change(W.after,"column+",c+cell.colSpan);change(W.nocolumn,"column-",c);
+  if("reshaped"in block.dataset)change(W.step,"undo",0)}
+ const hint=document.createElement("small");hint.textContent=W.hint;row.append(hint);box.append(area,row);if(cell)box.append(grid);p.replaceWith(box);area.focus();open=()=>area.value===old?shut():keep();
  area.onkeydown=e=>{if(e.key=="Escape"){e.stopPropagation();shut()}if(e.key=="Enter"&&(e.ctrlKey||e.metaKey)){e.preventDefault();keep()}}}
 async function move(item,before){if(open)return tell(W.first);const y=text.scrollTop;show(await ask("move",{sheet:at,item,before}));text.scrollTop=y;const b=page.querySelector(`[data-item="${item}"]`);
  if(b){b.scrollIntoView({block:"nearest"});b.querySelector(".grip").focus();const p=b.querySelector(".p");if(p)light(p,true)}}

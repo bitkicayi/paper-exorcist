@@ -101,24 +101,31 @@ def corrected(paragraphs, fixes):
     A correction knows what it corrects by its text. Should a later reading differ a
     little, the most similar paragraph gets it. Each paragraph and cell learns its
     "source", and "fixed" when a person has seen it. A correction with an "order" says
-    how the paragraphs, tables and pictures follow each other.
+    how the paragraphs, tables and pictures follow each other, one with "steps" which rows
+    and columns of a table came and went. The cells of new ones have places below zero.
     """
-    orders, fixes = [fix for fix in fixes if "order" in fix], [fix for fix in fixes if "order" not in fix]
-    spots = []
+    orders, shapes = [fix for fix in fixes if "order" in fix], [fix for fix in fixes if "steps" in fix]
+    fresh = {fix["place"]: fix for fix in fixes if "was" in fix and fix["place"] < 0}
+    fixes = [fix for fix in fixes if "was" in fix and fix["place"] >= 0]
+    spots, blank = [], []
     for number, paragraph in enumerate(paragraphs):
         if "table" in paragraph:
             for row in paragraph["table"]["rows"]:
                 for cell in row:
                     spots += [(number, cell, i, written(text, paragraph["formulas"], spans))
                               for i, (text, spans) in enumerate(zip(cell["texts"], cell["styles"]))]
+                    if not cell["texts"] and not cell["merged"]:
+                        blank.append((number, cell, 0, ""))
         elif "pictures" in paragraph:
             spots += [(number, picture, i, "![]") for i, picture in enumerate(paragraph["pictures"])]
         else:
             spots.append((number, None, 0, written(paragraph["text"], paragraph["formulas"], paragraph["styles"], paragraph["heading"])))
+    # Empty cells can be filled. They come last, so that they move no other place.
+    spots += blank
     # What each paragraph, table or picture is known by when it moves.
     keys = {}
     for place, (number, _, _, source) in enumerate(spots):
-        if "zone" not in paragraphs[number]:
+        if "zone" not in paragraphs[number] and (source or number not in keys):
             place, known = keys.get(number, (place, ""))
             keys[number] = place, f"{known}\t{source}" if known else source
     chosen, lost = {}, []
@@ -148,9 +155,10 @@ def corrected(paragraphs, fixes):
             continue
         if cell is not None:
             table = result[number][0]
-            cell.setdefault("spots", []).insert(0, (place, source, now, len(lines) if now is not None else 1, cell["boxes"][i]))
+            empty = not cell["texts"]
+            cell.setdefault("spots", []).insert(0, (place, source, now, len(lines) if now is not None else int(not empty), None if empty else cell["boxes"][i]))
             if now is not None:
-                parts, before, inks = [], cell["texts"][i], cell["colors"][i]
+                parts, before, inks = [], "" if empty else cell["texts"][i], () if empty else cell["colors"][i]
                 for line in lines:
                     text, table["formulas"], styles, _ = unwritten(line, table["formulas"])
                     parts.append((text, styles))
@@ -171,6 +179,30 @@ def corrected(paragraphs, fixes):
     for number, key in keys.items():
         for part in result[number]:
             part["key"] = key
+    tables = {number: key for number, key in keys.items() if "table" in paragraphs[number]}
+    for fix in shapes:
+        same = [number for number, key in tables.items() if key[1] == fix["table"]]
+        number = min(same, key=lambda number: abs(tables[number][0] - fix["place"]), default=None)
+        if number is None:
+            alike, number = max(((difflib.SequenceMatcher(None, fix["table"], key[1], autojunk=False).ratio(), number) for number, key in tables.items()
+                                 if fix["size"] == table_size(paragraphs[number]["table"])), default=(0, None))
+            number = number if alike > 0.8 else None
+        if number is None:
+            lost.append(fix)
+            continue
+        del tables[number]
+        paragraph = result[number][0]
+        paragraph["steps"] = fix["steps"]
+        paragraph["table"] = reshaped(paragraph["table"], fix["steps"])
+        for cell in (cell for row in paragraph["table"]["rows"] for cell in row if cell.get("new") is not None):
+            now = fresh.pop(cell["new"], {}).get("now")
+            lines = [line for line in (now or "").split("\n") if line.strip()]
+            cell["spots"] = [(cell["new"], "", now, len(lines), None)]
+            for line in lines:
+                text, paragraph["formulas"], styles, _ = unwritten(line, paragraph["formulas"])
+                for name, value in (("texts", text), ("styles", styles), ("doubts", []), ("colors", [])):
+                    cell[name].append(value)
+    lost += fresh.values()
     sequence = sorted(result)
     for fix in orders:
         moved = in_order(keys, fix["order"])
@@ -181,6 +213,70 @@ def corrected(paragraphs, fixes):
             free = iter(moved)
             sequence = [next(free) if number in keys else number for number in sequence]
     return [paragraph for number in sequence for paragraph in result[number]], lost
+
+
+def table_size(table):
+    return [len(table["rows"]), len(table["widths"])]
+
+
+def reshaped(table, steps):
+    """A table with rows and columns put in or taken out: "row+", "row-", "column+" or
+    "column-", where, and a number that names the new cells for good."""
+    rows, widths = [[dict(cell) for cell in row] for row in table["rows"]], list(table["widths"])
+    gone = list(table.get("gone", ()))
+    empty = {"texts": (), "styles": (), "doubts": (), "colors": (), "boxes": (), "lines": ()}
+
+    def new(cell, name, **changes):
+        return dict(cell, **{key: [] for key in empty}, **{"spots": [], "merged": False, "new": -(100 * name[0] + name[1] + 1), **changes})
+
+    for kind, at, *name in steps:
+        if kind == "row+":
+            model, below = rows[max(0, at - 1)], rows[at] if at < len(rows) else ()
+            joined = {cell["column"] for cell in below if cell["merged"]}
+            rows.insert(at, [new(cell, (name[0], i), merged=cell["column"] in joined) for i, cell in enumerate(model)])
+        elif kind == "row-" and len(rows) > 1:
+            row = rows.pop(at)
+            gone += [spot for cell in row for spot in cell.get("spots", ())]
+            below = rows[at] if at < len(rows) else ()
+            for i, cell in enumerate(below):
+                over = next((other for other in row if other["column"] == cell["column"]), None)
+                if cell["merged"] and over and not over["merged"]:
+                    # The cell that reached down here goes on without its top.
+                    gone = [spot for spot in gone if spot not in over.get("spots", ())]
+                    below[i] = dict(over, bottom=cell["bottom"])
+            edge, side = (rows[0], "top") if at == 0 else (rows[-1], "bottom") if at == len(rows) else ((), "")
+            for cell in edge:
+                cell[side] = cell[side] or any(other[side] for other in row)
+        elif kind == "column+":
+            for number, row in enumerate(rows):
+                inside = next((cell for cell in row if cell["column"] < at < cell["column"] + cell["span"]), None)
+                place = sum(cell["column"] < at for cell in row)
+                for cell in row:
+                    cell["column"] += cell["column"] >= at
+                if inside:
+                    inside["span"] += 1
+                else:
+                    row.insert(place, new(row[max(0, place - 1)], (name[0], number), column=at, span=1))
+            total = sum(widths)
+            widths.insert(at, sorted(widths)[len(widths) // 2])
+            widths = [round(width * total / sum(widths)) for width in widths]
+        elif kind == "column-" and len(widths) > 1:
+            for row in rows:
+                for cell in [cell for cell in row if cell["column"] <= at < cell["column"] + cell["span"]]:
+                    if cell["span"] > 1:
+                        cell["span"] -= 1
+                        continue
+                    row.remove(cell)
+                    gone += cell.get("spots", ())
+                    edge, side = (row[:1], "left") if at == 0 else (row[-1:], "right") if at == len(widths) - 1 else ((), "")
+                    for other in edge:
+                        other[side] = other[side] or cell[side]
+                for cell in row:
+                    cell["column"] -= cell["column"] > at
+            total = sum(widths)
+            del widths[at]
+            widths = [round(width * total / sum(widths)) for width in widths]
+    return dict(table, rows=rows, widths=widths, gone=gone)
 
 
 def in_order(keys, order):
@@ -252,7 +348,7 @@ def corrected_words(words, formulas, paragraphs):
             for cell in (cell for row in group[0]["table"]["rows"] for cell in row):
                 line = 0
                 for _, _, now, count, box in cell.get("spots", ()):
-                    if now is not None:
+                    if now is not None and box:
                         inside = [i for i in group[0]["words"] if box[0] <= words[i][1] + words[i][3] / 2 <= box[2]
                                   and box[1] <= words[i][2] + words[i][4] / 2 <= box[3]]
                         replace(sorted(inside, key=lambda i: words[i][1]), " ".join(
