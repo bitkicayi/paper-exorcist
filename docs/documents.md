@@ -1,0 +1,76 @@
+# Word, Markdown and LaTeX documents
+
+- [What you get](#what-you-get)
+- [Text and headings](#text-and-headings)
+- [Formulas](#formulas)
+- [Pictures](#pictures)
+- [Tables](#tables)
+- [Markdown and LaTeX](#markdown-and-latex)
+- [What is not carried over](#what-is-not-carried-over)
+
+## What you get
+
+If the `-o` name ends in `.docx`, `.md` or `.tex`, you get the text of the photos as an editable document instead of a PDF of the pages. This needs OCR, so it cannot be combined with `--no-ocr`.
+
+The document is only as good as the OCR behind it. See [Accuracy](accuracy.md) for measured results, and use the [check page](books.md#the-check-page) to correct it next to the photos.
+
+## Text and headings
+
+- **Paragraphs.** Wrapped lines are joined into paragraphs, and words divided at the end of a line or page are put back together. Justified text stays justified.
+- **Headings.** Larger letters with space around them, a line that sticks out to the left, or a short line entirely in bold become Word headings and appear in the navigation pane.
+- **Bold and italic.** Both are measured in the photo. Words of one or two letters are too short to measure and follow their neighbors.
+- **Colors.** Colored text gets the nearest of eight colors. Only blue has been tested on real photos. `--no-colors` makes all text black.
+- **Lists.** Bulleted lists are kept, with a hanging indent.
+- **Headers and footers.** Running heads and page numbers move into Word's header and footer.
+- **Printed tables of contents.** They keep their dot leaders and right-aligned page numbers.
+- **Pages.** Each photo starts a new page. If the text is a few lines too long, line spacing and then letter size are reduced slightly. The estimate was checked in LibreOffice; Word may differ by a line or two.
+
+`--contents` adds a clickable table of contents, made from the headings, at the beginning of the document. It has no page numbers. In a PDF, headings always become bookmarks.
+
+## Formulas
+
+```bash
+make install-formulas
+```
+
+After this optional download of about 250 MB, formulas in a `.docx` become Word equations that you can click and edit: fractions, sums, roots, matrices and quantifiers, within a sentence or on a line of their own. In `.md` and `.tex` files they are written as LaTeX. Everything runs on your computer and takes about half a second per formula.
+
+Formulas the program is unsure about are marked yellow. It can also be wrong without noticing, so compare formulas with the photo. `--no-formulas` turns this feature off.
+
+Fractions, sets, quantifiers, probabilities, sums and products have been tested on real photos. Matrices have only been tested on a synthetic photo. On synthetic photos, floor brackets (`⌊x⌋`) and large union signs were read incorrectly.
+
+**License note.** The two neural networks come from [Pix2Text](https://github.com/breezedeus/Pix2Text). They are downloaded during installation and are not part of this repository. Both model pages state the MIT license, but the file of the formula finder itself states AGPL-3.0. Keep this in mind if you want to redistribute it. The files are in `~/.local/share/paper-exorcist/formulas`, and `make uninstall` removes them.
+
+## Pictures
+
+Drawings, plots and photographs are cut out and placed between the same paragraphs as on the page. Labels inside a drawing stay part of the picture; the caption below it becomes text. Karnaugh maps and boxes connected by arrows are also kept as pictures. Definitions in a frame are treated as text.
+
+Hands, the desk and the edge of the neighboring page are recognized and left out in most cases.
+
+Known limits:
+
+- A figure that is cut off by the edge of the photo may be mistaken for a finger and left out.
+- Text beside a picture is placed below it, sometimes in the wrong order.
+
+`--no-figures` leaves out all pictures.
+
+## Tables
+
+Tables with ruled lines become Word tables with the same columns, borders, merged cells and alignment. Every cell is read a second time by itself, which makes numbers more reliable. Zeros and ones in truth tables are recognized by their shape. Check the numbers anyway, because a wrong digit is hard to notice.
+
+Tables without vertical lines are recognized if the gaps between the columns run through every row. They need at least three columns, or two columns with bold headings. This has been tested on only a few tables from real books.
+
+## Markdown and LaTeX
+
+```bash
+paper-exorcist -o notes.md photos.zip
+paper-exorcist -o notes.tex photos.zip
+```
+
+Both contain the same paragraphs, headings, lists, tables and formulas as the Word document. Pictures are saved in a folder beside the file, such as `notes-images/`. Both formats also work with `--book`, including your corrections.
+
+The `.tex` file has its own preamble and uses only common packages. It has never been compiled by the author; if it causes errors, please open an issue. Markdown files contain no colors.
+
+## What is not carried over
+
+Fonts and letter sizes are not kept, except that headings are larger. The `.docx` files are checked in LibreOffice. An earlier version was also opened in Microsoft Word and Google Docs, where the result was good but not perfect.
