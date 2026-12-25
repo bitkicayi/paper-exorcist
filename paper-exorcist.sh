@@ -2808,6 +2808,16 @@ def digit_shapes(line, bare, letter):
     return digits or None
 
 
+def mend_digits(lines, shapes):
+    """Below its title a column of zeros and ones has no room for a J or a 185, if the shape says 1."""
+    body = [line["text"] for line in lines[1:]]
+    if sum(text in ("0", "1", "□") for text in body) < max(3, 0.6 * len(body)):
+        return
+    for line, shape in zip(lines[1:], shapes[1:]):
+        if shape in ("0", "1") and line["text"] and not re.fullmatch("[2-9□]|" + shape, line["text"]):
+            line["text"], line["doubt"] = shape, True
+
+
 def mend_ticks(lines):
     """Where ticks stand one below the other, a 'v' as big as they are is one, too."""
     ticks = [line for line in lines if line["text"] == "✓"]
@@ -2914,10 +2924,12 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
             line["text"], line["doubt"] = "1", True
         # Alone in its cell, a Y looks like a yen to Tesseract.
         line["text"] = {"¥": "Y", "|": "1"}.get(line["text"], line["text"])
+    seen = {id(line): digits for line, digits in zip(lines, shapes)}
     for table in tables:
         for column in range(len(table["columns"])):
             alone = [cell["lines"][0][0] for row in table["rows"] for cell in row
                      if cell["column"] == column and cell["span"] == 1 and len(cell["lines"]) == 1]
+            mend_digits(alone, [seen[id(line)] for line in alone])
             mend_ticks(alone)
             mend_counting(alone, formulas, rows, columns)
         # A row of smudges.
@@ -5292,10 +5304,13 @@ def fit_formulas(boxes, page, letter):
         level = (middle_y > y0) & (middle_y < y1)
         # Steps of a proof, one above the other, with a remark beside each: every step
         # belongs on the line of its remark.
-        beside = np.sort(middle_y[level & (tall > 0.5 * letter) & (tall < 1.7 * letter)
-                                  & (middle_x > x1 + 0.5 * letter) & (middle_x < x1 + 20 * letter)])
-        groups = np.split(beside, np.flatnonzero(np.diff(beside) > 0.7 * letter) + 1)
-        lines = [float(np.median(group)) for group in groups if len(group) >= 3]
+        beside = np.flatnonzero(level & (tall > 0.5 * letter) & (tall < 1.7 * letter)
+                                & (middle_x > x1 + 0.5 * letter) & (middle_x < x1 + 20 * letter))
+        beside = beside[np.argsort(middle_y[beside])]
+        groups = [group for group in np.split(beside, np.flatnonzero(np.diff(middle_y[beside]) > 0.7 * letter) + 1) if len(group) >= 3]
+        # What starts much further out is no remark but the next page.
+        start = min((middle_x[group].min() for group in groups), default=0)
+        lines = [float(np.median(middle_y[group])) for group in groups if middle_x[group].min() < start + 8 * letter]
         if not alone or len(lines) < 2:
             rows.append((x0, y0, x1, y1, alone))
             continue

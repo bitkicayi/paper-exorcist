@@ -531,6 +531,12 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertLess(boxes[1][1], 161)
         self.assertLess(boxes[3][2], 126)
 
+        # A sum with its limits, its number, and the next page further out, one line lower: no steps.
+        page[:] = 255
+        for x, y in [*((x, 100) for x in range(100, 300, 40)), (180, 140), (200, 140), *((x, 100) for x in (340, 370, 400)), *((x, 140) for x in (600, 630, 660))]:
+            cv2.rectangle(page, (x, y), (x + 14, y + 20), 0, -1)
+        self.assertEqual(len(engine["fit_formulas"]([(90, 90, 290, 170, True)], page, 20)[0]), 1)
+
         def words(line, top, *texts):
             return [(text, 0.2 + 0.1 * i, top, 0.09, 0.02, ("1", str(line), "1", "1")) for i, text in enumerate(texts)]
 
@@ -867,6 +873,19 @@ class PaperExorcistTest(unittest.TestCase):
         # Numbers are the business of each page, and what a person wrote is not touched.
         self.assertEqual(settled(paragraph("Birds 11", "header"), paragraph("Birds 12", "header"), paragraph("Birbs 13", "header"),
                                  dict(paragraph("Birbs 14", "header"), fixed=True)), ["Birds 11", "Birds 12", "Birds 13", "Birbs 14"])
+
+    def test_a_column_of_digits_has_no_room_for_a_j(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+
+        def mended(texts, shapes):
+            lines = [{"text": text, "doubt": False} for text in texts]
+            engine["mend_digits"](lines, shapes)
+            return [line["text"] for line in lines]
+
+        self.assertEqual(mended(["J", "0", "185", "1", "J", "0"], ["1", "0", "1", "1", "1", "0"]), ["J", "0", "1", "1", "1", "0"])
+        self.assertEqual(mended(["x", "0", "7", "1", "1", "□"], [None, "0", "1", "1", "1", "□"]), ["x", "0", "7", "1", "1", "□"])
+        self.assertEqual(mended(["x", "J", "K", "1"], [None, "1", None, "1"]), ["x", "J", "K", "1"])
 
     def test_limits_go_back_under_their_sum(self):
         engine = {"__name__": "engine"}

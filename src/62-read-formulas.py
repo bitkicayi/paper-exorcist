@@ -71,10 +71,13 @@ def fit_formulas(boxes, page, letter):
         level = (middle_y > y0) & (middle_y < y1)
         # Steps of a proof, one above the other, with a remark beside each: every step
         # belongs on the line of its remark.
-        beside = np.sort(middle_y[level & (tall > 0.5 * letter) & (tall < 1.7 * letter)
-                                  & (middle_x > x1 + 0.5 * letter) & (middle_x < x1 + 20 * letter)])
-        groups = np.split(beside, np.flatnonzero(np.diff(beside) > 0.7 * letter) + 1)
-        lines = [float(np.median(group)) for group in groups if len(group) >= 3]
+        beside = np.flatnonzero(level & (tall > 0.5 * letter) & (tall < 1.7 * letter)
+                                & (middle_x > x1 + 0.5 * letter) & (middle_x < x1 + 20 * letter))
+        beside = beside[np.argsort(middle_y[beside])]
+        groups = [group for group in np.split(beside, np.flatnonzero(np.diff(middle_y[beside]) > 0.7 * letter) + 1) if len(group) >= 3]
+        # What starts much further out is no remark but the next page.
+        start = min((middle_x[group].min() for group in groups), default=0)
+        lines = [float(np.median(middle_y[group])) for group in groups if middle_x[group].min() < start + 8 * letter]
         if not alone or len(lines) < 2:
             rows.append((x0, y0, x1, y1, alone))
             continue

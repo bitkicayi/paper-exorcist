@@ -687,6 +687,16 @@ def digit_shapes(line, bare, letter):
     return digits or None
 
 
+def mend_digits(lines, shapes):
+    """Below its title a column of zeros and ones has no room for a J or a 185, if the shape says 1."""
+    body = [line["text"] for line in lines[1:]]
+    if sum(text in ("0", "1", "□") for text in body) < max(3, 0.6 * len(body)):
+        return
+    for line, shape in zip(lines[1:], shapes[1:]):
+        if shape in ("0", "1") and line["text"] and not re.fullmatch("[2-9□]|" + shape, line["text"]):
+            line["text"], line["doubt"] = shape, True
+
+
 def mend_ticks(lines):
     """Where ticks stand one below the other, a 'v' as big as they are is one, too."""
     ticks = [line for line in lines if line["text"] == "✓"]
@@ -793,10 +803,12 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
             line["text"], line["doubt"] = "1", True
         # Alone in its cell, a Y looks like a yen to Tesseract.
         line["text"] = {"¥": "Y", "|": "1"}.get(line["text"], line["text"])
+    seen = {id(line): digits for line, digits in zip(lines, shapes)}
     for table in tables:
         for column in range(len(table["columns"])):
             alone = [cell["lines"][0][0] for row in table["rows"] for cell in row
                      if cell["column"] == column and cell["span"] == 1 and len(cell["lines"]) == 1]
+            mend_digits(alone, [seen[id(line)] for line in alone])
             mend_ticks(alone)
             mend_counting(alone, formulas, rows, columns)
         # A row of smudges.
