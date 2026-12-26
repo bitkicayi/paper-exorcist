@@ -7323,45 +7323,197 @@ def moved_text(target, source, count, glue):
     return target, source
 
 
+def bare(text):
+    """Only the letters, all of them small. A capital I may be either of the two Turkish ones."""
+    return re.sub(r"[\W\d_]", "", re.sub("[İIı]", "i", text)).lower()
+
+
+def alike(one, other):
+    return difflib.SequenceMatcher(None, one, other, autojunk=False).ratio()
+
+
+def most_common_text(texts):
+    """The one that was read most often; of two, the one without a speck at its end."""
+    counted = collections.Counter(texts)
+    return max(counted, key=lambda text: (counted[text], -len(text)))
+
+
+def head_words(head):
+    """The words of a running head. A logo may have been read as a formula: then its letters count."""
+    def letters(mark):
+        number = ord(mark.group()) - FORMULA_MARK
+        return re.sub(r"\\[A-Za-z]+|[^A-Za-z]", "", head["formulas"][number][2]) if number < len(head["formulas"]) else ""
+
+    result = []
+    for match in re.finditer(r"\S+", head["text"]):
+        text = match.group()
+        number = bool(re.fullmatch(r"\W*(?:\d[\d.]*|[ivxlc]{1,7})\W*", text)) and not FORMULA_MARKS.search(text)
+        formula = bool(FORMULA_MARKS.search(text))
+        result.append({"text": text, "number": number, "formula": formula, "bare": "" if number else bare(FORMULA_MARKS.sub(letters, text)),
+                       "doubt": formula or any(start < match.end() and match.start() < end for start, end, _ in head.get("doubts", ()))})
+    return result
+
+
+def head_families(heads):
+    """The heads that say the same, as far as one can tell."""
+    readings = list(dict.fromkeys(head["letters"] for head in heads))
+    family = {reading: reading for reading in readings}
+    for i, one in enumerate(readings):
+        for other in readings[:i]:
+            if family[one] != family[other] and alike(one, other) >= 0.8:
+                old = family[one]
+                family = {reading: family[other] if name == old else name for reading, name in family.items()}
+    result = {}
+    for head in heads:
+        result.setdefault(family[head["letters"]], []).append(head)
+    return [members for members in result.values() if len(members) >= 2]
+
+
+def head_slots(words, core, known):
+    """What a head has besides the `core` words all of its family share: a list for the place
+    before the first of them, between the first and the second, and so on. None if it is a
+    head of its own after all."""
+    slots, bares = [[] for _ in range(len(core) + 1)], [word["bare"] for word in words]
+    for step, a, b, c, d in difflib.SequenceMatcher(None, core, bares, autojunk=False).get_opcodes():
+        if step == "insert":
+            slots[a] += words[c:d]
+        elif step == "replace":
+            # Some of these are the core words, misread; the others stand beside them.
+            target = "".join(core[a:b])
+            likeness, _, start, end = max((alike(target, "".join(bares[i:j])), i - j, i, j) for i in range(c, d) for j in range(i + 1, d + 1))
+            if likeness < 0.5 and len(core) > 2 and (a == 0 or b == len(core)) and all(word["doubt"] for word in words[c:d] if not word["number"]):
+                # Nothing like it, but Tesseract did not believe it either: a logo.
+                start, end = c, d
+            elif likeness < 0.5 or all(word["bare"] in known for word in words[start:end]):
+                return None
+            slots[a] += words[c:start]
+            slots[b] += [word for word in words[start:end] if word["number"]] + words[end:d]
+    return slots
+
+
+def settle_head_words(slot, readings, logos, known):
+    """The words of one head at one place, where the heads of its family have these `readings`."""
+    words = [word for word in slot if not word["number"]]
+    text = "".join(word["bare"] for word in words)
+    if not words or all(word["bare"] in known for word in words):
+        return slot
+    # A word of the book that a bent corner spoiled on the other pages.
+    better = [word for word in readings if word["bare"] in known and alike(word["bare"], text) >= 0.6]
+    if better:
+        best = max(better, key=lambda word: alike(word["bare"], text))
+    else:
+        # The publisher's logo is no word of the book. It is what most of the pages take it for.
+        logo = max((name for name in logos if any(alike(word["bare"], name) >= 0.6 for word in readings)),
+                   key=lambda name: len(logos[name]), default=None)
+        if logo is None or len(logos[logo]) < 2 or alike(text, logo) < 0.6 and not all(word["doubt"] for word in words):
+            return slot
+        best = {"text": most_common_text(logos[logo])}
+    place = next(i for i, word in enumerate(slot) if word is words[0])
+    rest = [word for word in slot if word["number"]]
+    return rest[:place] + [dict(best, doubt=False, number=False)] + rest[place:]
+
+
+def settle_head_numbers(slots):
+    """The same place in all heads of a family. Numbers are the business of each page, but
+    the 9 of 'CHAPTER 9' is no g when the pages around it say 9."""
+    numbers = [[word["text"].strip(".,;:") for word in slot if word["number"]] for slot in slots]
+    ends = sum(bool(re.search(r"[.,;:]$", word["text"])) for slot in slots for word in slot if word["number"])
+    for i, slot in enumerate(slots):
+        around = [found for found in numbers[:i] if found][-2:] + [found for found in numbers[i + 1:] if found][:2]
+        if not numbers[i] and len(around) >= 2 and all(found == around[0] for found in around):
+            rest = [word for word in slot if len(word["bare"]) > 2 or not word["doubt"]]
+            slots[i] = rest + [{"text": number, "number": True, "doubt": False} for number in around[0]]
+        elif 2 * ends < sum(map(len, numbers)):
+            slots[i] = [dict(word, text=word["text"].rstrip(".,;:")) if word["number"] else word for word in slot]
+
+
+def beside_head(paragraph, head):
+    """A crumb of the logo or of the head itself, read as a line of its own."""
+    return (paragraph is not head and paragraph.get("text") and paragraph.get("box") and "zone" not in paragraph and not paragraph.get("fixed")
+            and len(bare(paragraph["text"])) <= 6 and sum(end - start for start, end, _ in paragraph.get("doubts", ())) >= len(paragraph["text"])
+            and min(paragraph["box"][3], head["box"][3]) > max(paragraph["box"][1], head["box"][1]))
+
+
+def running_head(paragraphs):
+    """The running head of a page, or the line at its top that may be one."""
+    head = next((paragraph for paragraph in paragraphs if paragraph.get("zone") == "header"), None)
+    if not head:
+        top = [paragraph for paragraph in paragraphs if "zone" not in paragraph][:2]
+        if len(top) == 2 and top[1].get("box") and beside_head(top[0], top[1]):
+            top = top[1:]
+        # Letters as big as those of a title are one.
+        head = top[0] if top and top[0].get("box") and top[0]["box"][1] < 0.15 and top[0].get("heading") != 1 else None
+    if not head or head.get("fixed") or not head.get("text") or "code" in head or len(head["text"]) > 80 or "\n" in head["text"]:
+        return None
+    return head
+
+
 def settle_running_heads(pages):
     """Running heads say the same on page after page. Where a bent corner made 'pYRİŞİMSEL
-    AĞLAR' of one, or left it among the text, the other pages know better."""
-    def letters(text):
-        return re.sub(r"[\W\d_]", "", text).lower()
-
+    AĞLAR' of one, a logo beside it is a new word each time, or it was left among the text,
+    the other pages know better. They vote on each word."""
     heads = []
     for paragraphs in pages:
-        head = next((paragraph for paragraph in paragraphs if paragraph.get("zone") == "header"), None)
-        first = next((paragraph for paragraph in paragraphs if "zone" not in paragraph), None)
-        if not head and first and "box" in first and first.get("text") and first["box"] and first["box"][3] < 0.12:
-            head = first
-        if head and not head.get("fixed") and 4 <= len(letters(head["text"])) and len(head["text"]) <= 80 and "\n" not in head["text"]:
-            heads.append((paragraphs, head))
-    sure = collections.Counter(re.sub(r"\d+", "#", head["text"].strip()) for _, head in heads if not FORMULA_MARKS.search(head["text"]))
-    sure = {text: count for text, count in sure.items() if count >= 2}
-    for paragraphs, head in heads:
-        text = head["text"].strip()
-        best = max(sure, key=lambda other: (difflib.SequenceMatcher(None, letters(text), letters(other), autojunk=False).ratio(), sure[other]), default=None)
-        if best is None or difflib.SequenceMatcher(None, letters(text), letters(best), autojunk=False).ratio() < 0.8:
+        head = running_head(paragraphs)
+        words = head_words(head) if head else []
+        letters = "".join(word["bare"] for word in words)
+        if len(letters) >= 4:
+            heads.append({"page": paragraphs, "head": head, "words": words, "letters": letters})
+    ours = {id(head["head"]) for head in heads}
+    known = {bare(word) for paragraphs in pages for paragraph in paragraphs if paragraph.get("text") and id(paragraph) not in ours
+             and "zone" not in paragraph and "code" not in paragraph for word in paragraph["text"].split()}
+    families, logos = [], {}
+    for members in head_families(heads):
+        shared = collections.Counter(word for member in members for word in {word["bare"] for word in member["words"]} - {""})
+        shared = {word for word, count in shared.items() if count >= 2 and 2 * count > len(members)}
+        cores = [[word["bare"] for word in member["words"] if word["bare"] in shared] for member in members]
+        core = max(cores, key=lambda words: (len(set(words)), -len(words)))
+        # What a page has at its top now and then, like 'Exercise 5.1', is no running head.
+        if not core or not any("zone" in member["head"] for member in members) and (len(members) < 3 or len(core) < 2):
             continue
-        numbers = re.findall(r"\d+", text)
-        if best != re.sub(r"\d+", "#", text):
-            # The numbers are the page's own. One that was read as something else is the one all the others have.
-            others = [re.findall(r"\d+", other["text"]) for _, other in heads if re.sub(r"\d+", "#", other["text"].strip()) == best]
-            if len(numbers) != best.count("#"):
-                same = {tuple(found) for found in others}
-                if len(same) != 1:
-                    continue
-                numbers = list(same.pop())
-            count = iter(numbers)
-            head.update(text=re.sub("#", lambda _: next(count), best), styles=[], doubts=[], hints=[], colors=[])
-        if "zone" not in head:
-            head.update(zone="header", heading=0, left=0, first=0, before=0, tabs=[])
-            head["align"] = next((other["align"] for _, other in heads if other is not head and other.get("zone") == "header"
-                                  and re.sub(r"\d+", "#", other["text"].strip()) == best), None)
-            # Word wants the heads behind the text.
-            place = next(i for i, paragraph in enumerate(paragraphs) if paragraph is head)
-            paragraphs.append(paragraphs.pop(place))
+        for member in members:
+            member["slots"] = head_slots(member["words"], core, known)
+        members = [member for member in members if member["slots"]]
+        if len(members) < 2:
+            continue
+        for member in members:
+            for word in member["words"]:
+                if (word["bare"] in (core[0], core[-1]) or any(word is other for slot in (member["slots"][0], member["slots"][-1]) for other in slot)
+                        ) and len(word["bare"]) >= 3 and word["bare"] not in known:
+                    logos.setdefault(word["bare"], []).extend([] if word["formula"] else [word["text"]])
+        shown = [most_common_text([word["text"] for word in words if not word["formula"]] or [name])
+                 for name in core for words in [[word for member in members for word in member["words"] if word["bare"] == name]]]
+        families.append((members, shown))
+    for members, shown in families:
+        for place in range(len(shown) + 1):
+            readings = [word for member in members for word in member["slots"][place] if len(word["bare"]) >= 3 and not word["formula"]]
+            slots = [member["slots"][place] for member in members]
+            settle_head_numbers(slots)
+            if 2 * sum(any(word.get("bare") for word in slot) for slot in slots) >= len(members):
+                slots = [settle_head_words(slot, readings, logos, known) for slot in slots]
+            for member, slot in zip(members, slots):
+                member["slots"][place] = slot
+        for member in members:
+            head, paragraphs = member["head"], member["page"]
+            words = [word for slot, text in itertools.zip_longest(member["slots"], shown) for word in slot + ([{"text": text, "doubt": False}] if text else [])]
+            text, doubts = "", []
+            for word in words:
+                text += " " * bool(text)
+                doubts += [(len(text), len(text) + len(word["text"]), "?")] * word["doubt"]
+                text += word["text"]
+            if text != head["text"].strip():
+                head.update(text=text, styles=[], hints=[], colors=[])
+            head["doubts"] = doubts
+            if head.get("box"):
+                paragraphs[:] = [paragraph for paragraph in paragraphs if not beside_head(paragraph, head)]
+            if "zone" not in head:
+                head.update(zone="header", heading=0, left=0, first=0, before=0, tabs=[])
+                middle = (head["box"][0] + head["box"][2]) / 2
+                head["align"] = next((other["head"]["align"] for other in members if other is not member and "zone" in other["head"] and other["head"]["align"]),
+                                     "left" if middle < 0.4 else "right" if middle > 0.6 else "center")
+                # Word wants the heads behind the text.
+                place = next(i for i, paragraph in enumerate(paragraphs) if paragraph is head)
+                paragraphs.append(paragraphs.pop(place))
 
 
 def joined_pages(pages, whole):

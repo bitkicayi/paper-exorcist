@@ -875,6 +875,36 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual(settled(paragraph("Birds 11", "header"), paragraph("Birds 12", "header"), paragraph("Birbs 13", "header"),
                                  dict(paragraph("Birbs 14", "header"), fixed=True)), ["Birds 11", "Birds 12", "Birds 13", "Birbs 14"])
 
+        def doubtful(text, *words, **more):
+            return dict(paragraph(text, **more), doubts=[(text.index(word), text.index(word) + len(word), "?") for word in words])
+
+        # A logo beside the title is another word each time. Left and right pages vote on it
+        # together, and whoever read it as a formula has a vote too.
+        logo = dict(paragraph("Of Small Singing Birds\t\ue000", top=0.13), formulas=[((0, 0, 0, 0), False, r"\frac { n o b e l } { \sim }", 1.0)])
+        self.assertEqual(settled(doubtful("yobel The Great Book of Birds", "yobel"), doubtful("Of Small Singing Birds\tnobel.", "nobel."),
+                                 doubtful("Zr The Great Book of Birds", "Zr"), logo, doubtful("nobel The Great Book of Birds", "nobel"),
+                                 doubtful("Of Small Singing Birds\thohj", "hohj"), doubtful("motels The Great Book of Birds", "motels"),
+                                 doubtful("Of Small Singing Birds\tnobel", "nobel")),
+                         ["nobel The Great Book of Birds", "Of Small Singing Birds nobel"] * 4)
+        # What Tesseract was sure of stays, and so does a title that is there only once.
+        self.assertEqual(settled(paragraph("Eggs A Book of Birds 3", "header"), paragraph("Nests A Book of Birds 5", "header"),
+                                 paragraph("Nests A Book of Birds 7", "header"), paragraph("Songs of the Sea 9", "header")),
+                         ["Eggs A Book of Birds 3", "Nests A Book of Birds 5", "Nests A Book of Birds 7", "Songs of the Sea 9"])
+        # Nor does a number get lost where the word beside it changes.
+        self.assertEqual(settled(*(doubtful(f"The Great Book of Birds {logo} {number}", logo, zone="header")
+                                   for number, logo in ((21, "nobel"), (23, "hj"), (25, "nobel"), (27, "nobel")))),
+                         [f"The Great Book of Birds nobel {number}" for number in (21, 23, 25, 27)])
+        # Spoiled in another way on each page: the text of the book knows the word.
+        pages = [[doubtful(text, text.split()[0], zone="header"), paragraph("Many feathers were found.", top=0.3)]
+                 for text in ("pEATHERS TODAY", "FEATHERS TODAY", "yEATHERS TODAY", "gFATHERS TODAY")]
+        self.assertEqual([page[0]["text"] for page in engine["joined_pages"](pages, False)], ["FEATHERS TODAY"] * 4)
+        # A crumb of the logo on a line of its own goes; exercises at the top of pages are no heads.
+        crumb = doubtful("2h", "2h", top=0.03)
+        pages = [[paragraph("The Great Book"), crumb, paragraph("Text.", top=0.3)], [paragraph("The Great Book"), paragraph("Text.", top=0.3)],
+                 [paragraph("The Great Book"), paragraph("Text.", top=0.3)]]
+        self.assertEqual([p["text"] for p in engine["joined_pages"](pages, False)[0]], ["Text.", "The Great Book"])
+        self.assertEqual(settled(*(paragraph(f"Exercise 5.{number}") for number in range(1, 5))), [None] * 4)
+
     def test_a_column_of_digits_has_no_room_for_a_j(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
