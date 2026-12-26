@@ -55,7 +55,7 @@ everything happens on your own computer. the ghosts are not uploaded anywhere.
 
 ## does it work
 
-often. it met three books it had never seen. two of the first dates went like this:
+often. it met four books it had never seen. two of the first dates went like this:
 
 | | a logic book | a deep learning book |
 | :--- | :--- | :--- |
@@ -64,6 +64,8 @@ often. it met three books it had never seen. two of the first dates went like th
 | pages that looked fine at a glance | about 29 of 44 | about 8 of 19 |
 
 the third book was about hardware, with program code in it. the exorcist found 77.7% of the words and the book did not call back. code stays code now.
+
+the fourth was marcus aurelius on a shaggy carpet. the exorcist refused to look at a single page, because an iphone hides a second picture in every photo. then it found 98.6% of the words and remained calm about it. footnotes are footnotes now.
 
 it read a thumb as an equation. we talked about it, and it does better on those pages now, but your book has thumbs of its own. **proofread what you hand in.** the whole confession is in [accuracy](docs/accuracy.md).
 

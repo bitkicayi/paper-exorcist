@@ -4,15 +4,17 @@ The program makes mistakes. This page shows how many were found in real books, a
 
 ## First contact with an unknown book
 
-The measurements use phone photos of four Turkish textbooks, taken by hand. The result was compared with text typed from the pages.
+The measurements use phone photos of five Turkish books, four of them textbooks, taken by hand. The result was compared with text typed from the pages.
 
 - **Book 1**, discrete mathematics, is the book the program was developed with.
 - **Book 2**, Boolean algebra, was new to the program: 44 pages with truth tables, Karnaugh maps and circuits.
 - **Book 3**, deep learning, was also new: 19 pages with diagrams, and with print showing through from the back of the paper.
-
 - **Book 4**, digital design with FPGAs, was new as well: 11 pages with VHDL program code, circuits and screenshots.
+- **Book 5**, the *Meditations* of Marcus Aurelius, was new too: 19 pages of prose with footnotes, photographed with an iPhone on a shaggy carpet.
 
-For books 2 and 3, four pages each were chosen for measuring before anyone looked at the result. Of book 4, all 11 pages were measured. It has almost no formulas, so it is not in the table: **77.7% of its words were found at first contact**. Program code was the main reason, because the program did not know it yet.
+For books 2, 3 and 5, four pages each were chosen for measuring before anyone looked at the result. Of book 4, all 11 pages were measured. It has almost no formulas, so it is not in the table: **77.7% of its words were found at first contact**. Program code was the main reason, because the program did not know it yet.
+
+Of book 5, **not a single page was read at first contact**: the program refused the photos, because an iPhone stores a second picture inside its JPEG files. With only that fixed, 98.6% of the words were found, more than in any other new book. Plain prose is the easiest case. The footnotes were the hard part: 2 of the 15 raised numbers and stars on the measured pages were right, and one page with a printed ornament was turned into program code.
 
 | | Book 1 (used for development) | Book 2 (first contact) | Book 3 (first contact) |
 | :--- | :--- | :--- | :--- |
@@ -26,10 +28,15 @@ For books 2 and 3, four pages each were chosen for measuring before anyone looke
 
 Most of these problems have been fixed since. The table shows the same pages with the current version. Because the fixes were made with these pages in view, the numbers say little about the next book.
 
-| | Book 2 | Book 3 | Book 4 |
-| :--- | :--- | :--- | :--- |
-| Formulas exactly right | 38 of 42 | 44 of 49 | not counted |
-| Words found in the document | 97.6% | 99.1% | 97.6% |
+| | Book 2 | Book 3 | Book 4 | Book 5 |
+| :--- | :--- | :--- | :--- | :--- |
+| Formulas exactly right | 38 of 42 | 44 of 49 | not counted | has none |
+| Raised footnote signs right | has none | has none | has none | 15 of 15 |
+| Words found in the document | 97.6% | 99.1% | 97.7% | 98.9% |
+
+All five books were read again from the original photos on 27 December 2026, after the work on book 5. Books 2 to 4 gave the same words, formulas, figures and tables on the measured pages as before it.
+
+The 39 numbered footnotes of book 5 are all linked to the right place in the text.
 
 In the 17 truth tables of book 2, all zeros and ones that list the cases are right. In two places where the book itself has a misprint, an empty box instead of a digit, the program wrote 0.
 
@@ -37,6 +44,9 @@ Book 4 has 129 lines of program code on the measured pages. 100 of them are exac
 
 ## Known mistakes
 
+- Letters that Turkish does not use are misread in names: `Quintus` became `Ouintus`, and `Aquileia` became `Aguileia`.
+- A page number close to the footnotes is sometimes lost or stays in the text. This happened on several pages of book 5.
+- `[7]` can still become `(71`, when a bracket touches its number. This happened twice in 17 numbers.
 - Program code: an `if` was read as `Gf`, and `uyg83` as `uygs3`. An underscore in normal text gets lost: `ara_reg` became `ara reg`.
 - A small drawing can be lost when it is read as a word. In book 2, this happened to one logic gate.
 - Running heads are mended by comparing pages with each other. A misread head stays as it is when there is only one page with it. A logo beside it becomes the word most pages take it for, so it can still be a wrong one. The check page, and the hidden text of a PDF, show each head as it was read on its own page.
