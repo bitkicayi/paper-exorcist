@@ -7,7 +7,7 @@ COMPLETION := $(DESTDIR)$(PREFIX)/share/bash-completion/completions/paper-exorci
 # the real menu. Files reads ~/.local/share/nautilus/scripts, the default here.
 NAUTILUS_DIR ?= $(PREFIX)/share/nautilus/scripts
 NAUTILUS_SCRIPTS := "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF" "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to PDF (scan)" \
-	"$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to Word"
+	"$(DESTDIR)$(NAUTILUS_DIR)/Exorcise to Word" "$(DESTDIR)$(NAUTILUS_DIR)/Exorcise a book"
 
 # Optional, about 250 MB: two neural networks that find formulas and read them, and
 # the runtime they need, kept in a folder of their own. Pinned and checked, because
@@ -18,7 +18,11 @@ FINDER := $(FORMULA_SITE)/pix2text-mfd-1.5/resolve/f470a885e0fca1d3d2bfa2a54991d
 READER := $(FORMULA_SITE)/pix2text-mfr-1.5/resolve/1cef9f0bdcd6a4c63df7de1311fb0894593340cc
 PYTHON ?= /usr/bin/python3
 
-.PHONY: build install install-nautilus install-formulas uninstall lint test demo
+# `make deb`: a package that brings what it needs along. apt installs it.
+VERSION = $(shell sed -n 's/^VERSION = "\(.*\)"/\1/p' src/10-settings.py)
+DEB_DIR ?= .
+
+.PHONY: build install install-nautilus install-formulas uninstall deb lint test demo
 
 # One file to download and run, many to work on.
 build:
@@ -31,7 +35,7 @@ install: build
 	install -Dm644 completion/paper-exorcist.bash $(COMPLETION)
 	@case ":$$PATH:" in *":$(PREFIX)/bin:"*) ;; *) echo "note: $(PREFIX)/bin is not in PATH yet";; esac
 
-# Right-click menu in Files: Scripts → Exorcise to PDF / Exorcise to PDF (scan) / Exorcise to Word.
+# Right-click menu in Files: Scripts → Exorcise to PDF / to PDF (scan) / to Word / a book.
 install-nautilus: install
 	for script in $(NAUTILUS_SCRIPTS); do install -Dm755 nautilus/exorcise-to-pdf "$$script"; done
 
@@ -49,6 +53,16 @@ install-formulas:
 		| sha256sum -c - || { rm -f *.onnx tokenizer.json; echo "a download is damaged; try again"; exit 1; }
 	$(PYTHON) -m pip install --quiet --no-deps --only-binary :all: --upgrade \
 		--target "$(FORMULAS)/python" onnxruntime
+
+# Files looks for scripts only in a person's own folder, so the package just carries them along.
+deb:
+	stage="$$(mktemp -d)" && chmod 755 "$$stage" && \
+	$(MAKE) --no-print-directory install-nautilus DESTDIR="$$stage" PREFIX=/usr NAUTILUS_DIR=/usr/share/paper-exorcist/scripts >/dev/null && \
+	gzip -9n "$$stage/usr/share/man/man1/paper-exorcist.1" "$$stage/usr/share/man/tr/man1/paper-exorcist.1" && \
+	install -Dm644 LICENSE "$$stage/usr/share/doc/paper-exorcist/copyright" && \
+	size="$$(du -sk "$$stage" | cut -f1)" && install -d "$$stage/DEBIAN" && \
+	sed "s/@VERSION@/$(VERSION)/; s/@SIZE@/$$size/" debian-control >"$$stage/DEBIAN/control" && \
+	dpkg-deb --root-owner-group --build "$$stage" "$(DEB_DIR)/paper-exorcist_$(VERSION)_all.deb"
 
 uninstall:
 	rm -f $(BIN) $(NAUTILUS_SCRIPTS) $(COMPLETION) \

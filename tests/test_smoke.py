@@ -300,12 +300,41 @@ class PaperExorcistTest(unittest.TestCase):
                     "share/bash-completion/completions/paper-exorcist",
                     "share/man/man1/paper-exorcist.1",
                     "share/man/tr/man1/paper-exorcist.1",
+                    "share/nautilus/scripts/Exorcise a book",
                     "share/nautilus/scripts/Exorcise to PDF",
                     "share/nautilus/scripts/Exorcise to PDF (scan)",
                     "share/nautilus/scripts/Exorcise to Word",
                 ])
         self.assertEqual([p for p in prefix.rglob("*") if p.is_file()], [])
         self.assertEqual([p.name for p in menu.iterdir()], ["Exorcise to PDF"])
+
+    @unittest.skipUnless(shutil.which("make") and shutil.which("dpkg-deb"), "make or dpkg-deb is not installed")
+    def test_make_deb_packs_a_command_that_runs(self):
+        subprocess.run(["make", "-s", "-C", str(ROOT), "deb", f"DEB_DIR={self.work}"], check=True, capture_output=True,
+                       env=dict(os.environ, TMPDIR=str(self.work)))
+        package, unpacked = next(self.work.glob("*.deb")), self.work / "unpacked"
+
+        def field(name):
+            return subprocess.run(["dpkg-deb", "-f", str(package), name], capture_output=True, text=True, check=True).stdout.strip()
+
+        subprocess.run(["dpkg-deb", "-x", str(package), str(unpacked)], check=True)
+        version = subprocess.run([str(unpacked / "usr/bin/paper-exorcist"), "--version"], capture_output=True, text=True, check=True).stdout
+        self.assertIn(field("Version"), version)
+        self.assertGreater(int(field("Installed-Size")), 400)
+        self.assertEqual(sorted(str(p.relative_to(unpacked)) for p in unpacked.rglob("*") if p.is_file()), [
+            "usr/bin/paper-exorcist",
+            "usr/share/bash-completion/completions/paper-exorcist",
+            "usr/share/doc/paper-exorcist/copyright",
+            "usr/share/man/man1/paper-exorcist.1.gz",
+            "usr/share/man/tr/man1/paper-exorcist.1.gz",
+            "usr/share/paper-exorcist/scripts/Exorcise a book",
+            "usr/share/paper-exorcist/scripts/Exorcise to PDF",
+            "usr/share/paper-exorcist/scripts/Exorcise to PDF (scan)",
+            "usr/share/paper-exorcist/scripts/Exorcise to Word",
+        ])
+        # Everything that the program itself tells people to install when it is missing.
+        asked = set(re.findall(r"python3-(?:opencv|pil|reportlab)|tesseract-ocr(?:-(?:tur|eng|osd))?|fonts-dejavu-core", engine_source()))
+        self.assertLessEqual(asked, set(re.split(r"[ ,]+", field("Depends"))))
 
     def shrunk_and_blurred(self):
         from PIL import Image, ImageFilter
@@ -2229,6 +2258,33 @@ class PaperExorcistTest(unittest.TestCase):
             self.assertIn(f"paper-exorcist {expected} hazır", calls)
             with zipfile.ZipFile(photos / expected) as archive:
                 self.assertIn("haunted rectangle", archive.read("word/document.xml").decode())
+
+    def test_nautilus_book_variant_reads_only_what_is_new(self):
+        photos = self.work / "my math"
+        photos.mkdir()
+        shutil.copy(self.photo, photos / "page1.jpg")
+        log = self.work / "cache/paper-exorcist/last-run.log"
+        result, calls = self.nautilus(photos, script="Exorcise a book")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("paper-exorcist my math.docx hazır", calls)
+        book = self.work / "my math (book)"
+        first = next((book / "pages").glob("page1-*.json"))
+        written = first.stat().st_mtime_ns
+        # Another photo, and the same click.
+        with Image.open(self.photo) as photo:
+            photo.convert("L").save(photos / "page2.jpg")
+        result, _ = self.nautilus(photos, script="Exorcise a book")
+        self.assertEqual(result.returncode, 0, log.read_text())
+        self.assertEqual(len(json.loads((book / "book.json").read_text())["pages"]), 2)
+        self.assertEqual(first.stat().st_mtime_ns, written)
+        self.assertTrue((self.work / "my math (2).docx").is_file())
+        # The book itself makes a document too, without a photo; a photo makes no book.
+        result, _ = self.nautilus(book, script="Exorcise a book")
+        self.assertEqual(result.returncode, 0, log.read_text())
+        self.assertTrue((self.work / "my math (book).docx").is_file())
+        result, calls = self.nautilus(photos / "page1.jpg", script="Exorcise a book")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tek bir klasör seçin", calls)
 
     def test_nautilus_scan_variant_makes_grayscale_pages(self):
         result, _ = self.nautilus(self.photo, script="Exorcise to PDF (scan)")

@@ -40,6 +40,27 @@ This installs the command in `~/.local/bin`, together with a man page and tab co
 
 To update, run `git pull && make install`. To remove everything, including the formula models, run `make uninstall`.
 
+### As a package
+
+On Ubuntu and Debian you can build a package instead. `apt` then installs everything the program needs, including the dictionaries:
+
+```bash
+make deb
+sudo apt install ./paper-exorcist_*_all.deb
+```
+
+`sudo apt remove paper-exorcist` takes it away again. Three things to know:
+
+- If you ran `make install` before, that copy in `~/.local/bin` comes first. Run `make uninstall` to remove it, but note that this also removes the formula models and the right-click menu.
+- The formula models are not in the package. They still need `make install-formulas`.
+- Files looks for right-click scripts only in your own folder. Copy them there once:
+
+```bash
+mkdir -p ~/.local/share/nautilus/scripts && cp /usr/share/paper-exorcist/scripts/* ~/.local/share/nautilus/scripts/
+```
+
+### Without installing
+
 You can also skip the installation and run `bash paper-exorcist.sh` with the same options.
 
 ## The right-click menu
@@ -48,15 +69,18 @@ You can also skip the installation and run `bash paper-exorcist.sh` with the sam
 make install-nautilus
 ```
 
-This adds three entries to the **Scripts** menu of Files (Nautilus). Select photos, a ZIP archive or a folder, right-click, and choose one:
+This adds four entries to the **Scripts** menu of Files (Nautilus). Select photos, a ZIP archive or a folder, right-click, and choose one:
 
 | Entry | Result |
 | :--- | :--- |
 | Exorcise to PDF | A searchable PDF in the original colors |
 | Exorcise to PDF (scan) | The same, in grayscale and with reduced shadows |
 | Exorcise to Word | An editable Word document |
+| Exorcise a book | A Word document from a folder of photos that may grow |
 
 The result is saved next to the files you selected. A single photo gives its name to the document; several photos get a timestamp. Existing files are never overwritten.
+
+**Exorcise a book** keeps what it read in a folder of its own: for the folder `math` that is `math (book)`, beside it. Put more photos into `math`, click again, and only the new ones are read. Each click makes a new document (`math.docx`, `math (2).docx`), so one that you edited is safe. If you stop it, the next click goes on from there. The folder `math (book)` is an ordinary [book](books.md), so you can [proofread it in the browser](books.md#the-check-page), and right-clicking it makes a document with your corrections.
 
 Sideways pages are turned upright, and photos that cannot be read are skipped. If something fails, you see the error, and the full log is in `~/.cache/paper-exorcist/last-run.log`. Closing the progress bar cancels the run without leaving a partial file behind.
 

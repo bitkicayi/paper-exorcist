@@ -17,6 +17,8 @@ the rectangle's medical history.
 - the 9 of `chapter 9` is not the page number anymore. every right-hand page of such a book was page 9, and sentences cut by the end of a page stayed cut. a page number left at the end of the text finds its way to the footer when the next page counts on from it.
 - a word cut at the end of a line is whole again when its hyphen vanished beside the fold: `işle minde` is `işleminde`. it needs hunspell's dictionaries, and books read before get it without being read again.
 - the check page knows where to look first: `S` puts the most doubtful pages at the front, `D` says that you are done with a page and goes to the next. the book remembers both the pages you are done with and the photos that were too blurry or too small, and says how to take them again.
+- **Exorcise a book** in the right-click menu: click a folder of photos, add more photos next week, click again, and only the new ones are read. run `make install-nautilus` again to get it.
+- `make deb` builds a package, and apt brings along everything it needs. the formula models still come separately.
 
 ## 1.9.0
 

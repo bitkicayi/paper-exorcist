@@ -1,0 +1,16 @@
+Package: paper-exorcist
+Version: @VERSION@
+Section: graphics
+Priority: optional
+Architecture: all
+Installed-Size: @SIZE@
+Maintainer: bitkicayi <bitkicayi@users.noreply.github.com>
+Homepage: https://github.com/bitkicayi/paper-exorcist
+Depends: python3 (>= 3.10), python3-opencv, python3-pil, python3-reportlab, tesseract-ocr, tesseract-ocr-osd, tesseract-ocr-tur, tesseract-ocr-eng, fonts-dejavu-core
+Recommends: libhunspell-1.7-0, hunspell-tr, hunspell-en-us, python3-pillow-heif | libheif-examples
+Suggests: zenity, libnotify-bin
+Description: turns photos of paper into searchable PDF or Word documents
+ Finds the page in a phone photo, crops and straightens it, reads the text in
+ Turkish and English, and writes a searchable PDF, or an editable Word, Markdown
+ or LaTeX document. Whole books can be read in parts and corrected in the
+ browser. Everything happens on your own computer.

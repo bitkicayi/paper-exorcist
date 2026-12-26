@@ -7,6 +7,7 @@
 | `make build` | Builds `paper-exorcist.sh` from `src/` |
 | `make test` | Creates synthetic photos, runs the real script on them, and checks the results |
 | `make lint` | Checks that the script matches `src/`, then runs ShellCheck and Pyflakes |
+| `make deb` | Builds a package for Ubuntu and Debian. Its description and dependencies are in `debian-control` |
 | `make demo` | Creates `docs/demo.jpg` and `docs/demo.gif` again |
 
 ## Requirements

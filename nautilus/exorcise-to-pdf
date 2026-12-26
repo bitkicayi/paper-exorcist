@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Nautilus script: select photos, right-click, Scripts → Exorcise to PDF.
-# Installed three times by `make install-nautilus`; the "(scan)" copy also evicts
-# shadows, and the "Word" copy makes an editable document.
+# Installed four times by `make install-nautilus`; the "(scan)" copy also evicts
+# shadows, the "Word" copy makes an editable document, and the "book" copy keeps
+# what it read of a folder, so that the next photos in it are the only work left.
 set -uo pipefail
 
 exorcist="${PAPER_EXORCIST:-$(command -v paper-exorcist || echo "$HOME/.local/bin/paper-exorcist")}"
@@ -55,10 +56,17 @@ fi
 
 options=(--keep-going --rotate auto)
 kind="pdf"
+book=""
 case "$(basename -- "$0")" in
     *scan*) options+=(--mode scan) ;;
     *Word*) kind="docx" ;;
+    *book*) kind="docx" book=1 ;;
 esac
+if [ -n "$book" ] && { [ "${#inputs[@]}" -ne 1 ] || [ ! -d "${inputs[0]}" ]; }; then
+    complain "$(say "kitap için içinde fotoğraflar olan tek bir klasör seçin." \
+        "for a book, select one folder with its photos inside.")"
+    exit 1
+fi
 
 # One input names the result after itself; several get a timestamp. Never overwrite.
 directory="$(cd -- "$(dirname -- "${inputs[0]}")" && pwd)"
@@ -74,6 +82,16 @@ while [ -e "$output" ]; do
     output="$directory/$name ($number).$kind"
     number=$((number + 1))
 done
+
+if [ -n "$book" ]; then
+    if [ -f "${inputs[0]}/book.json" ]; then
+        # The book itself: nothing to read, only a new document.
+        options+=(--book "${inputs[0]}")
+        inputs=()
+    else
+        options+=(--book "$directory/$name (book)")
+    fi
+fi
 
 "$exorcist" "${options[@]}" -o "$output" -- "${inputs[@]}" >"$log" 2>&1 &
 pid=$!
@@ -123,7 +141,14 @@ case "$status" in
         ;;
     2) tell "$(basename -- "$output") $(say "hazır, ama bazı sayfalar direndi. ayrıntılar:" \
         "is ready, but some pages resisted. details:") $log$doubt" ;;
-    130 | 143) tell "$(say "iptal edildi. kağıt hâlâ perili." "cancelled. the paper is still haunted.")" ;;
+    130 | 143)
+        if [ -n "$book" ]; then
+            tell "$(say "durduruldu. okunan sayfalar kitapta duruyor, aynı tıklama kaldığı yerden sürer." \
+                "stopped. the pages read so far are in the book, and the same click goes on from there.")"
+        else
+            tell "$(say "iptal edildi. kağıt hâlâ perili." "cancelled. the paper is still haunted.")"
+        fi
+        ;;
     *) complain "$(tail -n 8 "$log")"$'\n\n'"$(say "tam kayıt:" "full log:") $log" ;;
 esac
 exit "$status"
