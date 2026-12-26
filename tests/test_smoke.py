@@ -1203,6 +1203,13 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertNotIn("Domitia", body)
         self.assertIn("annemden,</w:t></w:r><w:r><w:rPr><w:vertAlign", body)
         self.assertIn("anlattım.</w:t></w:r><w:r><w:rPr><w:vertAlign", body)
+        # A photo that ends right below the last note.
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        args = types.SimpleNamespace(tesseract="tesseract", ocr_lang="tur", ocr_timeout=60)
+        found = engine["page_notes"](np.asarray(page.crop((0, 0, 1240, 1245))), args)
+        self.assertEqual([sign for sign, _, before in found if before is None], ["¹⁴", "¹⁵", "¹⁶", "¹⁷"])
         for note, found in zip(notes, re.findall(r'<w:footnote w:id="\d">(.*?)</w:footnote>', foot)):
             self.assertIn("<w:footnoteRef/>", found)
             self.assertEqual(re.sub("<[^>]*>", "", found).strip(), note)

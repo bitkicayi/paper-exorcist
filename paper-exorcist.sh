@@ -4595,7 +4595,8 @@ def read_signs(groups, clean, letter, args, directory):
     numbers = [place for place, group in enumerate(groups) if not group[4]]
     if numbers:
         air = round(0.12 * letter)
-        patches = [(max(0, int(x0) - air), max(0, int(y0) - air), int(x1) + air, int(y1) + air) for x0, y0, x1, y1, _ in (groups[place] for place in numbers)]
+        rows, columns = clean.shape
+        patches = [(max(0, int(x0) - air), max(0, int(y0) - air), min(columns, int(x1) + air), min(rows, int(y1) + air)) for x0, y0, x1, y1, _ in (groups[place] for place in numbers)]
         read = collections.defaultdict(str)
         for i, text, *_ in read_patches(patches, clean, letter, args, 300, directory):
             read[i] += text
