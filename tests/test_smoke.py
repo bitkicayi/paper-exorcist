@@ -2005,7 +2005,22 @@ class PaperExorcistTest(unittest.TestCase):
         ranks = [rank(20, 100), rank(20), rank(2, poor=["blurry"]), rank(2), rank(0, 3), rank(3, 5, zone="header")]
         self.assertEqual(ranks, sorted(ranks, reverse=True))
         self.assertEqual(ranks[-2:], [0, 0])
+        # Done with a page: the book remembers that, until the page is read again.
+        self.assertTrue(checker.act("look", {"sheet": 0, "looked": True})["looked"])
+        checker.act("look", {"sheet": 2, "looked": True})
+        self.assertFalse(checker.act("look", {"sheet": 2, "looked": False})["looked"])
         os.close(checker.book.lock)
+
+        def looked():
+            checker = engine["Checker"](engine["Book"](str(book)), args)
+            os.close(checker.book.lock)
+            return [page["looked"] for page in checker.pages()["pages"]]
+
+        self.assertEqual(looked(), [True, False, False])
+        self.run_script(*common, "-f", "-o", self.work / "out.docx", photos)
+        self.assertEqual(looked(), [True, False, False])
+        self.run_script(*common, "--reread", "-f", "-o", self.work / "out.docx", photos / "p1.jpg")
+        self.assertEqual(looked(), [False] * 3)
 
     def test_check_page_moves_things_and_reshapes_tables(self):
         photos, book = self.work / "photos", self.work / "book"

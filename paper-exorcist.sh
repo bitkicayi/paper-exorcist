@@ -441,6 +441,12 @@ TURKISH = {
         "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
     "Most doubtful first":
         "En şüpheliden başla",
+    "Done with this page (D)":
+        "Bu sayfa tamam (D)",
+    "Not done with it yet":
+        "Daha bitmedi",
+    "You are done with every page.":
+        "Bütün sayfalar tamam.",
     "poor photo":
         "fotoğraf kötü",
     "The letters are small in this photo, so words may be missing. Take it again from closer up.":
@@ -8170,7 +8176,7 @@ textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans
 @media (max-width:800px){main{grid-template-columns:1fr;grid-template-rows:40vh minmax(0,1fr)}#photo{border-right:0;border-bottom:1px solid var(--line)}}
 </style></head><body>
 <header><b>@title@</b><button id="back" aria-label="@back@">←</button><select id="pages" aria-label="@pages@"></select><button id="on" aria-label="@on@">→</button><button id="sort" aria-pressed="false" title="S">@sort@</button>
-<button id="next" class="main">@next@</button><span id="left"></span><button id="hide"></button><a class="button" href="docx" download>@download@</a></header>
+<button id="next" class="main">@next@</button><span id="left"></span><button id="look"></button><button id="hide"></button><a class="button" href="docx" download>@download@</a></header>
 <main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="retake"></div><div id="body"></div></div></main>
 <div id="says" role="status"></div>
 <script id="words" type="application/json">@words@</script>
@@ -8178,15 +8184,15 @@ textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans
 const $=id=>document.getElementById(id),W=JSON.parse($("words").textContent),photo=$("photo"),text=$("text"),page=$("body"),image=document.querySelector("#sheet img");
 let list=[],at=-1,wide=1,open=null,order=[],worst=false,settled=false;
 // The pages as the book has them, or the most doubtful first. That order stands still while one works through it.
-function arrange(){order=list.map((_,i)=>i);if(worst)order.sort((a,b)=>list[a].hidden-list[b].hidden||list[b].rank-list[a].rank||a-b);settled=list.every(p=>p.doubts!==null);$("sort").setAttribute("aria-pressed",worst)}
+function arrange(){order=list.map((_,i)=>i);if(worst)order.sort((a,b)=>list[a].hidden-list[b].hidden||list[a].looked-list[b].looked||list[b].rank-list[a].rank||a-b);settled=list.every(p=>p.doubts!==null);$("sort").setAttribute("aria-pressed",worst)}
 const fill=(s,v)=>s.replace(/\{(\w+)\}/g,(_,k)=>v[k]);
 function tell(s){$("says").textContent=s;$("says").style.display="block";clearTimeout(tell.t);tell.t=setTimeout(()=>$("says").style.display="none",6000)}
 async function ask(path,body){const r=await fetch(path,body&&{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).catch(()=>null);
  if(!r||!r.ok){tell(r?await r.text():W.lost);throw Error(path)}return r.json()}
-async function pages(){const r=await ask("pages");list=r.pages;if(!settled)arrange();ends();const s=$("pages"),fresh=order.map(i=>[list[i],i]).map(([p,i])=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":"")+(p.poor&&!p.hidden?" · "+W.poor:""),i));
- s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.hidden?0:p.doubts||0),0);suggest(r.offer);$("left").textContent=n?fill(W.left,{count:n}):W.none;
+async function pages(){const r=await ask("pages");list=r.pages;if(!settled)arrange();ends();const s=$("pages"),fresh=order.map(i=>[list[i],i]).map(([p,i])=>new Option(p.title+(p.hidden?" · "+W.out:p.looked?" ✓✓":p.doubts?" · "+p.doubts:p.doubts===0?" ✓":"")+(p.poor&&!p.hidden&&!p.looked?" · "+W.poor:""),i));
+ s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.hidden||p.looked?0:p.doubts||0),0);suggest(r.offer);$("left").textContent=n?fill(W.left,{count:n}):W.none;
  if(list.some(p=>p.doubts===null))setTimeout(pages,1500)}
-function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;$("retake").textContent=r.retake;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
+function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;list[at].looked=r.looked;$("retake").textContent=r.retake;$("look").textContent=r.looked?W.unlook:W.look;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
 function suggest(o){const b=$("offer");if(!o){b.style.display="none";b.dataset.key="";return}const key=JSON.stringify(o);if(b.dataset.key===key)return;b.dataset.key=key;b.style.display="block";
  const line=document.createElement("div"),ul=document.createElement("ul");line.textContent=fill(W.again,{old:o.old,new:o.new,count:o.places.length});
  for(const p of o.places.slice(0,60)){const li=document.createElement("li"),a=document.createElement("a");a.textContent=p.title;a.onclick=async()=>{if(p.sheet!=at)await go(p.sheet);const e=page.querySelector(`[data-place="${p.place}"]`);if(e){e.scrollIntoView({block:"center"});light(e,true)}};li.append(a," "+p.text);ul.append(li)}
@@ -8195,6 +8201,9 @@ function suggest(o){const b=$("offer");if(!o){b.style.display="none";b.dataset.k
 function ends(){const k=order.indexOf(at);$("back").disabled=k<1;$("on").disabled=k==order.length-1;if(at>=0)history.replaceState(null,"","#"+(at+1)+(worst?"w":""))}
 function step(d){const n=order[order.indexOf(at)+d];if(n!==undefined)go(n)}
 async function sort(){if(open)return tell(W.first);worst=!worst;arrange();if(worst)await go(order[0]);pages()}
+// Done with it, on to the next one that is not.
+async function look(){if(open)return tell(W.first);const yes=!list[at].looked;show(await ask("look",{sheet:at,looked:yes}));await pages();if(!yes)return;
+ const k=order.indexOf(at),n=[...order.slice(k+1),...order.slice(0,k)].find(i=>!list[i].looked&&!list[i].hidden);if(n===undefined)tell(W.finished);else go(n)}
 async function go(n){if(n<0||n>=list.length)return;at=n;const r=await ask("sheet/"+n);image.src="image/"+n;$("spot").style.display="none";show(r);text.scrollTop=photo.scrollTop=0;
  $("pages").value=n;ends()}
 function light(p,move){document.querySelectorAll(".p.on").forEach(e=>e.classList.remove("on"));p.classList.add("on");const b=(p.dataset.box||"").split(",").map(Number),s=$("spot");
@@ -8234,13 +8243,13 @@ page.onkeydown=e=>{const g=e.target.closest(".grip");if(!g||e.key!="ArrowUp"&&e.
  if(up?i>0:i<all.length-1)move(+g.parentNode.dataset.item,up?+all[i-1].dataset.item:i+2<all.length?+all[i+2].dataset.item:null)};
 async function next(){const all=[...page.querySelectorAll("mark")],i=all.findIndex(m=>m.classList.contains("on"));all.forEach(m=>m.classList.remove("on"));
  const m=all[i+1];if(m){m.classList.add("on");m.scrollIntoView({block:"center"});light(m.closest(".p"),true);return}
- for(let k=1;k<list.length;k++){const n=order[(order.indexOf(at)+k)%list.length];if(list[n].doubts!==0&&!list[n].hidden){await go(n);if(text.querySelector("mark"))return next()}}
+ for(let k=1;k<list.length;k++){const n=order[(order.indexOf(at)+k)%list.length];if(list[n].doubts!==0&&!list[n].hidden&&!list[n].looked){await go(n);if(text.querySelector("mark"))return next()}}
  if(all.length)return next.call(null,all.forEach(m=>m.classList.remove("on")));tell(W.none)}
 text.onclick=e=>{if(e.target.closest(".grip"))return;const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="hint")(async()=>{const y=text.scrollTop;show(await ask("hint",{sheet:at,place:+p.dataset.place,was:p.dataset.was,number:+e.target.dataset.number}));text.scrollTop=y;pages()})();else if(c=="ok")save(p,p.dataset.now??p.dataset.was,true);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
 text.onmouseover=e=>{const p=e.target.closest(".p");if(p&&!open)light(p)};
-$("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>step(-1);$("on").onclick=()=>step(1);$("sort").onclick=sort;$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
+$("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>step(-1);$("on").onclick=()=>step(1);$("sort").onclick=sort;$("look").onclick=look;$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
 const zoom=f=>{wide=Math.min(4,Math.max(1,wide*f));$("sheet").style.width=wide*100+"%"};$("more").onclick=()=>zoom(1.4);$("less").onclick=()=>zoom(1/1.4);
-onkeydown=e=>{if(/TEXTAREA|SELECT/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key=="n"||e.key=="N")next();if(e.key=="s"||e.key=="S")sort();if(e.key=="ArrowRight")step(1);if(e.key=="ArrowLeft")step(-1)};
+onkeydown=e=>{if(/TEXTAREA|SELECT/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key=="n"||e.key=="N")next();if(e.key=="s"||e.key=="S")sort();if(e.key=="d"||e.key=="D")look();if(e.key=="ArrowRight")step(1);if(e.key=="ArrowLeft")step(-1)};
 onbeforeunload=e=>{if(open&&text.querySelector("textarea").value!==text.querySelector("textarea").defaultValue)e.preventDefault()};
 worst=location.hash.endsWith("w");pages().then(()=>go(Math.min(list.length,Math.max(1,parseInt(location.hash.slice(1))||1))-1));
 </script></body></html>
@@ -8417,7 +8426,13 @@ class Checker:
         heads = sheet_html([paragraph for paragraph in paragraphs if "zone" in paragraph]).count("<mark>")
         rank = (doubts - heads) / (words + 100) + 0.02 * bool(self.places[index][0].get("poor"))
         self.seen[index] = doubts, number and number.group(), rank
-        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index)}
+        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index),
+                "looked": self.looked(index)}
+
+    def looked(self, index):
+        """Whether a person called this page done. A new reading of it is a new page."""
+        entry, number = self.places[index]
+        return number in entry.get("looked", ())
 
     def retake(self, index):
         """What to do about a poor photo. Books read before 1.10 know nothing about it."""
@@ -8442,7 +8457,7 @@ class Checker:
 
     def pages(self):
         return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None, 0))[0], "rank": self.seen.get(index, (None, None, 0))[2], "hidden": bool(entry.get("hidden")),
-                           "poor": bool(entry.get("poor"))}
+                           "poor": bool(entry.get("poor")), "looked": self.looked(index)}
                           for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
 
     def offer(self):
@@ -8514,6 +8529,12 @@ class Checker:
             if kind == "hide":
                 entry = self.places[index][0]
                 entry["hidden"] = bool(wish["hidden"])
+                self.book.save()
+                return self.sheet(index)
+            if kind == "look":
+                entry, number = self.places[index]
+                looked = set(entry.get("looked", ())) - {number} | ({number} if wish["looked"] else set())
+                entry["looked"] = sorted(looked)
                 self.book.save()
                 return self.sheet(index)
             if kind == "move":
@@ -8605,7 +8626,8 @@ class Checker:
                  "save": say("Save (Ctrl+Enter)"), "cancel": say("Cancel (Esc)"), "undo": say("Back to what was read"),
                  "hint": say("$x^2$ is a formula, **bold**, *italic*, ## heading. A new line starts a new paragraph; empty removes it."),
                  "join": say("Join to the one before"), "above": say("Row above"), "below": say("Row below"), "norow": say("Take this row out"),
-                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "poor": say("poor photo"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
+                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "poor": say("poor photo"), "look": say("Done with this page (D)"), "unlook": say("Not done with it yet"),
+                 "finished": say("You are done with every page."), "leave": say("Leave this page out"), "back": say("Take this page back in"),
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}

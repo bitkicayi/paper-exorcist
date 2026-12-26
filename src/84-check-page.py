@@ -174,7 +174,13 @@ class Checker:
         heads = sheet_html([paragraph for paragraph in paragraphs if "zone" in paragraph]).count("<mark>")
         rank = (doubts - heads) / (words + 100) + 0.02 * bool(self.places[index][0].get("poor"))
         self.seen[index] = doubts, number and number.group(), rank
-        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index)}
+        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index),
+                "looked": self.looked(index)}
+
+    def looked(self, index):
+        """Whether a person called this page done. A new reading of it is a new page."""
+        entry, number = self.places[index]
+        return number in entry.get("looked", ())
 
     def retake(self, index):
         """What to do about a poor photo. Books read before 1.10 know nothing about it."""
@@ -199,7 +205,7 @@ class Checker:
 
     def pages(self):
         return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None, 0))[0], "rank": self.seen.get(index, (None, None, 0))[2], "hidden": bool(entry.get("hidden")),
-                           "poor": bool(entry.get("poor"))}
+                           "poor": bool(entry.get("poor")), "looked": self.looked(index)}
                           for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
 
     def offer(self):
@@ -271,6 +277,12 @@ class Checker:
             if kind == "hide":
                 entry = self.places[index][0]
                 entry["hidden"] = bool(wish["hidden"])
+                self.book.save()
+                return self.sheet(index)
+            if kind == "look":
+                entry, number = self.places[index]
+                looked = set(entry.get("looked", ())) - {number} | ({number} if wish["looked"] else set())
+                entry["looked"] = sorted(looked)
                 self.book.save()
                 return self.sheet(index)
             if kind == "move":
@@ -362,7 +374,8 @@ class Checker:
                  "save": say("Save (Ctrl+Enter)"), "cancel": say("Cancel (Esc)"), "undo": say("Back to what was read"),
                  "hint": say("$x^2$ is a formula, **bold**, *italic*, ## heading. A new line starts a new paragraph; empty removes it."),
                  "join": say("Join to the one before"), "above": say("Row above"), "below": say("Row below"), "norow": say("Take this row out"),
-                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "poor": say("poor photo"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
+                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "poor": say("poor photo"), "look": say("Done with this page (D)"), "unlook": say("Not done with it yet"),
+                 "finished": say("You are done with every page."), "leave": say("Leave this page out"), "back": say("Take this page back in"),
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}

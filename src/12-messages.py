@@ -294,6 +294,12 @@ TURKISH = {
         "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
     "Most doubtful first":
         "En şüpheliden başla",
+    "Done with this page (D)":
+        "Bu sayfa tamam (D)",
+    "Not done with it yet":
+        "Daha bitmedi",
+    "You are done with every page.":
+        "Bütün sayfalar tamam.",
     "poor photo":
         "fotoğraf kötü",
     "The letters are small in this photo, so words may be missing. Take it again from closer up.":
