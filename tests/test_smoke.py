@@ -883,7 +883,7 @@ class PaperExorcistTest(unittest.TestCase):
         logo = dict(paragraph("Of Small Singing Birds\t\ue000", top=0.13), formulas=[((0, 0, 0, 0), False, r"\frac { n o b e l } { \sim }", 1.0)])
         self.assertEqual(settled(doubtful("yobel The Great Book of Birds", "yobel"), doubtful("Of Small Singing Birds\tnobel.", "nobel."),
                                  doubtful("Zr The Great Book of Birds", "Zr"), logo, doubtful("nobel The Great Book of Birds", "nobel"),
-                                 doubtful("Of Small Singing Birds\thohj", "hohj"), doubtful("motels The Great Book of Birds", "motels"),
+                                 doubtful("Of Small Singing Birds\thohj", "hohj"), paragraph("motels The Great Book of Birds"),
                                  doubtful("Of Small Singing Birds\tnobel", "nobel")),
                          ["nobel The Great Book of Birds", "Of Small Singing Birds nobel"] * 4)
         # What Tesseract was sure of stays, and so does a title that is there only once.

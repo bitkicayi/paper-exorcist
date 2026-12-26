@@ -115,7 +115,7 @@ def settle_head_words(slot, readings, logos, known):
         # The publisher's logo is no word of the book. It is what most of the pages take it for.
         logo = max((name for name in logos if any(alike(word["bare"], name) >= 0.6 for word in readings)),
                    key=lambda name: len(logos[name]), default=None)
-        if logo is None or len(logos[logo]) < 2 or alike(text, logo) < 0.6 and not all(word["doubt"] for word in words):
+        if logo is None or len(logos[logo]) < 2 or alike(text, logo) < 0.5 and not all(word["doubt"] for word in words):
             return slot
         best = {"text": most_common_text(logos[logo])}
     place = next(i for i, word in enumerate(slot) if word is words[0])
