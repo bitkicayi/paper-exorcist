@@ -540,6 +540,15 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             end -= 1
         return words[end - 1]["x1"]
 
+    # The edges of the pages below look like a 1 behind the end of a line, and like no other number.
+    ones = [line for line in lines if len(line["words"]) > 3 and line["words"][-1]["text"] == "1" and line["words"][-1]["x0"] - line["words"][-2]["x1"] > 0.7 * body]
+    ends = [line["words"][-1] for line in lines if len(line["words"]) > 3 and not any(line is other for other in ones)]
+    ends += [line["words"][-2] for line in ones]
+    if len(ones) >= 2 and all(line["words"][-1]["x0"] > max(word["x1"] for word in ends) for line in ones) and not any(
+            PAGE_NUMBER.fullmatch(word["text"]) for word in ends):
+        for line in ones:
+            line["words"].pop()
+            line.update(measure_line(line))
     wide = [line for line in lines if len(line["words"]) >= 2] or lines
     rights = sorted(core_right(line) for line in wide)
     text_right = rights[int(0.9 * (len(rights) - 1))]
@@ -558,6 +567,10 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                     and (i == 0 or w["x0"] - words[i - 1]["x1"] > 1.5 * body)), len(words))
         line["words"] = words[:end]
     # So does a sign that stands alone far left of the text.
+    for line in lines:
+        # Nor does a sign the size of a fingerprint belong in front of one.
+        if len(line["words"]) > 3 and line["words"][0]["text"] in ("©", "®", "°") and line["words"][0]["x1"] < text_left - 0.3 * body:
+            line["words"].pop(0)
     lines = [measure_line(line) for line in lines if line["words"] and not (
         len(long_lines) > 2 and len(line["words"]) == 1 and len(line["words"][0]["text"]) == 1
         and not FORMULA_MARKS.search(line["words"][0]["text"]) and line["words"][0]["x1"] < text_left - 6 * body)]
@@ -589,10 +602,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         line["segments"] = segments
         line["label_tab"] = bool(line["label"]) and rest[0]["x0"] - first["x1"] > tab_gap
 
-    # '... yazılmış, | 12 kitaptan oluşan': a number in the middle of a sentence counts nothing.
-    for before, line in zip(lines, lines[1:]):
-        if (line["label"] and line["label"].isdigit() and re.match(r"[a-zçğıöşü]{2}", line["words"][1]["text"]) and not before["label"]
-                and before["x1"] >= text_right - 2.5 * body and re.search(r"[\w,’']$", before["words"][-1]["text"])):
+    # '... yazılmış, | 12 kitaptan oluşan', and '12 kitaptan' at the beginning: the only number on the page counts nothing.
+    numbered = [line for line in lines if line["label"] and re.match(r"\d", line["label"])]
+    for before, line in zip([None] + lines, lines):
+        if (line["label"] and line["label"].isdigit() and re.match(r"[a-zçğıöşü]{2}", line["words"][1]["text"]) and (
+                len(numbered) == 1 or before and not before["label"]
+                and before["x1"] >= text_right - 2.5 * body and re.search(r"[\w,’']$", before["words"][-1]["text"]))):
             line["label"], line["label_tab"] = None, False
             line["segments"][0][:0] = line["words"][:1]
 

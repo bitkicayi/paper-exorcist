@@ -1219,8 +1219,8 @@ class PaperExorcistTest(unittest.TestCase):
             x0, y0, x1, y1 = draw.textbbox((100, 60 + 100 * i), shown, font=font)
             words.append((read, x0 / 1000, y0 / 700, (x1 - x0) / 1000, (y1 - y0) / 700, i))
         self.assertEqual([word[0] for word in engine["square_brackets"](words, np.asarray(page))], ["[7]", "(7)", "[14]", "(14)", "[2]", "(2)"])
-        line = [(text, 0, 0, 0, 0, 0) for text in ("Rusticus”tan", "“Marcus", "Aurelius”un", "evlat”lık", "Severus”un")]
-        self.assertEqual([word[0] for word in engine["name_endings"](line)], ["Rusticus’tan", "“Marcus", "Aurelius”un", "evlat”lık", "Severus’un"])
+        line = [(text, 0, 0, 0, 0, 0) for text in ("Rusticus”tan", "“Marcus", "Aurelius”un", "evlat”lık", "Severus”un", "Fronto*dan")]
+        self.assertEqual([word[0] for word in engine["name_endings"](line)], ["Rusticus’tan", "“Marcus", "Aurelius”un", "evlat”lık", "Severus’un", "Fronto’dan"])
 
         def row(y, *texts, left=0.1, gap=0.012):
             for text in texts:
@@ -1231,6 +1231,12 @@ class PaperExorcistTest(unittest.TestCase):
         words.append((",", 0.93, 0.158, 0.003, 0.003, (1, 0.15)))
         paragraphs = engine["page_paragraphs"](words, (1200, 1700))
         self.assertEqual([paragraph["text"] for paragraph in paragraphs], [" ".join(lines)])
+        # The edges of other pages at the right, a fingerprint at the left.
+        lines = ["Herkesin eşit ve özgür olduğu inancı ve hepsinden çok doğayı", "bilip anlayarak yaşamaya çalışmasıyla ve her şeyin değişimini",
+                 "gözlemlemesiyle gösterişten uzak sade bir hayat yaşadığı ve", "bunu da herkese örnek olacak biçimde yazdığı söylenebilir."]
+        words = [word for i, text in enumerate(lines) for word in row(0.1 + 0.025 * i, *text.split())]
+        words += [("1", 0.95, 0.1 + 0.025 * i, 0.004, 0.012, (1, 0.1 + 0.025 * i)) for i in (0, 2)] + [("©", 0.05, 0.127, 0.01, 0.01, (1, 0.125))]
+        self.assertEqual([paragraph["text"] for paragraph in engine["page_paragraphs"](words, (1200, 1700))], [" ".join(lines)])
         for latex, piece in ((r"\breve { \mathrm { g } } \i", True), (r"\cdots", True), (r"\mathrm { e g i - }", True), ("x", False), (r"x ^ { 2 }", False), (r"\mathbf { x } = 1", False), (r"\Sigma", False)):
             self.assertEqual(engine["is_piece_of_word"](latex), piece, latex)
 

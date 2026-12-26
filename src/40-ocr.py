@@ -147,7 +147,7 @@ def name_endings(words):
     result, quoted = [], False
     for text, *place in words:
         if not quoted and not re.search("[“„\"]", text):
-            text = re.sub(r"^([^\W\d_a-zçğıöşü][^\W\d_]{2,})”(?=[a-zçğıöşü]{1,6}\W*$)", r"\1’", text)
+            text = re.sub(r"^([^\W\d_a-zçğıöşü][^\W\d_]{2,})[”*](?=[a-zçğıöşü]{1,6}\W*$)", r"\1’", text)
         for ch in text:
             quoted = ch in "“„" or quoted and ch != "”"
         result.append((text, *place))
