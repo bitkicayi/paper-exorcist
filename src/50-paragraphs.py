@@ -569,6 +569,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         if len(line["words"]) >= 2 and line["words"][1]["x0"] - first["x1"] >= label_gap and (
                 first["text"] in BULLETS | BULLET_LOOKALIKES or ENUMERATOR.fullmatch(first["text"])):
             line["label"] = first["text"]
+        if len(line["words"]) >= 2 and re.fullmatch(NOTE_SIGN, first["text"]):
+            line["label"] = first["text"]
         rest = line["words"][1:] if line["label"] else line["words"]
         segments = [[rest[0]]]
         for a, b in zip(rest, rest[1:]):
@@ -707,7 +709,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         tabs = [("left", twips(snap[s[0]["x0"]]), None) for s in line["segments"][1:len(texts)]]
         if label:
             # Numbers and letters stay; any glyph that stands for a bullet becomes one.
-            shown = label if ENUMERATOR.fullmatch(label) and label not in BULLET_LOOKALIKES else "•"
+            shown = label if ENUMERATOR.fullmatch(label) and label not in BULLET_LOOKALIKES or re.fullmatch(NOTE_SIGN, label) else "•"
             if texts:
                 hanging = snap[line["words"][1]["x0"]]
             text = "\t".join([shown] + texts)
@@ -731,10 +733,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         # A line that merely wraps the previous one continues its paragraph.
         # Nor does a word end in the middle, wherever a bent page has the next line begin.
         cut = previous is not None and re.search(r"[a-zçğıöşü]-$", previous["text"]) and re.match(r"[a-zçğıöşü]", text)
+        # Whatever follows a footnote belongs to it.
+        noted = previous is not None and previous["label"] and re.fullmatch(NOTE_SIGN, previous["label"])
         if (previous is not None and simple and previous["simple"] and not label
-                and (cut or previous["last_x1"] >= previous["right"] - 2.5 * body)
+                and (cut or noted or previous["last_x1"] >= previous["right"] - 2.5 * body)
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
-                and abs(x0 - previous["continuation"]) <= (4 if cut else 0.8) * body
+                and abs(x0 - previous["continuation"]) <= (4 if cut or noted else 0.8) * body
                 # '5.5 ...' after '5.4 ...' is the next exercise.
                 and not all(re.match(r"\d{1,2}\.\d{1,2}\W", start) for start in (previous["text"], text))):
             joined = previous["text"]
@@ -792,6 +796,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                        "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
                        "left": left, "first": first, "before": paragraph["before"], "breaks": paragraph["breaks"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
+        if paragraph["label"] and re.fullmatch(NOTE_SIGN, paragraph["label"]):
+            result[-1]["note"] = paragraph["label"]
     mend_section_numbers(result)
     for paragraph, source in zip(result, paragraphs):
         paragraph["styles"] = style_spans(paragraph["text"], source["words"])

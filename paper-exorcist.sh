@@ -4031,9 +4031,9 @@ def word_colors(rgb, view, words, tables=()):
     return colors[:len(words) - len(cells)]
 
 
-def recognize_words(image, args, effective_dpi, formulas=()):
+def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
     """The words on the page, with a mark for each formula, and which of them are in doubt.
-    Adds to the list of `formulas`."""
+    Adds to the list of `formulas`. `notes` are the signs of page_notes."""
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
     # photos of a table of contents the big dot leaders broke its lines into
@@ -4128,6 +4128,8 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
     words = without_shine_through(words, np.asarray(image.convert("L")))
+    if notes and letters:
+        words = with_notes(words, notes, (letters / size[0], letters / size[1]))
     if args.formulas and args.docx:
         # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
         boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
@@ -4171,6 +4173,7 @@ def draw_ocr_layer(pdf, words, args, origin_x, origin_y, image_width, image_heig
         text.setFont(args.ocr_font, font_size)
         text.setTextRenderMode(3)  # Invisible glyphs remain searchable/selectable.
         for word, left, top, width, height, _ in line:
+            word = word.replace(STAR, "*")
             text_width = pdfmetrics.stringWidth(word, args.ocr_font, font_size)
             if text_width <= 0:
                 continue
@@ -4225,10 +4228,11 @@ def render_page(index, path, label, args):
                                       for looks in (colors, sheets))
                     if any(codes):
                         messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
+                notes = [page_notes(rgb, args) for rgb in colors]
                 if args.formulas:
-                    formulas = [page_formulas(rgb, args) for rgb in colors]
-                words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)
-                                      for image, photo, rgb, layout, found in zip(images, photos, colors, layouts, formulas))))
+                    formulas = [without_notes(page_formulas(rgb, args), found) for rgb, found in zip(colors, notes)]
+                words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], *found)
+                                      for image, photo, rgb, layout, *found in zip(images, photos, colors, layouts, formulas, notes))))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
@@ -4434,6 +4438,270 @@ def other_spellings(rgb, words, ocr_lang):
                     continue
             result[number] = words[number][0].replace(word, others[0])
     return result
+
+
+# ---------------------------------------------------------------------------
+# Footnotes: small raised numbers or stars in the text, a rule near the foot of the page,
+# and under it a note for each. Tesseract reads the small signs as quotes and question
+# marks, but they stand where no quote stands, and the notes say which ones to expect.
+RAISED_DIGITS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+RAISED = str.maketrans("0123456789", RAISED_DIGITS)
+LOWERED = str.maketrans(RAISED_DIGITS, "0123456789")
+# No other star is one of these: a line may begin with an ordinary one.
+STAR = "⁎"
+NOTE_SIGN = rf"(?:[{RAISED_DIGITS}]{{1,3}}|{STAR}{{1,4}})"
+
+
+# Letters this tall show a hairline, and the difference between a small 6 and a star.
+NOTE_LETTER_PX = 30
+
+
+def small_print(rgb):
+    """What footnotes are looked for in: (evened ink, letter height, boxes of its marks as
+    (left, top, right, bottom)), or None."""
+    letter = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+    if letter is None:
+        return None
+    scale = min(1.0, NOTE_LETTER_PX / letter)
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter *= scale
+    clean = even_ink(small, letter)
+    _, _, stats, _ = cv2.connectedComponentsWithStats((clean < 170).astype(np.uint8), 8)
+    x, y, wide, tall, area = stats[1:].T
+    return clean, letter, np.stack([x, y, x + wide, y + tall, area], axis=1).astype(np.float64)
+
+
+def note_rule(letter, marks, rows):
+    """The box of the rule over the footnotes, or None: a thin line of some length, with
+    text above and nothing but smaller print below."""
+    wide, tall = marks[:, 2] - marks[:, 0], marks[:, 3] - marks[:, 1]
+    lines = marks[(wide > 6 * letter) & (tall < 0.4 * letter + 0.12 * wide) & (marks[:, 4] < 0.3 * letter * wide)]
+    glyphs = marks[(tall > 0.6 * letter) & (tall < 2.2 * letter) & (wide < 2.5 * letter) & (wide > 0.1 * letter)]
+    found = None
+    for x0, y0, x1, y1, _ in lines[(lines[:, 1] > 0.25 * rows) & (lines[:, 3] < 0.97 * rows)]:
+        near = (glyphs[:, 2] > x0 - 5 * letter) & (glyphs[:, 0] < max(x1, x0 + 20 * letter))
+        above, below = glyphs[near & (glyphs[:, 3] < y0 + 0.3 * letter)], glyphs[near & (glyphs[:, 1] > y1 - 0.8 * letter)]
+        if len(above) > 80 and len(below) > 5 and (
+                np.percentile(below[:, 3] - below[:, 1], 30) < 0.95 * np.percentile(above[:, 3] - above[:, 1], 30)):
+            # The lowest: a table above may have rules too.
+            found = max(found or (0, 0), (x0, y0, x1, y1), key=lambda box: box[1])
+    return found
+
+
+def raised_groups(marks, letter):
+    """What stands above the line right after a letter and has the size of a footnote sign, as
+    (box, number of stars or 0). A small 6 ends between the foot and the middle of the letters,
+    a star above their middle; quotes and apostrophes are neither."""
+    tall, wide = marks[:, 3] - marks[:, 1], marks[:, 2] - marks[:, 0]
+    letters = marks[(tall > 0.6 * letter) & (tall < 2.2 * letter) & (wide < 9 * letter)]
+    groups = []
+    for x0, y0, x1, y1, area in sorted(marks[(tall > 0.33 * letter) & (tall < 1.25 * letter) & (wide > 0.15 * letter) & (wide < 1.4 * letter)].tolist()):
+        gap = x0 - letters[:, 2]
+        before = letters[(gap > -0.15 * letter) & (gap < 4.5 * letter) & (letters[:, 1] < y1 + 0.3 * letter) & (letters[:, 3] > y1 + 0.3 * letter)
+                         & (letters[:, 3] < y1 + 1.7 * letter)]
+        if not len(before):
+            continue
+        # The feet of the last letters, not of a g among them.
+        base = float(np.min(before[np.argsort(before[:, 2])[-4:], 3]))
+        high, size = (base - y1) / letter, (y1 - y0) / letter
+        star = high > 0.95 and size < 0.6 and 0.3 * letter < x1 - x0 < 0.55 * letter and area > 0.45 * (x1 - x0) * (y1 - y0)
+        if not star and not (0.5 < high < 0.95 and size > 0.75):
+            continue
+        under = (np.minimum(marks[:, 2], x1) - np.maximum(marks[:, 0], x0) > 0.4 * (x1 - x0)) & (
+            marks[:, 1] >= y1 - 0.3 * letter) & (marks[:, 1] < base - 0.1 * letter) & (marks[:, 0] != x0)
+        if under.any():
+            continue
+        beside = next((group for group in groups if -0.2 * letter < x0 - group[2] < 0.35 * letter and abs(group[3] - y1) < 0.25 * letter
+                       and bool(group[4]) == star), None)
+        if beside:
+            beside[:5] = min(beside[0], x0), min(beside[1], y0), max(beside[2], x1), max(beside[3], y1), beside[4] + star
+        else:
+            groups.append([x0, y0, x1, y1, int(star)])
+    return groups
+
+
+def note_labels(marks, letter, rule):
+    """The number or stars in front of each note under the rule, like raised_groups."""
+    tall, wide = marks[:, 3] - marks[:, 1], marks[:, 2] - marks[:, 0]
+    column = marks[(marks[:, 1] > rule[3]) & (marks[:, 2] < rule[0] - 0.1 * letter) & (marks[:, 0] > rule[0] - 4.5 * letter)
+                   & (tall > 0.33 * letter) & (tall < 1.25 * letter) & (wide > 0.15 * letter)]
+    groups = []
+    for x0, y0, x1, y1, _ in sorted(column.tolist(), key=lambda mark: (mark[1] + mark[3]) / 2):
+        star = y1 - y0 < 0.65 * letter
+        if groups and (y0 + y1) / 2 < groups[-1][3] and bool(groups[-1][4]) == star:
+            last = groups[-1]
+            last[:] = min(last[0], x0), min(last[1], y0), max(last[2], x1), max(last[3], y1), last[4] + star
+        else:
+            groups.append([x0, y0, x1, y1, int(star)])
+    return [group for group in groups if group[4] or group[3] - group[1] > 0.75 * letter]
+
+
+def read_signs(groups, clean, letter, args, directory):
+    """The sign in each group, or None."""
+    signs = [STAR * group[4] if group[4] else None for group in groups]
+    numbers = [place for place, group in enumerate(groups) if not group[4]]
+    if numbers:
+        air = round(0.12 * letter)
+        patches = [(max(0, int(x0) - air), max(0, int(y0) - air), int(x1) + air, int(y1) + air) for x0, y0, x1, y1, _ in (groups[place] for place in numbers)]
+        read = collections.defaultdict(str)
+        for i, text, *_ in read_patches(patches, clean, letter, args, 300, directory):
+            read[i] += text
+        for i, text in read.items():
+            text = re.sub(r"[Il|]", "1", text).strip(".,;:'’*\"“”-")
+            if re.fullmatch(r"\d{1,3}", text) and text[0] != "0":
+                signs[numbers[i]] = text.translate(RAISED)
+    return signs
+
+
+def page_notes(rgb, args):
+    """The signs of the footnotes on a page as (sign, box, whether it stands before a note, the
+    marks between the last letter and it), boxes as parts of the page. Nothing where the
+    signs in the text are not those of the notes."""
+    page = small_print(rgb)
+    rule = page and note_rule(page[1], page[2], len(page[0]))
+    if not rule:
+        return []
+    clean, letter, marks = page
+    rows, columns = clean.shape
+    labels = note_labels(marks, letter, rule)
+    raised = raised_groups(marks[marks[:, 3] < rule[1] + 0.3 * letter], letter) if labels else ()
+    if not raised:
+        return []
+    with tempfile.TemporaryDirectory(prefix="paper-exorcist-ocr-") as directory:
+        signs = read_signs([*labels, *raised], clean, letter, args, directory)
+    notes, signs = signs[:len(labels)], signs[len(labels):]
+    # Notes are numbered one after the other, so a neighbor tells what an unread one is, or a half read one.
+    numbers = [int(sign.translate(LOWERED)) if sign and sign[0] != STAR else None for sign in notes]
+    for order in (1, -1):
+        places = range(len(notes))[::order]
+        for before, place in zip(places, places[1:]):
+            if not numbers[before] or notes[place] and notes[place][0] == STAR:
+                continue
+            due = numbers[before] + order
+            if due > 0 and (numbers[place] is None or str(due) != str(numbers[place]) and str(numbers[place]) in str(due)):
+                numbers[place], notes[place] = due, str(due).translate(RAISED)
+    found = []
+    for sign, box in zip(notes, labels):
+        if not sign or any(sign == other for other, *_ in found):
+            continue
+        places = [place for place, other in enumerate(signs) if other == sign]
+        # Of a 28 that touches the letter before it, only the 8 stands alone; 11 may look like 1.
+        places = places or [place for place, other in enumerate(signs) if other and other not in notes and sign[0] != STAR
+                            and len(sign) > 1 and sign.endswith(other)]
+        if places:
+            found += [(sign, box, True), *((sign, raised[place], False) for place in places)]
+    return [(sign, (x0 / columns, y0 / rows, x1 / columns, y1 / rows), None if note else marks_before((x0, y0, x1, y1), marks, letter))
+            for sign, (x0, y0, x1, y1, _), note in found]
+
+
+def marks_before(box, marks, letter):
+    """The punctuation between the last letter and a raised sign: "", ".", ",", "”" or ".”"."""
+    x0, y0, _, y1 = box
+    tall = marks[:, 3] - marks[:, 1]
+    line = marks[(marks[:, 0] > x0 - 6 * letter) & (marks[:, 2] < x0 + 0.2 * letter) & (marks[:, 3] > y0 - 0.2 * letter) & (marks[:, 1] < y1 + 1.2 * letter)
+                 & (marks[:, 4] > 0.02 * letter ** 2)]
+    letters = marks[(tall > 0.75 * letter) & (marks[:, 0] > x0 - 9 * letter) & (marks[:, 0] < x0 - 0.2 * letter)
+                    & (marks[:, 3] > y1 + 0.3 * letter) & (marks[:, 3] < y1 + 1.7 * letter) & (marks[:, 1] < y1 + 0.4 * letter)]
+    if not len(letters):
+        return ""
+    foot, end = np.min(letters[:, 3]), np.max(letters[:, 2])
+    found = ""
+    for left, top, right, bottom, _ in sorted(line.tolist()):
+        if (left + right) / 2 < end:
+            continue
+        if top > foot - 0.45 * letter:
+            found += "," if bottom > foot + 0.15 * letter else "."
+        elif bottom < foot - 0.55 * letter and not found.endswith("”"):
+            found += "”"
+    return found
+
+
+def with_notes(words, notes, letter):
+    """The words with the raised signs in place of what Tesseract made of them. `letter` is
+    the size of one as parts of the page."""
+    words = list(words)
+    for sign, (x0, y0, x1, y1), before in notes:
+        middle = (y0 + y1) / 2
+        beside = [place for place, (_, x, y, width, height, _) in enumerate(words) if y - 0.4 * letter[1] < middle < y + height]
+        if before is None:
+            # In front of a note: whatever stands there goes.
+            line, there = None, []
+            for place in beside:
+                text, x, y, width, height, number = words[place]
+                if x + width > x0 and x < x1 + 0.2 * letter[0]:
+                    line = number
+                    if x + width < x1 + 0.7 * letter[0]:
+                        there.append(place)
+                    else:
+                        rest = re.sub(r"^[\W\d_]+", "", text)
+                        words[place] = rest or text, x1 + 0.3 * letter[0], y, x + width - x1 - 0.3 * letter[0], height, number
+            right = min((place for place in beside if words[place][1] >= x1), key=lambda place: words[place][1], default=None)
+            if right is None:
+                continue
+            line = words[right][5] if line is None else line
+            words[right:right] = [(sign, x0, y0, x1 - x0, y1 - y0, line)]
+            words = [word for place, word in enumerate(words) if place - (place > right) not in there or place == right]
+            continue
+        over = [place for place in beside if words[place][1] < x1 and words[place][1] + words[place][3] > x0 + 0.2 * (x1 - x0)]
+        if any(words[place][1] + words[place][3] > x1 + 0.8 * letter[0] for place in over):
+            continue
+        alone = [place for place in over if words[place][1] > x0 - 0.9 * letter[0]]
+        holder = max((place for place in beside if place not in alone and -0.3 * letter[0] < x1 - words[place][1] - words[place][3] < x1 - x0 + 1.6 * letter[0]),
+                     key=lambda place: words[place][1], default=None)
+        if holder is None:
+            continue
+        text, x, y, width, height, line = words[holder]
+        digits = sign.translate(LOWERED)
+        if re.fullmatch(r"\W*\d+\W*", text):
+            core = text[:-len(digits)] if len(text) > len(digits) and text.endswith(digits) and not alone else text.rstrip("”\"'’*.,")
+        else:
+            core = re.sub(r"[^\w\ue000-\uf8ff)\]]+$", "", re.sub(r"(?:[^\w\ue000-\uf8ff)\]]|\d)+$", "", text))
+        tail = text[len(core):]
+        # The photo says whether something stands there, Tesseract what it is.
+        shown = "".join(next((ch for ch in tail if ch in (".,;:!?…" if mark != "”" else "'’\"”»")), mark) for mark in before)
+        words[holder] = core + shown + sign, x, y, max(width, x1 - x), height, line
+        words = [word for place, word in enumerate(words) if place not in alone]
+    return words
+
+
+def without_notes(formulas, notes):
+    """The formulas without the short ones that are a footnote sign and what it hangs on."""
+    signs = [box for _, box, _ in notes]
+    return [formula for formula in formulas if not any(
+        formula[0][0] < (x0 + x1) / 2 < formula[0][2] and formula[0][1] < (y0 + y1) / 2 < formula[0][3]
+        and formula[0][2] - formula[0][0] < 5 * (x1 - x0) for x0, y0, x1, y1 in signs)]
+
+
+def linked_notes(pages):
+    """The pages with each footnote taken out that a sign in their text belongs to, and those
+    notes as [(sign, paragraph)]. A paragraph with such signs gets {sign: number of the note}
+    as "notes". A note nobody calls stays where it is."""
+    pages, notes = [list(paragraphs) for paragraphs in pages], []
+
+    def caller(sign, paragraphs):
+        return next((place for place, paragraph in enumerate(paragraphs) if not {"zone", "note", "table", "pictures", "code", "contents"} & paragraph.keys()
+                     and not paragraph["heading"] and sign in re.findall(NOTE_SIGN, paragraph["text"]) and sign not in paragraph.get("notes", ())), None)
+
+    for index, paragraphs in enumerate(pages):
+        for paragraph in [paragraph for paragraph in paragraphs if "note" in paragraph]:
+            sign, start = paragraph["note"], len(paragraph["note"])
+            if not paragraph["text"].startswith(sign):
+                continue  # corrected into something else
+            # The end of the page before may have taken its sentence along.
+            for page in (index, index - 1)[:1 + (index > 0)]:
+                place = caller(sign, pages[page])
+                if place is not None:
+                    pages[page][place] = dict(pages[page][place], notes={**pages[page][place].get("notes", {}), sign: len(notes)})
+                    start += len(paragraph["text"][start:]) - len(paragraph["text"][start:].lstrip())
+                    kept = {key: cut_front(paragraph, start, key)[1] for key in ("styles", "doubts", "colors") if key in paragraph}
+                    notes.append((sign, dict(paragraph, text=paragraph["text"][start:], left=0, first=0, before=0, tabs=[], align="both", **kept)))
+                    paragraphs[:] = [other for other in paragraphs if other is not paragraph]
+                    break
+    return pages, notes
+
+
+def plain_sign(sign):
+    return sign.translate(LOWERED).replace(STAR, "*")
 
 
 # ---------------------------------------------------------------------------
@@ -5007,6 +5275,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         if len(line["words"]) >= 2 and line["words"][1]["x0"] - first["x1"] >= label_gap and (
                 first["text"] in BULLETS | BULLET_LOOKALIKES or ENUMERATOR.fullmatch(first["text"])):
             line["label"] = first["text"]
+        if len(line["words"]) >= 2 and re.fullmatch(NOTE_SIGN, first["text"]):
+            line["label"] = first["text"]
         rest = line["words"][1:] if line["label"] else line["words"]
         segments = [[rest[0]]]
         for a, b in zip(rest, rest[1:]):
@@ -5145,7 +5415,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         tabs = [("left", twips(snap[s[0]["x0"]]), None) for s in line["segments"][1:len(texts)]]
         if label:
             # Numbers and letters stay; any glyph that stands for a bullet becomes one.
-            shown = label if ENUMERATOR.fullmatch(label) and label not in BULLET_LOOKALIKES else "•"
+            shown = label if ENUMERATOR.fullmatch(label) and label not in BULLET_LOOKALIKES or re.fullmatch(NOTE_SIGN, label) else "•"
             if texts:
                 hanging = snap[line["words"][1]["x0"]]
             text = "\t".join([shown] + texts)
@@ -5169,10 +5439,12 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         # A line that merely wraps the previous one continues its paragraph.
         # Nor does a word end in the middle, wherever a bent page has the next line begin.
         cut = previous is not None and re.search(r"[a-zçğıöşü]-$", previous["text"]) and re.match(r"[a-zçğıöşü]", text)
+        # Whatever follows a footnote belongs to it.
+        noted = previous is not None and previous["label"] and re.fullmatch(NOTE_SIGN, previous["label"])
         if (previous is not None and simple and previous["simple"] and not label
-                and (cut or previous["last_x1"] >= previous["right"] - 2.5 * body)
+                and (cut or noted or previous["last_x1"] >= previous["right"] - 2.5 * body)
                 and 0 < line["y0"] - previous["last_y0"] < 1.6 * pitch
-                and abs(x0 - previous["continuation"]) <= (4 if cut else 0.8) * body
+                and abs(x0 - previous["continuation"]) <= (4 if cut or noted else 0.8) * body
                 # '5.5 ...' after '5.4 ...' is the next exercise.
                 and not all(re.match(r"\d{1,2}\.\d{1,2}\W", start) for start in (previous["text"], text))):
             joined = previous["text"]
@@ -5230,6 +5502,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                        "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
                        "left": left, "first": first, "before": paragraph["before"], "breaks": paragraph["breaks"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
+        if paragraph["label"] and re.fullmatch(NOTE_SIGN, paragraph["label"]):
+            result[-1]["note"] = paragraph["label"]
     mend_section_numbers(result)
     for paragraph, source in zip(result, paragraphs):
         paragraph["styles"] = style_spans(paragraph["text"], source["words"])
@@ -5525,7 +5799,9 @@ def docx_paragraph(paragraph, page_break=False, section=""):
             '</wp:inline></w:drawing></w:r>')
     cuts = {cut for key in ("styles", "colors") for start, end, _ in paragraph.get(key, ()) for cut in (start, end)}
     end = 0
-    for piece in re.split("([\t\ue000-\uf8ff])", paragraph["text"]):
+    # LibreOffice may go on with raised letters after a sign of the book's own.
+    linked, lowered = dict(paragraph.get("notes", {})), ""
+    for piece in re.split(f"([\t\ue000-\uf8ff]|{NOTE_SIGN})", paragraph["text"]):
         start, end = end, end + len(piece)
         if piece == "\t":
             runs.append("<w:r><w:tab/></w:r>")
@@ -5536,6 +5812,15 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 side = paragraph["align"] or "left"
                 equation = f'<m:oMathPara><m:oMathParaPr><m:jc m:val="{side}"/></m:oMathParaPr>{equation}</m:oMathPara>'
             runs.append(equation)
+        elif piece in linked or piece.startswith(STAR) or piece and piece == paragraph.get("note"):
+            counted, sign = piece in paragraph.get("counted", ()), note_mark(piece)
+            if piece in linked:
+                custom = "" if counted else 'w:customMarkFollows="1" '
+                lowered = "" if counted else '<w:vertAlign w:val="baseline"/>'
+                sign = f'<w:footnoteReference {custom}w:id="{linked.pop(piece) + 1}"/>' + ("" if counted else sign)
+            elif counted:
+                sign = "<w:footnoteRef/>"
+            runs.append(f'<w:r><w:rPr>{small}<w:vertAlign w:val="superscript"/></w:rPr>{sign}</w:r>')
         elif piece:
             stops = sorted({start, end} | {cut for cut in cuts if start < cut < end})
             for left, right in zip(stops, stops[1:]):
@@ -5543,7 +5828,7 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 # A heading is bold as it is.
                 marks = "".join(f"<w:{kind}/>" for kind in style if kind != "b" or not paragraph["heading"])
                 ink = next((ink for low, high, ink in paragraph.get("colors", ()) if low <= left < high), "")
-                marks += (f'<w:color w:val="{ink}"/>' if ink else "") + small
+                marks += (f'<w:color w:val="{ink}"/>' if ink else "") + small + lowered
                 words = xml_escape(XML_FORBIDDEN.sub("", paragraph["text"][left:right]))
                 runs.append("<w:r>" + (f"<w:rPr>{marks}</w:rPr>" if marks else "")
                             + f'<w:t xml:space="preserve">{words}</w:t></w:r>')
@@ -5554,13 +5839,35 @@ def docx_paragraph(paragraph, page_break=False, section=""):
     return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
 
+def note_mark(sign):
+    """A footnote sign that Word does not count itself. As text, LibreOffice shows it twice."""
+    return "".join(f'<w:sym w:font="Symbol" w:char="F0{ord(ch):02X}"/>' for ch in plain_sign(sign))
+
+
+def counted_notes(notes):
+    """The signs among those of the notes that come out right when Word counts them, and the first number."""
+    numbers = [int(sign.translate(LOWERED)) for sign, _ in notes if sign[0] != STAR]
+    # Where a note is missing or a chapter begins with 1 again, the book's own numbers are safer.
+    counts = numbers and numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+    return ({sign for sign, _ in notes if sign[0] != STAR}, numbers[0]) if counts else (set(), 1)
+
+
+def shifted(paragraph, front, **changes):
+    """The paragraph with more text in front."""
+    spans = {key: [(start + len(front), end + len(front), value) for start, end, value in paragraph.get(key, ())] for key in ("styles", "colors")}
+    return dict(paragraph, text=front + paragraph["text"], **spans, **changes)
+
+
 def picture_kind(data):
     return "jpeg" if data[:2] == b"\xff\xd8" else "png"
 
 
 def docx_bytes(pages, title, ocr_lang, contents=False):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
-    pages = [fitted(paragraphs) for paragraphs in pages]
+    pages, notes = linked_notes([fitted(paragraphs) for paragraphs in pages])
+    counted, first_note = counted_notes(notes)
+    for paragraph in (paragraph for paragraphs in pages for paragraph in paragraphs if "notes" in paragraph):
+        paragraph["counted"] = counted
     headings = [paragraph for paragraphs in pages for paragraph in paragraphs if paragraph["heading"] and heading_title(paragraph)]
     if contents and headings:
         for number, paragraph in enumerate(headings, 1):
@@ -5588,7 +5895,8 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
             # An empty one too: without its own, a section repeats the one before.
             zones[f"{zone}{index + 1}"] = f"{head}<w:{tag} {namespace}>{content or '<w:p/>'}</w:{tag}>"
             references.append(f'<w:{zone}Reference w:type="default" r:id="{zone}{index + 1}"/>')
-        return (f'<w:sectPr>{"".join(references)}<w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
+        start = f'<w:footnotePr><w:numStart w:val="{first_note}"/></w:footnotePr>' if first_note > 1 and index == 0 else ""
+        return (f'<w:sectPr>{"".join(references)}{start}<w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
                 f'<w:pgMar w:top="{DOCX_MARGIN}" w:right="{DOCX_MARGIN}" w:bottom="{DOCX_MARGIN}"'
                 f' w:left="{DOCX_MARGIN}" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr>')
 
@@ -5600,6 +5908,12 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
             ends = sections and number == len(paragraphs) - 1 and index < len(pages) - 1
             body.append(docx_paragraph(paragraph, page_break=index > 0 and number == 0 and not sections,
                                        section=section(index) if ends else ""))
+    if notes:
+        lines = "".join(f'<w:footnote w:type="{kind}" w:id="{number}"><w:p><w:r><w:{kind}/></w:r></w:p></w:footnote>'
+                        for number, kind in ((-1, "separator"), (0, "continuationSeparator")))
+        lines += "".join(f'<w:footnote w:id="{number}">' + docx_paragraph(shifted(paragraph, sign + " ", note=sign, counted=counted, tight=(240, 1.0, 9))) + "</w:footnote>"
+                         for number, (sign, paragraph) in enumerate(notes, 1))
+        zones["footnotes"] = f"{head}<w:footnotes {namespace}>{lines}</w:footnotes>"
     document = (f"{head}<w:document {namespace}><w:body>{''.join(body)}"
                 f"{section(len(pages) - 1)}</w:body></w:document>")
     language = DOCX_LANGUAGES.get(ocr_lang.split("+")[0])
@@ -5637,7 +5951,7 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
             '<Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>'
             f'<Override PartName="/word/document.xml" ContentType="{wordml}.document.main+xml"/>'
             f'<Override PartName="/word/styles.xml" ContentType="{wordml}.styles+xml"/>'
-            + "".join(f'<Override PartName="/word/{name}.xml" ContentType="{wordml}.{name[:6]}+xml"/>'
+            + "".join(f'<Override PartName="/word/{name}.xml" ContentType="{wordml}.{name.rstrip("0123456789")}+xml"/>'
                       for name in zones) +
             '<Override PartName="/docProps/core.xml"'
             ' ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>',
@@ -5649,7 +5963,7 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
         "word/_rels/document.xml.rels":
             f'{head}<Relationships xmlns="{package}/relationships">'
             f'<Relationship Id="rId1" Type="{office}/styles" Target="styles.xml"/>'
-            + "".join(f'<Relationship Id="{name}" Type="{office}/{name[:6]}" Target="{name}.xml"/>'
+            + "".join(f'<Relationship Id="{name}" Type="{office}/{name.rstrip("0123456789")}" Target="{name}.xml"/>'
                       for name in zones)
             + "".join(f'<Relationship Id="{name}" Type="{office}/image" Target="media/{name}.{kind}"/>'
                       for name, (kind, _) in media.items()) + "</Relationships>",
@@ -7251,7 +7565,7 @@ def page_dictionaries(text, ocr_lang):
     found = spellers(ocr_lang)
     letters = sum(map(str.isalpha, text))
     turkish = found.get("tur") if sum(ch in "çğışöüÇĞİŞÖÜ" for ch in text) >= 0.05 * letters else None
-    words = [word for word in re.findall(r"[^\W\d_]{4,}", text)]
+    words = re.findall(rf"[^\W\d_{RAISED_DIGITS}]{{4,}}", text)
     known = sum(any(speller.knows(word) for speller in found.values()) for word in words)
     return (turkish, list(found.values())) if len(words) >= 20 and known >= 0.7 * len(words) else (None, [])
 
@@ -7297,10 +7611,10 @@ def spelled(paragraphs, ocr_lang):
         return paragraphs
     for paragraph in paragraphs:
         join_cut_words(paragraph, turkish, dictionaries)
-    counted = collections.Counter(re.findall(r"[^\W\d_]+", whole))
+    counted = collections.Counter(re.findall(rf"[^\W\d_{RAISED_DIGITS}]+", whole))
     for holder, key, marks, mark in texts():
         text, fresh = holder[key], []
-        for match in reversed(list(re.finditer(r"(?<![\w$\\])[^\W\d_\ue000-\uf8ff]{4,}(?!\w)(?!-$)", text))):
+        for match in reversed(list(re.finditer(rf"(?<![\w$\\])[^\W\d_\ue000-\uf8ff{RAISED_DIGITS}]{{4,}}(?![^\W{RAISED_DIGITS}])(?!-$)", text))):
             word, (start, end) = match.group(), match.span()
             # Marks on this word alone, or on it and its punctuation.
             others = [span for span in marks[mark] if not (span[0] <= start and end <= span[1]
@@ -7338,7 +7652,7 @@ def spelled_words(words, ocr_lang):
         # Half a word at the end of a line, and the other half after it, are no words.
         half = cut or word[0].endswith("-")
         cut = word[0].endswith("-")
-        result.append(word if half else (re.sub(r"(?<!\w)[^\W\d_]{4,}(?!\w)", mend, word[0]), *word[1:]))
+        result.append(word if half else (re.sub(rf"(?<!\w)[^\W\d_{RAISED_DIGITS}]{{4,}}(?![^\W{RAISED_DIGITS}])", mend, word[0]), *word[1:]))
     return result
 
 
@@ -7635,7 +7949,7 @@ def joined_pages(pages, whole):
     # Where the sentence that may go on stands: (page, place).
     open_end = None
     for index, paragraphs in enumerate(pages):
-        body = [place for place, paragraph in enumerate(paragraphs) if "zone" not in paragraph]
+        body = [place for place, paragraph in enumerate(paragraphs) if not {"zone", "note"} & paragraph.keys()]
         texts = [place for place in body if not {"table", "pictures", "code"} & paragraphs[place].keys()]
         number = numbers[index]
         if open_end and body and texts[:1] == body[:1]:
@@ -7665,7 +7979,7 @@ def joined_pages(pages, whole):
         if texts:
             last = paragraphs[texts[-1]]
             if (not last["heading"] and "\t" not in last["text"] and last["align"] in (None, "both")
-                    and re.search(r"[\w,\ue000-\uf8ff-]$", last["text"])):
+                    and re.search(r"[\w,\ue000-\uf8ff-]$", re.sub(f"{NOTE_SIGN}$", "", last["text"]))):
                 open_end = (index, texts[-1], number)
     return pages
 
@@ -7978,8 +8292,16 @@ def cut_front(paragraph, start, key="styles"):
 
 def markdown_document(pages, picture):
     """`picture` keeps an image and returns its path."""
+    pages, notes = linked_notes(pages)
+    # Numbers that start again on the next page need the note's own number as well.
+    counted = collections.Counter(sign for sign, _ in notes)
+    names = [plain_sign(sign) if sign[0] != STAR and counted[sign] == 1 else f"{len(sign) * 'x' if sign[0] == STAR else plain_sign(sign)}-{number}"
+             for number, (sign, _) in enumerate(notes, 1)]
+    linked = {}
+
     def escape(text):
         text = re.sub(r"([\\*$`<|_~])", r"\\\1", text)
+        text = re.sub(NOTE_SIGN, lambda sign: f"[^{names[linked[sign[0]]]}]" if sign[0] in linked else sign[0].replace(STAR, r"\*"), text)
         return text.replace("\t", " &emsp; ")
 
     def formula(latex):
@@ -8017,6 +8339,7 @@ def markdown_document(pages, picture):
             text, styles = cut_front(paragraph, start)
             if not text.strip():
                 continue
+            linked = paragraph.get("notes", {})
             alone = FORMULA_MARKS.fullmatch(text.strip())
             known = alone and flat_formula(paragraph["formulas"][ord(alone.group()) - FORMULA_MARK][2])
             leader = any(kind == "dot" for *_, kind in paragraph["tabs"])
@@ -8032,6 +8355,9 @@ def markdown_document(pages, picture):
                 content = re.sub(r"^(#|>|[-+](?= )|\d+(?=[.)] ))", lambda sign: (
                     sign[0] + "\\" if sign[0].isdigit() else "\\" + sign[0]), content)
             blocks.append(("item" if label else "line" if leader else "text", content + "  " * leader))
+            linked = {}
+    for name, (_, paragraph) in zip(names, notes):
+        blocks.append(("note", f"[^{name}]: " + inline(paragraph["text"], paragraph["formulas"], paragraph.get("styles", ()))))
     result = ""
     for (before, _), (kind, content) in zip([("", "")] + blocks, blocks):
         # Items of a list and lines of contents stay together.
@@ -8050,9 +8376,19 @@ LATEX_SIGNS = {sign: "\\" + name for name, sign in reversed(LATEX_SYMBOLS.items(
 
 
 def latex_document(pages, picture, title, ocr_lang, contents):
+    pages, notes = linked_notes(pages)
+    linked = {}
+
     def escape(text):
-        return "".join(LATEX_ESCAPES.get(ch) or (f"\\ensuremath{{{LATEX_SIGNS[ch]}}}" if ch in LATEX_SIGNS else ch)
-                       for ch in XML_FORBIDDEN.sub("", text))
+        return "".join(raised(piece) if number % 2 else "".join(
+            LATEX_ESCAPES.get(ch) or (f"\\ensuremath{{{LATEX_SIGNS[ch]}}}" if ch in LATEX_SIGNS else ch) for ch in piece)
+                       for number, piece in enumerate(re.split(f"({NOTE_SIGN})", XML_FORBIDDEN.sub("", text))))
+
+    def raised(sign):
+        if sign not in linked:
+            return f"\\textsuperscript{{{plain_sign(sign)}}}"
+        paragraph = notes[linked.pop(sign)][1]
+        return f"\\printednote{{{plain_sign(sign)}}}{{{inline(paragraph['text'], paragraph['formulas'], paragraph.get('styles', ()), paragraph.get('colors', ()))}}}"
 
     def formula(latex):
         known = flat_formula(latex)
@@ -8132,6 +8468,7 @@ def latex_document(pages, picture, title, ocr_lang, contents):
                 continue
             text, styles = cut_front(paragraph, start)
             colors = cut_front(paragraph, start, "colors")[1]
+            linked = dict(paragraph.get("notes", {}))
             if not text.strip():
                 continue
             alone = FORMULA_MARKS.fullmatch(text.strip())
@@ -8157,6 +8494,8 @@ def latex_document(pages, picture, title, ocr_lang, contents):
             # Turkish babel turns = and ! into commands, which breaks other packages.
             f"\\usepackage[{','.join(languages)},shorthands=off]{{babel}}" if languages else "",
             r"\usepackage{amsmath,amssymb,mathtools,graphicx,array,xcolor}", r"\usepackage[margin=2cm]{geometry}", r"\usepackage[hidelinks]{hyperref}",
+            # A footnote with the sign it has in the book.
+            r"\newcommand{\printednote}[2]{\begingroup\renewcommand{\thefootnote}{#1}\footnote[1]{#2}\endgroup}" if notes else "",
             # The headings bring their own numbers.
             r"\setcounter{secnumdepth}{0}", f"\\title{{{escape(title)}}}", r"\begin{document}"]
     if contents:

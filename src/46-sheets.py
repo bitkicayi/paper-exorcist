@@ -1,6 +1,6 @@
-def recognize_words(image, args, effective_dpi, formulas=()):
+def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
     """The words on the page, with a mark for each formula, and which of them are in doubt.
-    Adds to the list of `formulas`."""
+    Adds to the list of `formulas`. `notes` are the signs of page_notes."""
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
     # photos of a table of contents the big dot leaders broke its lines into
@@ -95,6 +95,8 @@ def recognize_words(image, args, effective_dpi, formulas=()):
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
     words = without_shine_through(words, np.asarray(image.convert("L")))
+    if notes and letters:
+        words = with_notes(words, notes, (letters / size[0], letters / size[1]))
     if args.formulas and args.docx:
         # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
         boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
@@ -138,6 +140,7 @@ def draw_ocr_layer(pdf, words, args, origin_x, origin_y, image_width, image_heig
         text.setFont(args.ocr_font, font_size)
         text.setTextRenderMode(3)  # Invisible glyphs remain searchable/selectable.
         for word, left, top, width, height, _ in line:
+            word = word.replace(STAR, "*")
             text_width = pdfmetrics.stringWidth(word, args.ocr_font, font_size)
             if text_width <= 0:
                 continue
@@ -192,10 +195,11 @@ def render_page(index, path, label, args):
                                       for looks in (colors, sheets))
                     if any(codes):
                         messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
+                notes = [page_notes(rgb, args) for rgb in colors]
                 if args.formulas:
-                    formulas = [page_formulas(rgb, args) for rgb in colors]
-                words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], found)
-                                      for image, photo, rgb, layout, found in zip(images, photos, colors, layouts, formulas))))
+                    formulas = [without_notes(page_formulas(rgb, args), found) for rgb, found in zip(colors, notes)]
+                words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], *found)
+                                      for image, photo, rgb, layout, *found in zip(images, photos, colors, layouts, formulas, notes))))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)

@@ -206,7 +206,9 @@ def docx_paragraph(paragraph, page_break=False, section=""):
             '</wp:inline></w:drawing></w:r>')
     cuts = {cut for key in ("styles", "colors") for start, end, _ in paragraph.get(key, ()) for cut in (start, end)}
     end = 0
-    for piece in re.split("([\t\ue000-\uf8ff])", paragraph["text"]):
+    # LibreOffice may go on with raised letters after a sign of the book's own.
+    linked, lowered = dict(paragraph.get("notes", {})), ""
+    for piece in re.split(f"([\t\ue000-\uf8ff]|{NOTE_SIGN})", paragraph["text"]):
         start, end = end, end + len(piece)
         if piece == "\t":
             runs.append("<w:r><w:tab/></w:r>")
@@ -217,6 +219,15 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 side = paragraph["align"] or "left"
                 equation = f'<m:oMathPara><m:oMathParaPr><m:jc m:val="{side}"/></m:oMathParaPr>{equation}</m:oMathPara>'
             runs.append(equation)
+        elif piece in linked or piece.startswith(STAR) or piece and piece == paragraph.get("note"):
+            counted, sign = piece in paragraph.get("counted", ()), note_mark(piece)
+            if piece in linked:
+                custom = "" if counted else 'w:customMarkFollows="1" '
+                lowered = "" if counted else '<w:vertAlign w:val="baseline"/>'
+                sign = f'<w:footnoteReference {custom}w:id="{linked.pop(piece) + 1}"/>' + ("" if counted else sign)
+            elif counted:
+                sign = "<w:footnoteRef/>"
+            runs.append(f'<w:r><w:rPr>{small}<w:vertAlign w:val="superscript"/></w:rPr>{sign}</w:r>')
         elif piece:
             stops = sorted({start, end} | {cut for cut in cuts if start < cut < end})
             for left, right in zip(stops, stops[1:]):
@@ -224,7 +235,7 @@ def docx_paragraph(paragraph, page_break=False, section=""):
                 # A heading is bold as it is.
                 marks = "".join(f"<w:{kind}/>" for kind in style if kind != "b" or not paragraph["heading"])
                 ink = next((ink for low, high, ink in paragraph.get("colors", ()) if low <= left < high), "")
-                marks += (f'<w:color w:val="{ink}"/>' if ink else "") + small
+                marks += (f'<w:color w:val="{ink}"/>' if ink else "") + small + lowered
                 words = xml_escape(XML_FORBIDDEN.sub("", paragraph["text"][left:right]))
                 runs.append("<w:r>" + (f"<w:rPr>{marks}</w:rPr>" if marks else "")
                             + f'<w:t xml:space="preserve">{words}</w:t></w:r>')
@@ -235,13 +246,35 @@ def docx_paragraph(paragraph, page_break=False, section=""):
     return f"<w:p><w:pPr>{''.join(properties)}</w:pPr>{''.join(runs)}</w:p>"
 
 
+def note_mark(sign):
+    """A footnote sign that Word does not count itself. As text, LibreOffice shows it twice."""
+    return "".join(f'<w:sym w:font="Symbol" w:char="F0{ord(ch):02X}"/>' for ch in plain_sign(sign))
+
+
+def counted_notes(notes):
+    """The signs among those of the notes that come out right when Word counts them, and the first number."""
+    numbers = [int(sign.translate(LOWERED)) for sign, _ in notes if sign[0] != STAR]
+    # Where a note is missing or a chapter begins with 1 again, the book's own numbers are safer.
+    counts = numbers and numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+    return ({sign for sign, _ in notes if sign[0] != STAR}, numbers[0]) if counts else (set(), 1)
+
+
+def shifted(paragraph, front, **changes):
+    """The paragraph with more text in front."""
+    spans = {key: [(start + len(front), end + len(front), value) for start, end, value in paragraph.get(key, ())] for key in ("styles", "colors")}
+    return dict(paragraph, text=front + paragraph["text"], **spans, **changes)
+
+
 def picture_kind(data):
     return "jpeg" if data[:2] == b"\xff\xd8" else "png"
 
 
 def docx_bytes(pages, title, ocr_lang, contents=False):
     """A minimal Word document: one page per photo, Normal text and three heading levels."""
-    pages = [fitted(paragraphs) for paragraphs in pages]
+    pages, notes = linked_notes([fitted(paragraphs) for paragraphs in pages])
+    counted, first_note = counted_notes(notes)
+    for paragraph in (paragraph for paragraphs in pages for paragraph in paragraphs if "notes" in paragraph):
+        paragraph["counted"] = counted
     headings = [paragraph for paragraphs in pages for paragraph in paragraphs if paragraph["heading"] and heading_title(paragraph)]
     if contents and headings:
         for number, paragraph in enumerate(headings, 1):
@@ -269,7 +302,8 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
             # An empty one too: without its own, a section repeats the one before.
             zones[f"{zone}{index + 1}"] = f"{head}<w:{tag} {namespace}>{content or '<w:p/>'}</w:{tag}>"
             references.append(f'<w:{zone}Reference w:type="default" r:id="{zone}{index + 1}"/>')
-        return (f'<w:sectPr>{"".join(references)}<w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
+        start = f'<w:footnotePr><w:numStart w:val="{first_note}"/></w:footnotePr>' if first_note > 1 and index == 0 else ""
+        return (f'<w:sectPr>{"".join(references)}{start}<w:pgSz w:w="{DOCX_PAGE[0]}" w:h="{DOCX_PAGE[1]}"/>'
                 f'<w:pgMar w:top="{DOCX_MARGIN}" w:right="{DOCX_MARGIN}" w:bottom="{DOCX_MARGIN}"'
                 f' w:left="{DOCX_MARGIN}" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr>')
 
@@ -281,6 +315,12 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
             ends = sections and number == len(paragraphs) - 1 and index < len(pages) - 1
             body.append(docx_paragraph(paragraph, page_break=index > 0 and number == 0 and not sections,
                                        section=section(index) if ends else ""))
+    if notes:
+        lines = "".join(f'<w:footnote w:type="{kind}" w:id="{number}"><w:p><w:r><w:{kind}/></w:r></w:p></w:footnote>'
+                        for number, kind in ((-1, "separator"), (0, "continuationSeparator")))
+        lines += "".join(f'<w:footnote w:id="{number}">' + docx_paragraph(shifted(paragraph, sign + " ", note=sign, counted=counted, tight=(240, 1.0, 9))) + "</w:footnote>"
+                         for number, (sign, paragraph) in enumerate(notes, 1))
+        zones["footnotes"] = f"{head}<w:footnotes {namespace}>{lines}</w:footnotes>"
     document = (f"{head}<w:document {namespace}><w:body>{''.join(body)}"
                 f"{section(len(pages) - 1)}</w:body></w:document>")
     language = DOCX_LANGUAGES.get(ocr_lang.split("+")[0])
@@ -318,7 +358,7 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
             '<Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/>'
             f'<Override PartName="/word/document.xml" ContentType="{wordml}.document.main+xml"/>'
             f'<Override PartName="/word/styles.xml" ContentType="{wordml}.styles+xml"/>'
-            + "".join(f'<Override PartName="/word/{name}.xml" ContentType="{wordml}.{name[:6]}+xml"/>'
+            + "".join(f'<Override PartName="/word/{name}.xml" ContentType="{wordml}.{name.rstrip("0123456789")}+xml"/>'
                       for name in zones) +
             '<Override PartName="/docProps/core.xml"'
             ' ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>',
@@ -330,7 +370,7 @@ def docx_bytes(pages, title, ocr_lang, contents=False):
         "word/_rels/document.xml.rels":
             f'{head}<Relationships xmlns="{package}/relationships">'
             f'<Relationship Id="rId1" Type="{office}/styles" Target="styles.xml"/>'
-            + "".join(f'<Relationship Id="{name}" Type="{office}/{name[:6]}" Target="{name}.xml"/>'
+            + "".join(f'<Relationship Id="{name}" Type="{office}/{name.rstrip("0123456789")}" Target="{name}.xml"/>'
                       for name in zones)
             + "".join(f'<Relationship Id="{name}" Type="{office}/image" Target="media/{name}.{kind}"/>'
                       for name, (kind, _) in media.items()) + "</Relationships>",

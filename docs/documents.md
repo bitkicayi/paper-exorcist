@@ -6,6 +6,7 @@
 - [Pictures](#pictures)
 - [Tables](#tables)
 - [Program code](#program-code)
+- [Footnotes](#footnotes)
 - [Markdown and LaTeX](#markdown-and-latex)
 - [What is not carried over](#what-is-not-carried-over)
 
@@ -70,6 +71,17 @@ Listings printed in a typewriter font, where every letter is equally wide, are k
 - On the check page, a listing is corrected as one piece.
 - This has been developed with VHDL from one book. Other programming languages have not been tried.
 - Compare code with the photo before you run it. One wrong character is enough to break it.
+
+## Footnotes
+
+Small raised numbers or stars in the text become real footnotes, with the note they belong to at the foot of the page. In Markdown they are `[^14]`, in LaTeX `\footnote`.
+
+- A page has footnotes when there is a thin rule in its lower part, smaller print below it, and a sign in front of a note that also stands raised in the text. Otherwise nothing is changed.
+- The number or star has to stand out to the left of its note. Notes that begin with a raised number inside the first line are not recognized yet and stay normal paragraphs.
+- If the numbers in your photos run on without a gap, Word counts them itself, starting with the first one. Otherwise, and for stars, the sign printed in the book is kept.
+- A note whose sign was not found in the text stays a paragraph at the end of the page.
+- A note that continues on the next page is not joined.
+- This has been developed with one book, on 13 pages with notes.
 
 ## Markdown and LaTeX
 

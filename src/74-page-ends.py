@@ -291,7 +291,7 @@ def joined_pages(pages, whole):
     # Where the sentence that may go on stands: (page, place).
     open_end = None
     for index, paragraphs in enumerate(pages):
-        body = [place for place, paragraph in enumerate(paragraphs) if "zone" not in paragraph]
+        body = [place for place, paragraph in enumerate(paragraphs) if not {"zone", "note"} & paragraph.keys()]
         texts = [place for place in body if not {"table", "pictures", "code"} & paragraphs[place].keys()]
         number = numbers[index]
         if open_end and body and texts[:1] == body[:1]:
@@ -321,6 +321,6 @@ def joined_pages(pages, whole):
         if texts:
             last = paragraphs[texts[-1]]
             if (not last["heading"] and "\t" not in last["text"] and last["align"] in (None, "both")
-                    and re.search(r"[\w,\ue000-\uf8ff-]$", last["text"])):
+                    and re.search(r"[\w,\ue000-\uf8ff-]$", re.sub(f"{NOTE_SIGN}$", "", last["text"]))):
                 open_end = (index, texts[-1], number)
     return pages

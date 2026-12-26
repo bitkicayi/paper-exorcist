@@ -1174,6 +1174,66 @@ class PaperExorcistTest(unittest.TestCase):
             draw.text((110, 102 + 84 * i), "HxHxHxHxHxHxHxHx", fill="black", font=mono)
         self.assertFalse(engine["find_code"](engine["reading_view"](np.asarray(page))))
 
+    def test_footnotes_hang_on_the_signs_in_the_text(self):
+        page = Image.new("RGB", (1240, 1500), "white")
+        draw, font, small, raised = ImageDraw.Draw(page), *(ImageFont.truetype(FONT, size) for size in (34, 27, 21))
+        lines = ["Kitabın ilk sayfasında babamdan", "öğrendiklerimi yazdım, sonra annemden,", "en son da öğretmenlerimden gördüğüm", "iyilikleri birer birer anlattım.",
+                 "Bunların hiçbiri kolay olmadı, ama", "hepsi de güzel birer hatıra oldu.", "Şimdi geriye dönüp bakınca yine", "aynı şeyleri yazardım diyorum."]
+        signs = {0: "14", 1: "15", 3: "16", 7: "17"}
+        for i, line in enumerate(lines):
+            draw.text((140, 100 + 62 * i), line, fill="black", font=font)
+            if i in signs:
+                draw.text((143 + font.getlength(line), 97 + 62 * i), signs[i], fill="black", font=raised)
+        draw.line((180, 1050, 700, 1050), fill="black", width=2)
+        notes = ["Annius Verus, genç yaşta ölen babası.", "Domitia Lucilla, zengin bir ailenin kızı.", "Yunanca ve hitabet dersleri almıştır.", "Burada kendi kendine konuşuyor."]
+        for i, note in enumerate(notes):
+            draw.text((180, 1075 + 48 * i), note, fill="black", font=small)
+            draw.text((135, 1075 + 48 * i), str(14 + i), fill="black", font=small)
+        page.save(self.work / "notes.png")
+        self.run_script("--no-auto-crop", "--ocr-lang", "tur", "-o", self.work / "notes.docx", self.work / "notes.png")
+        with zipfile.ZipFile(self.work / "notes.docx") as document:
+            body, foot = (document.read(f"word/{name}.xml").decode() for name in ("document", "footnotes"))
+            for name in document.namelist():
+                if name.endswith((".xml", ".rels")):
+                    ElementTree.fromstring(document.read(name))
+            self.assertIn("/word/footnotes.xml", document.read("[Content_Types].xml").decode())
+        # Word counts these itself, from 14 on.
+        self.assertEqual(re.findall(r'<w:footnoteReference w:id="(\d)"/>', body), ["1", "2", "3", "4"])
+        self.assertIn('<w:numStart w:val="14"/>', body)
+        self.assertNotIn("Domitia", body)
+        self.assertIn("annemden,</w:t></w:r><w:r><w:rPr><w:vertAlign", body)
+        self.assertIn("anlattım.</w:t></w:r><w:r><w:rPr><w:vertAlign", body)
+        for note, found in zip(notes, re.findall(r'<w:footnote w:id="\d">(.*?)</w:footnote>', foot)):
+            self.assertIn("<w:footnoteRef/>", found)
+            self.assertEqual(re.sub("<[^>]*>", "", found).strip(), note)
+
+    def test_footnotes_keep_the_signs_of_the_book(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+
+        def paragraph(text, **more):
+            return {"text": text, "heading": 0, "formulas": [], "align": None, "left": 0, "first": 0, "before": 0, "tabs": [], "styles": [], "colors": [], "doubts": [], **more}
+        pages = [[paragraph("Zenon geldi.⁎ Sonra gitti.²"), paragraph("⁎\tKıbrıslı.", note="⁎"), paragraph("²\tAtina’dan.", note="²", styles=[(2, 7, "i")])],
+                 [paragraph("Ertesi gün döndü.⁎"), paragraph("⁎\tYine o.", note="⁎"), paragraph("⁷\tKimse sormadı.", note="⁷")]]
+        text = engine["markdown_document"](pages, None)
+        for expected in ("geldi.[^x-1] Sonra gitti.[^2]", "döndü.[^x-3]", "[^x-1]: Kıbrıslı.", "[^2]: *Atina*’dan.", "[^x-3]: Yine o.", "⁷ &emsp; Kimse sormadı."):
+            self.assertIn(expected, text)
+        text = engine["latex_document"](pages, None, "x", "tur", False)
+        self.assertIn(r"geldi.\printednote{*}{Kıbrıslı.} Sonra gitti.\printednote{2}{\textit{Atina}'dan.}", text)
+        self.assertIn(r"\textsuperscript{7}\quad Kimse", text)
+        with zipfile.ZipFile(io.BytesIO(engine["docx_bytes"](pages, "x", "tur"))) as document:
+            body, foot = (document.read(f"word/{name}.xml").decode() for name in ("document", "footnotes"))
+        self.assertEqual(body.count('w:customMarkFollows="1"'), 2)
+        self.assertIn('<w:footnoteReference w:id="2"/>', body)
+        self.assertIn("Kimse sormadı.", body)
+        self.assertEqual(foot.count('<w:sym w:font="Symbol" w:char="F02A"/>'), 2)
+        # What a footnote hangs on is still a word, and a sentence that ends with one has ended.
+        self.assertEqual([len(found) for found in engine["joined_pages"](pages, True)], [3, 3])
+        words = [("verdi.”*", 0.1, 0.1, 0.2, 0.02, 1), ("sevgilisinin3!", 0.4, 0.1, 0.2, 0.02, 1), ("ve", 0.65, 0.1, 0.05, 0.02, 1), ("•", 0.1, 0.8, 0.01, 0.02, 2), ("Age.", 0.15, 0.8, 0.1, 0.02, 2)]
+        notes = [("⁎", (0.29, 0.1, 0.3, 0.108), ".”"), ("³¹", (0.57, 0.1, 0.6, 0.112), ""), ("⁎", (0.1, 0.8, 0.11, 0.81), None)]
+        self.assertEqual([word[0] for word in engine["with_notes"](words, notes, (0.012, 0.012))], ["verdi.”⁎", "sevgilisinin³¹", "ve", "⁎", "Age."])
+
     def test_code_is_mended_where_it_can_only_mean_one_thing(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

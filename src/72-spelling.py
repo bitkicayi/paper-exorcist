@@ -73,7 +73,7 @@ def page_dictionaries(text, ocr_lang):
     found = spellers(ocr_lang)
     letters = sum(map(str.isalpha, text))
     turkish = found.get("tur") if sum(ch in "çğışöüÇĞİŞÖÜ" for ch in text) >= 0.05 * letters else None
-    words = [word for word in re.findall(r"[^\W\d_]{4,}", text)]
+    words = re.findall(rf"[^\W\d_{RAISED_DIGITS}]{{4,}}", text)
     known = sum(any(speller.knows(word) for speller in found.values()) for word in words)
     return (turkish, list(found.values())) if len(words) >= 20 and known >= 0.7 * len(words) else (None, [])
 
@@ -119,10 +119,10 @@ def spelled(paragraphs, ocr_lang):
         return paragraphs
     for paragraph in paragraphs:
         join_cut_words(paragraph, turkish, dictionaries)
-    counted = collections.Counter(re.findall(r"[^\W\d_]+", whole))
+    counted = collections.Counter(re.findall(rf"[^\W\d_{RAISED_DIGITS}]+", whole))
     for holder, key, marks, mark in texts():
         text, fresh = holder[key], []
-        for match in reversed(list(re.finditer(r"(?<![\w$\\])[^\W\d_\ue000-\uf8ff]{4,}(?!\w)(?!-$)", text))):
+        for match in reversed(list(re.finditer(rf"(?<![\w$\\])[^\W\d_\ue000-\uf8ff{RAISED_DIGITS}]{{4,}}(?![^\W{RAISED_DIGITS}])(?!-$)", text))):
             word, (start, end) = match.group(), match.span()
             # Marks on this word alone, or on it and its punctuation.
             others = [span for span in marks[mark] if not (span[0] <= start and end <= span[1]
@@ -160,5 +160,5 @@ def spelled_words(words, ocr_lang):
         # Half a word at the end of a line, and the other half after it, are no words.
         half = cut or word[0].endswith("-")
         cut = word[0].endswith("-")
-        result.append(word if half else (re.sub(r"(?<!\w)[^\W\d_]{4,}(?!\w)", mend, word[0]), *word[1:]))
+        result.append(word if half else (re.sub(rf"(?<!\w)[^\W\d_{RAISED_DIGITS}]{{4,}}(?![^\W{RAISED_DIGITS}])", mend, word[0]), *word[1:]))
     return result

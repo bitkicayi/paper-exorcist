@@ -26,8 +26,16 @@ def cut_front(paragraph, start, key="styles"):
 
 def markdown_document(pages, picture):
     """`picture` keeps an image and returns its path."""
+    pages, notes = linked_notes(pages)
+    # Numbers that start again on the next page need the note's own number as well.
+    counted = collections.Counter(sign for sign, _ in notes)
+    names = [plain_sign(sign) if sign[0] != STAR and counted[sign] == 1 else f"{len(sign) * 'x' if sign[0] == STAR else plain_sign(sign)}-{number}"
+             for number, (sign, _) in enumerate(notes, 1)]
+    linked = {}
+
     def escape(text):
         text = re.sub(r"([\\*$`<|_~])", r"\\\1", text)
+        text = re.sub(NOTE_SIGN, lambda sign: f"[^{names[linked[sign[0]]]}]" if sign[0] in linked else sign[0].replace(STAR, r"\*"), text)
         return text.replace("\t", " &emsp; ")
 
     def formula(latex):
@@ -65,6 +73,7 @@ def markdown_document(pages, picture):
             text, styles = cut_front(paragraph, start)
             if not text.strip():
                 continue
+            linked = paragraph.get("notes", {})
             alone = FORMULA_MARKS.fullmatch(text.strip())
             known = alone and flat_formula(paragraph["formulas"][ord(alone.group()) - FORMULA_MARK][2])
             leader = any(kind == "dot" for *_, kind in paragraph["tabs"])
@@ -80,6 +89,9 @@ def markdown_document(pages, picture):
                 content = re.sub(r"^(#|>|[-+](?= )|\d+(?=[.)] ))", lambda sign: (
                     sign[0] + "\\" if sign[0].isdigit() else "\\" + sign[0]), content)
             blocks.append(("item" if label else "line" if leader else "text", content + "  " * leader))
+            linked = {}
+    for name, (_, paragraph) in zip(names, notes):
+        blocks.append(("note", f"[^{name}]: " + inline(paragraph["text"], paragraph["formulas"], paragraph.get("styles", ()))))
     result = ""
     for (before, _), (kind, content) in zip([("", "")] + blocks, blocks):
         # Items of a list and lines of contents stay together.
@@ -98,9 +110,19 @@ LATEX_SIGNS = {sign: "\\" + name for name, sign in reversed(LATEX_SYMBOLS.items(
 
 
 def latex_document(pages, picture, title, ocr_lang, contents):
+    pages, notes = linked_notes(pages)
+    linked = {}
+
     def escape(text):
-        return "".join(LATEX_ESCAPES.get(ch) or (f"\\ensuremath{{{LATEX_SIGNS[ch]}}}" if ch in LATEX_SIGNS else ch)
-                       for ch in XML_FORBIDDEN.sub("", text))
+        return "".join(raised(piece) if number % 2 else "".join(
+            LATEX_ESCAPES.get(ch) or (f"\\ensuremath{{{LATEX_SIGNS[ch]}}}" if ch in LATEX_SIGNS else ch) for ch in piece)
+                       for number, piece in enumerate(re.split(f"({NOTE_SIGN})", XML_FORBIDDEN.sub("", text))))
+
+    def raised(sign):
+        if sign not in linked:
+            return f"\\textsuperscript{{{plain_sign(sign)}}}"
+        paragraph = notes[linked.pop(sign)][1]
+        return f"\\printednote{{{plain_sign(sign)}}}{{{inline(paragraph['text'], paragraph['formulas'], paragraph.get('styles', ()), paragraph.get('colors', ()))}}}"
 
     def formula(latex):
         known = flat_formula(latex)
@@ -180,6 +202,7 @@ def latex_document(pages, picture, title, ocr_lang, contents):
                 continue
             text, styles = cut_front(paragraph, start)
             colors = cut_front(paragraph, start, "colors")[1]
+            linked = dict(paragraph.get("notes", {}))
             if not text.strip():
                 continue
             alone = FORMULA_MARKS.fullmatch(text.strip())
@@ -205,6 +228,8 @@ def latex_document(pages, picture, title, ocr_lang, contents):
             # Turkish babel turns = and ! into commands, which breaks other packages.
             f"\\usepackage[{','.join(languages)},shorthands=off]{{babel}}" if languages else "",
             r"\usepackage{amsmath,amssymb,mathtools,graphicx,array,xcolor}", r"\usepackage[margin=2cm]{geometry}", r"\usepackage[hidelinks]{hyperref}",
+            # A footnote with the sign it has in the book.
+            r"\newcommand{\printednote}[2]{\begingroup\renewcommand{\thefootnote}{#1}\footnote[1]{#2}\endgroup}" if notes else "",
             # The headings bring their own numbers.
             r"\setcounter{secnumdepth}{0}", f"\\title{{{escape(title)}}}", r"\begin{document}"]
     if contents:
