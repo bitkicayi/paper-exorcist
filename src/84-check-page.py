@@ -164,8 +164,10 @@ class Checker:
         """The text of a sheet as HTML, and how many doubtful places are left in it."""
         paragraphs = self.paragraphs(index)
         content = sheet_html(paragraphs)
-        head = next((re.search(r"(?<!\S)\d{1,4}(?!\S)", paragraph["text"]) for paragraph in paragraphs if "zone" in paragraph), None)
-        self.seen[index] = content.count("<mark>"), head and head.group()
+        # A number of its own comes before the 9 of 'CHAPTER 9'.
+        heads = sorted((paragraph["text"] for paragraph in paragraphs if "zone" in paragraph), key=lambda text: not text.strip().isdigit())
+        number = next(filter(None, (re.search(r"(?<!\S)\d{1,4}(?!\S)", text) for text in heads)), None)
+        self.seen[index] = content.count("<mark>"), number and number.group()
         return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden"))}
 
     def look_ahead(self):

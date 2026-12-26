@@ -1670,6 +1670,15 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual(joined(cut, [head(79), *rest[1:]], whole=True)[1][0], rest[1]["text"])
         for first in (text("Chers and more."), text("chers", heading=2), text("a)\tchers"), text("chers", first=300)):
             self.assertEqual(joined(cut, [head(77), first], whole=True)[1], [first["text"]])
+        # The 9 of 'CHAPTER 9' counts no pages; the number at the foot does, also where it was left in the text.
+        chapter, foot = text("CHAPTER 9", zone="header"), lambda number: text(str(number), zone="footer")
+        self.assertEqual(joined([chapter, text("One evening the"), foot(76)], [text("page went on."), foot(77)], [chapter, text("Yes."), foot(78)],
+                                whole=True)[0], ["One evening the page went on."])
+        self.assertEqual(joined([chapter, text("One evening the"), foot(76)], [chapter, text("page went on."), foot(79)], whole=True)[0], ["One evening the"])
+        stray = text("77", box=[0.4, 0.93, 0.44, 0.95], tabs=[], before=0)
+        self.assertEqual(joined([text("It ends."), foot(76)], [text("One evening the"), dict(stray)], [text("page went on."), foot(78)], whole=True),
+                         [["It ends."], ["One evening the page went on."], []])
+        self.assertEqual(joined([text("It ends."), foot(70)], [text("It is"), dict(stray)], whole=True)[1], ["It is", "77"])
         self.assertEqual(joined([text("It ends here.")], [text("and this is odd")], whole=True), [["It ends here."], ["and this is odd"]])
         # No hyphen: the paragraph runs on, but no word was cut.
         self.assertEqual(joined([text("One evening the")], [text("page went on.")], whole=False), [["One evening the"], ["page went on."]])

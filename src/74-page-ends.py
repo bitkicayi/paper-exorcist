@@ -1,15 +1,42 @@
-def printed_number(paragraphs):
-    """The page number the book itself gives, from the running head or foot."""
+def printed_numbers(paragraphs):
+    """What may be the page number the book itself gives, from the running head and foot:
+    (whether it stands alone there, number)."""
+    found = []
     for paragraph in paragraphs:
         if "zone" in paragraph:
             words = plain_text(paragraph["text"], paragraph["formulas"]).split()
             for word in (words[:1] + words[-1:]):
                 if re.fullmatch(r"\d{1,4}", word):
-                    return int(word)
+                    found.append((len(words) == 1, int(word)))
+                    break
                 if re.fullmatch(r"[ivxlc]{1,7}", word):
                     values = [{"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}[letter] for letter in word]
-                    return sum(-a if a < b else a for a, b in zip(values, values[1:] + [0])) - 10000
-    return None
+                    found.append((len(words) == 1, sum(-a if a < b else a for a, b in zip(values, values[1:] + [0])) - 10000))
+                    break
+    return sorted(found, key=lambda item: not item[0])
+
+
+def page_numbers(pages):
+    """The number of each page, or None. The 9 of 'CHAPTER 9' is none: it stands on many pages."""
+    found = [printed_numbers(paragraphs) for paragraphs in pages]
+    seen = collections.Counter(number for numbers in found for number in {number for _, number in numbers})
+    return [next((number for alone, number in numbers if alone or seen[number] == 1), None) for numbers in found]
+
+
+def settle_page_numbers(pages):
+    """A number alone at the foot of a page, too close to the text to be sure of it, is the
+    page number when the page before or after it counts that way."""
+    numbers = page_numbers(pages)
+    for i, paragraphs in enumerate(pages):
+        last = next((paragraph for paragraph in reversed(paragraphs) if "zone" not in paragraph), None)
+        if (numbers[i] is None and last and last.get("box") and last["box"][1] > 0.8 and not last.get("fixed")
+                and not any(paragraph.get("zone") == "footer" for paragraph in paragraphs) and re.fullmatch(r"\d{1,4}", last.get("text", ""))
+                and (i and numbers[i - 1] == int(last["text"]) - 1 or numbers[i + 1:i + 2] == [int(last["text"]) + 1])):
+            middle = (last["box"][0] + last["box"][2]) / 2
+            last.update(zone="footer", heading=0, left=0, first=0, before=0, tabs=[], align="left" if middle < 0.4 else "right" if middle > 0.6 else "center")
+            paragraphs.append(paragraphs.pop(next(place for place, paragraph in enumerate(paragraphs) if paragraph is last)))
+            numbers[i] = int(last["text"])
+    return numbers
 
 
 def moved_text(target, source, count, glue):
@@ -260,12 +287,13 @@ def joined_pages(pages, whole):
     their own, or the `whole` paragraph where text just runs on."""
     pages = [[dict(paragraph) for paragraph in paragraphs] for paragraphs in pages]
     settle_running_heads(pages)
+    numbers = settle_page_numbers(pages)
     # Where the sentence that may go on stands: (page, place).
     open_end = None
     for index, paragraphs in enumerate(pages):
         body = [place for place, paragraph in enumerate(paragraphs) if "zone" not in paragraph]
         texts = [place for place in body if not {"table", "pictures", "code"} & paragraphs[place].keys()]
-        number = printed_number(paragraphs)
+        number = numbers[index]
         if open_end and body and texts[:1] == body[:1]:
             page, place, before = open_end
             last, first = pages[page][place], paragraphs[body[0]]
