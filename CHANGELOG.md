@@ -20,6 +20,7 @@ the rectangle's medical history.
 - a fifth stranger: marcus aurelius, photographed with an iphone on a shaggy carpet. not one page got in, because an iphone hides a second picture in its jpegs. now they do. a page with a printed leaf on it was taken for program code; it is a page with a leaf on it.
   - footnotes are footnotes. the small raised numbers and stars, which tesseract reads as `”`, `?` or `!`, are looked for in the photo and compared with the notes under the rule. word gets real ones, markdown `[^14]`, latex `\footnote`. books read before need `--reread` for this.
   - `[7]` is no longer `(71`, and `Rusticus”tan` is `Rusticus’tan`. the edges of the pages below are not the number 1. on a page of prose, `ğı` and three stars are not mathematics.
+- a book remembers the photos of a zip by their right names in a folder like `İndirilenler`. python makes two letters of a small `İ`, so every name had lost its first one, and photos taken out of the zip stayed in the book.
 - **Exorcise a book** in the right-click menu: click a folder of photos, add more photos next week, click again, and only the new ones are read. run `make install-nautilus` again to get it.
 - `make deb` builds a package, and apt brings along everything it needs. the formula models still come separately.
 

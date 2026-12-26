@@ -1234,6 +1234,12 @@ class PaperExorcistTest(unittest.TestCase):
         for latex, piece in ((r"\breve { \mathrm { g } } \i", True), (r"\cdots", True), (r"\mathrm { e g i - }", True), ("x", False), (r"x ^ { 2 }", False), (r"\mathbf { x } = 1", False), (r"\Sigma", False)):
             self.assertEqual(engine["is_piece_of_word"](latex), piece, latex)
 
+    def test_a_photo_in_an_archive_keeps_its_name_in_a_turkish_folder(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        self.assertEqual(engine["photo_origin"](Path("/tmp/x.jpeg"), "/yok/İndirilenler/KİTAP.ZIP!sayfa/IMG_1.jpeg"), ("/yok/İndirilenler/KİTAP.ZIP", "sayfa/IMG_1.jpeg"))
+
     def test_footnotes_keep_the_signs_of_the_book(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

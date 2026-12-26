@@ -29,7 +29,8 @@ def photo_origin(path, label):
     """The file a page came from, and its name in there when that is a ZIP."""
     if label == str(path):
         return os.path.realpath(path), ""
-    cut = label.lower().index(".zip!") + 4
+    # Not by label.lower(): the İ of İndirilenler is two letters long there.
+    cut = re.search(r"\.zip!", label, re.IGNORECASE).start() + 4
     return os.path.realpath(label[:cut]), label[cut + 1:]
 
 
