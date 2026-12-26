@@ -2103,6 +2103,52 @@ def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, langua
                    width, height, confidence)
 
 
+def square_brackets(words, gray):
+    """'(71' where the photo says '[7]'. What stands around a number of a few digits is looked
+    at: the back of a square bracket is straight, that of a round one is not."""
+    rows, columns = gray.shape
+    result = []
+    for word in words:
+        text, x, y, width, height, line = word
+        # The number inside, and what may be a bracket that came back as a digit.
+        if re.fullmatch(r"[(\[{]\d{1,3}[)\]}Il|]?", text):
+            part = gray[max(0, int((y - 0.1 * height) * rows)):int((y + 1.1 * height) * rows) + 1, max(0, int(x * columns) - 2):int((x + width) * columns) + 3]
+            ink = (part < 0.5 * (int(np.percentile(part, 3)) + int(np.percentile(part, 85)))).astype(np.uint8)
+            _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+            tallest = max(stats[1:, cv2.CC_STAT_HEIGHT], default=0)
+            marks = sorted((int(left), number) for number, (left, _, _, tall, _) in enumerate(stats.tolist()) if number and tall > 0.45 * tallest)
+
+            def bracket(number, side):
+                left, top, wide, tall, _ = stats[number].tolist()
+                shape = labels[top:top + tall, left:left + wide][:, ::side] == number
+                # How far the back is from the edge in each row, ends aside.
+                back = np.argmax(shape, axis=1)[round(0.12 * tall):round(0.88 * tall) + 1] / tall
+                # On a leaning line it leans.
+                lean = np.linspace(-0.5, 0.5, len(back))
+                back = back - np.clip(np.polyfit(lean, back, 1)[0], -0.12, 0.12) * lean
+                ends = np.concatenate([back[:max(1, len(back) // 6)], back[-max(1, len(back) // 6):]])
+                return tall > 0.85 * tallest and wide < 0.45 * tall and np.ptp(back) < 0.09 and ends.mean() - back.mean() < 0.035 and shape[:, -1].any()
+            close = width * columns < 0.6 * len(text) * height * rows
+            if close and len(marks) == len(text) and 3 <= len(marks) and bracket(marks[0][1], 1) and bracket(marks[-1][1], -1):
+                low = [stats[number][cv2.CC_STAT_HEIGHT] for _, number in marks[1:-1]]
+                if max(low) < 0.9 * tallest:
+                    word = f"[{text[1:-1]}]", x, y, width, height, line
+        result.append(word)
+    return result
+
+
+def name_endings(words):
+    """Rusticus”tan is Rusticus’tan: a name and its ending, where no quotation is open."""
+    result, quoted = [], False
+    for text, *place in words:
+        if not quoted and not re.search("[“„\"]", text):
+            text = re.sub(r"^([^\W\d_a-zçğıöşü][^\W\d_]{2,})”(?=[a-zçğıöşü]{1,6}\W*$)", r"\1’", text)
+        for ch in text:
+            quoted = ch in "“„" or quoted and ch != "”"
+        result.append((text, *place))
+    return result
+
+
 def overlooked_words(pixels, letter, words, args, dpi, directory):
     """Read what Tesseract skipped. In a table of contents it drops whole columns of
     page numbers and lone chapter digits that it reads well when shown by themselves."""
@@ -2142,6 +2188,9 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
         # Alone on its line, a narrow stroke is the number 1. Any other lone letter is
         # far more often a bullet, a pointing hand or a smudge.
         text = "1" if text in ("l", "I", "|") else text
+        # The edges of the pages below, seen from the side, are thinner than any 1.
+        if text == "1" and width < 0.12 * height:
+            continue
         if (confidence < (50 if text.rstrip(".,)").isdigit() else 60) or height > 2.2 * letter
                 or not re.search(r"\d|\w{3}|\w\)", text)):
             continue
@@ -4128,6 +4177,10 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
     words = without_shine_through(words, np.asarray(image.convert("L")))
+    if letters:
+        words = square_brackets(words, np.asarray(image.convert("L")))
+    if "tur" in args.ocr_lang.split("+"):
+        words = name_endings(words)
     if notes and letters:
         words = with_notes(words, notes, (letters / size[0], letters / size[1]))
     if args.formulas and args.docx:
@@ -4718,6 +4771,7 @@ DOCX_LANGUAGES = {"tur": "tr-TR", "eng": "en-US", "deu": "de-DE", "fra": "fr-FR"
 # Glyphs that start a list item, and what Tesseract reads small ones as.
 BULLETS = set("■□▪▫●○◦•◆◇►▶➢✓✔*–—-")
 BULLET_LOOKALIKES = set("mMeo)=«»>")
+SPECKS = set(".,:;'`´·‚")
 ENUMERATOR = re.compile(r"(\d{1,3}(?:[.,]\d{1,3})*|[a-zçğıöşü]|[ivx]{1,5})[.)]?", re.IGNORECASE)
 PAGE_NUMBER = re.compile(r"[.,:;…·'‘’]*(\d{1,4}|[ivxlc]{1,7})", re.IGNORECASE)
 LEADER = re.compile(r"[.,:;·…_\-–]{2,}|[.…]")
@@ -5218,7 +5272,15 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                          and w["x1"] - w["x0"] <= 1.5 * max(body, w["y1"] - w["y0"]) * max(2, len(w["text"]))
                          and not (len(w["text"]) <= 3 and (w["x0"] <= 0.01 * size[0]
                                                            or w["x1"] >= 0.99 * size[0]))
-                         and not (w["y1"] - w["y0"] > 2.5 * body and len(w["text"]) <= 2)]
+                         and not (w["y1"] - w["y0"] > 2.5 * body and len(w["text"]) <= 2)
+                         # What the upper edge of the photo cuts through.
+                         and not (w["y0"] <= 0.002 * size[1] and len(w["text"]) <= 6 and w["y1"] - w["y0"] < 0.95 * body)]
+        # A speck behind the end of a line looks like a comma.
+        while len(line["words"]) > 1:
+            last, before = line["words"][-1], line["words"][-2]
+            if not (last["text"] in SPECKS and max(last["x1"] - last["x0"], last["y1"] - last["y0"]) < 0.5 * body and last["x0"] - before["x1"] > body):
+                break
+            line["words"].pop()
     lines = [measure_line(line) for line in lines if line["words"]]
     if not lines:
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
@@ -5285,6 +5347,13 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             segments[-1].append(b)
         line["segments"] = segments
         line["label_tab"] = bool(line["label"]) and rest[0]["x0"] - first["x1"] > tab_gap
+
+    # '... yazılmış, | 12 kitaptan oluşan': a number in the middle of a sentence counts nothing.
+    for before, line in zip(lines, lines[1:]):
+        if (line["label"] and line["label"].isdigit() and re.match(r"[a-zçğıöşü]{2}", line["words"][1]["text"]) and not before["label"]
+                and before["x1"] >= text_right - 2.5 * body and re.search(r"[\w,’']$", before["words"][-1]["text"])):
+            line["label"], line["label_tab"] = None, False
+            line["segments"][0][:0] = line["words"][:1]
 
     # 'FLEXIBILITY    This book has been...': a wide gap after a heading that runs into
     # its paragraph is no column, unless a line next to it starts there as well.
@@ -6772,8 +6841,18 @@ def ones_not_ells(readings):
     return [mended(latex) for latex in readings]
 
 
+def is_piece_of_word(latex):
+    """Upright, bold or accented letters without anything to calculate, or a row of dots."""
+    tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
+    return any(token.startswith("\\") for token in tokens) and all(
+        re.fullmatch(r"\\(?:math(?:rm|it|bf|tt|sf)|text[a-z]*|breve|i|c|cdots|ldots)|[A-Za-z.,^-]", token) for token in tokens)
+
+
 def keep_formulas(rgb, found, languages=""):
     """The formulas that are on the page. The reader finds some in the folds of a hand, too."""
+    # On a page of prose the finder sees them in italics, in 'ğı' and in three stars.
+    if all(is_piece_of_word(latex) for _, _, latex, _ in found):
+        return []
     strange = off_page(rgb) if found else None
     kept = []
     for (box, alone, latex, confidence), mended in zip(found, ones_not_ells([formula[2] for formula in found])):
@@ -6783,6 +6862,9 @@ def keep_formulas(rgb, found, languages=""):
         # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
         upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
         word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
+        # Two raised letters by themselves are the 'ya' of a word on a bent line.
+        if re.fullmatch(r"\^ (?:\{ )?\\mathrm \{ [a-z] [a-z] \}(?: \})?", latex):
+            continue
         if len(word) > 4 and (word.endswith("-") or any(speller.knows(word) for speller in spellers(languages).values())):
             continue
         if share_in(strange, box) < 0.3:

@@ -1207,6 +1207,33 @@ class PaperExorcistTest(unittest.TestCase):
             self.assertIn("<w:footnoteRef/>", found)
             self.assertEqual(re.sub("<[^>]*>", "", found).strip(), note)
 
+    def test_brackets_specks_and_edges_are_what_the_photo_says(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        page = Image.new("L", (1000, 700), 235)
+        draw, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 44)
+        words = []
+        for i, (shown, read) in enumerate((("[7]", "(71"), ("(7)", "(7)"), ("[14]", "(14)"), ("(14)", "(14)"), ("[2]", "(21"), ("(2)", "(2)"))):
+            draw.text((100, 60 + 100 * i), shown, fill=30, font=font)
+            x0, y0, x1, y1 = draw.textbbox((100, 60 + 100 * i), shown, font=font)
+            words.append((read, x0 / 1000, y0 / 700, (x1 - x0) / 1000, (y1 - y0) / 700, i))
+        self.assertEqual([word[0] for word in engine["square_brackets"](words, np.asarray(page))], ["[7]", "(7)", "[14]", "(14)", "[2]", "(2)"])
+        line = [(text, 0, 0, 0, 0, 0) for text in ("Rusticus”tan", "“Marcus", "Aurelius”un", "evlat”lık", "Severus”un")]
+        self.assertEqual([word[0] for word in engine["name_endings"](line)], ["Rusticus’tan", "“Marcus", "Aurelius”un", "evlat”lık", "Severus’un"])
+
+        def row(y, *texts, left=0.1, gap=0.012):
+            for text in texts:
+                yield text, left, y, 0.0115 * len(text), 0.016, (1, y)
+                left += 0.0115 * len(text) + gap
+        lines = ["Marcus Aurelius bu kitabı sefere çıktığı yıllarda yazdı, toplam", "12 kitaptan oluşan eserde kendi kendisine verdiği öğütleri topladı", "ve bunları kimse okusun diye yazmadı, yalnızca kendisi içindi."]
+        words = [("eae", 0.4, 0.0, 0.04, 0.009, (0, 0)), *(word for i, text in enumerate(lines) for word in row(0.1 + 0.025 * i, *text.split(), gap=0.024 if i == 1 else 0.012))]
+        words.append((",", 0.93, 0.158, 0.003, 0.003, (1, 0.15)))
+        paragraphs = engine["page_paragraphs"](words, (1200, 1700))
+        self.assertEqual([paragraph["text"] for paragraph in paragraphs], [" ".join(lines)])
+        for latex, piece in ((r"\breve { \mathrm { g } } \i", True), (r"\cdots", True), (r"\mathrm { e g i - }", True), ("x", False), (r"x ^ { 2 }", False), (r"\mathbf { x } = 1", False), (r"\Sigma", False)):
+            self.assertEqual(engine["is_piece_of_word"](latex), piece, latex)
+
     def test_footnotes_keep_the_signs_of_the_book(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

@@ -276,8 +276,18 @@ def ones_not_ells(readings):
     return [mended(latex) for latex in readings]
 
 
+def is_piece_of_word(latex):
+    """Upright, bold or accented letters without anything to calculate, or a row of dots."""
+    tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
+    return any(token.startswith("\\") for token in tokens) and all(
+        re.fullmatch(r"\\(?:math(?:rm|it|bf|tt|sf)|text[a-z]*|breve|i|c|cdots|ldots)|[A-Za-z.,^-]", token) for token in tokens)
+
+
 def keep_formulas(rgb, found, languages=""):
     """The formulas that are on the page. The reader finds some in the folds of a hand, too."""
+    # On a page of prose the finder sees them in italics, in 'ğı' and in three stars.
+    if all(is_piece_of_word(latex) for _, _, latex, _ in found):
+        return []
     strange = off_page(rgb) if found else None
     kept = []
     for (box, alone, latex, confidence), mended in zip(found, ones_not_ells([formula[2] for formula in found])):
@@ -287,6 +297,9 @@ def keep_formulas(rgb, found, languages=""):
         # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
         upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
         word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
+        # Two raised letters by themselves are the 'ya' of a word on a bent line.
+        if re.fullmatch(r"\^ (?:\{ )?\\mathrm \{ [a-z] [a-z] \}(?: \})?", latex):
+            continue
         if len(word) > 4 and (word.endswith("-") or any(speller.knows(word) for speller in spellers(languages).values())):
             continue
         if share_in(strange, box) < 0.3:

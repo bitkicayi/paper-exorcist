@@ -95,6 +95,10 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
             words += without_end_marks(pixels, letters, again) + [word for word in doubted if len(word[0]) > 2 and not any(
                 abs(word[1] - other[1]) < word[3] and abs(word[2] - other[2]) < word[4] for other in again)]
     words = without_shine_through(words, np.asarray(image.convert("L")))
+    if letters:
+        words = square_brackets(words, np.asarray(image.convert("L")))
+    if "tur" in args.ocr_lang.split("+"):
+        words = name_endings(words)
     if notes and letters:
         words = with_notes(words, notes, (letters / size[0], letters / size[1]))
     if args.formulas and args.docx:

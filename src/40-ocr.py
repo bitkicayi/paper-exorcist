@@ -108,6 +108,52 @@ def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, langua
                    width, height, confidence)
 
 
+def square_brackets(words, gray):
+    """'(71' where the photo says '[7]'. What stands around a number of a few digits is looked
+    at: the back of a square bracket is straight, that of a round one is not."""
+    rows, columns = gray.shape
+    result = []
+    for word in words:
+        text, x, y, width, height, line = word
+        # The number inside, and what may be a bracket that came back as a digit.
+        if re.fullmatch(r"[(\[{]\d{1,3}[)\]}Il|]?", text):
+            part = gray[max(0, int((y - 0.1 * height) * rows)):int((y + 1.1 * height) * rows) + 1, max(0, int(x * columns) - 2):int((x + width) * columns) + 3]
+            ink = (part < 0.5 * (int(np.percentile(part, 3)) + int(np.percentile(part, 85)))).astype(np.uint8)
+            _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+            tallest = max(stats[1:, cv2.CC_STAT_HEIGHT], default=0)
+            marks = sorted((int(left), number) for number, (left, _, _, tall, _) in enumerate(stats.tolist()) if number and tall > 0.45 * tallest)
+
+            def bracket(number, side):
+                left, top, wide, tall, _ = stats[number].tolist()
+                shape = labels[top:top + tall, left:left + wide][:, ::side] == number
+                # How far the back is from the edge in each row, ends aside.
+                back = np.argmax(shape, axis=1)[round(0.12 * tall):round(0.88 * tall) + 1] / tall
+                # On a leaning line it leans.
+                lean = np.linspace(-0.5, 0.5, len(back))
+                back = back - np.clip(np.polyfit(lean, back, 1)[0], -0.12, 0.12) * lean
+                ends = np.concatenate([back[:max(1, len(back) // 6)], back[-max(1, len(back) // 6):]])
+                return tall > 0.85 * tallest and wide < 0.45 * tall and np.ptp(back) < 0.09 and ends.mean() - back.mean() < 0.035 and shape[:, -1].any()
+            close = width * columns < 0.6 * len(text) * height * rows
+            if close and len(marks) == len(text) and 3 <= len(marks) and bracket(marks[0][1], 1) and bracket(marks[-1][1], -1):
+                low = [stats[number][cv2.CC_STAT_HEIGHT] for _, number in marks[1:-1]]
+                if max(low) < 0.9 * tallest:
+                    word = f"[{text[1:-1]}]", x, y, width, height, line
+        result.append(word)
+    return result
+
+
+def name_endings(words):
+    """Rusticus”tan is Rusticus’tan: a name and its ending, where no quotation is open."""
+    result, quoted = [], False
+    for text, *place in words:
+        if not quoted and not re.search("[“„\"]", text):
+            text = re.sub(r"^([^\W\d_a-zçğıöşü][^\W\d_]{2,})”(?=[a-zçğıöşü]{1,6}\W*$)", r"\1’", text)
+        for ch in text:
+            quoted = ch in "“„" or quoted and ch != "”"
+        result.append((text, *place))
+    return result
+
+
 def overlooked_words(pixels, letter, words, args, dpi, directory):
     """Read what Tesseract skipped. In a table of contents it drops whole columns of
     page numbers and lone chapter digits that it reads well when shown by themselves."""
@@ -147,6 +193,9 @@ def overlooked_words(pixels, letter, words, args, dpi, directory):
         # Alone on its line, a narrow stroke is the number 1. Any other lone letter is
         # far more often a bullet, a pointing hand or a smudge.
         text = "1" if text in ("l", "I", "|") else text
+        # The edges of the pages below, seen from the side, are thinner than any 1.
+        if text == "1" and width < 0.12 * height:
+            continue
         if (confidence < (50 if text.rstrip(".,)").isdigit() else 60) or height > 2.2 * letter
                 or not re.search(r"\d|\w{3}|\w\)", text)):
             continue

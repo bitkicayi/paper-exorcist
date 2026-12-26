@@ -12,6 +12,7 @@ DOCX_LANGUAGES = {"tur": "tr-TR", "eng": "en-US", "deu": "de-DE", "fra": "fr-FR"
 # Glyphs that start a list item, and what Tesseract reads small ones as.
 BULLETS = set("■□▪▫●○◦•◆◇►▶➢✓✔*–—-")
 BULLET_LOOKALIKES = set("mMeo)=«»>")
+SPECKS = set(".,:;'`´·‚")
 ENUMERATOR = re.compile(r"(\d{1,3}(?:[.,]\d{1,3})*|[a-zçğıöşü]|[ivx]{1,5})[.)]?", re.IGNORECASE)
 PAGE_NUMBER = re.compile(r"[.,:;…·'‘’]*(\d{1,4}|[ivxlc]{1,7})", re.IGNORECASE)
 LEADER = re.compile(r"[.,:;·…_\-–]{2,}|[.…]")
@@ -512,7 +513,15 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
                          and w["x1"] - w["x0"] <= 1.5 * max(body, w["y1"] - w["y0"]) * max(2, len(w["text"]))
                          and not (len(w["text"]) <= 3 and (w["x0"] <= 0.01 * size[0]
                                                            or w["x1"] >= 0.99 * size[0]))
-                         and not (w["y1"] - w["y0"] > 2.5 * body and len(w["text"]) <= 2)]
+                         and not (w["y1"] - w["y0"] > 2.5 * body and len(w["text"]) <= 2)
+                         # What the upper edge of the photo cuts through.
+                         and not (w["y0"] <= 0.002 * size[1] and len(w["text"]) <= 6 and w["y1"] - w["y0"] < 0.95 * body)]
+        # A speck behind the end of a line looks like a comma.
+        while len(line["words"]) > 1:
+            last, before = line["words"][-1], line["words"][-2]
+            if not (last["text"] in SPECKS and max(last["x1"] - last["x0"], last["y1"] - last["y0"]) < 0.5 * body and last["x0"] - before["x1"] > body):
+                break
+            line["words"].pop()
     lines = [measure_line(line) for line in lines if line["words"]]
     if not lines:
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
@@ -579,6 +588,13 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             segments[-1].append(b)
         line["segments"] = segments
         line["label_tab"] = bool(line["label"]) and rest[0]["x0"] - first["x1"] > tab_gap
+
+    # '... yazılmış, | 12 kitaptan oluşan': a number in the middle of a sentence counts nothing.
+    for before, line in zip(lines, lines[1:]):
+        if (line["label"] and line["label"].isdigit() and re.match(r"[a-zçğıöşü]{2}", line["words"][1]["text"]) and not before["label"]
+                and before["x1"] >= text_right - 2.5 * body and re.search(r"[\w,’']$", before["words"][-1]["text"])):
+            line["label"], line["label_tab"] = None, False
+            line["segments"][0][:0] = line["words"][:1]
 
     # 'FLEXIBILITY    This book has been...': a wide gap after a heading that runs into
     # its paragraph is no column, unless a line next to it starts there as well.
