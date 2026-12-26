@@ -8,7 +8,7 @@
 
 ## Reading a book
 
-Reading takes time: on a four-core laptop, 14 pages took two and a half minutes, and 44 pages full of formulas and tables took fourteen. With `--book`, every page is stored in a folder as soon as it has been read, so nothing is read twice.
+Reading takes time: on a four-core laptop, 14 pages took two and a half minutes, and 44 pages full of formulas and tables took fourteen. Most of that goes into formulas: on eight pages with many of them it was about 60% of the work, so `--no-formulas` helps if your book has none. With `--book`, every page is stored in a folder as soon as it has been read, so nothing is read twice.
 
 ```bash
 # The first run
