@@ -5172,6 +5172,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             elif re.search(r"\w-$", joined):
                 previous["text"] = joined + text
             else:
+                # A word may go on here whose hyphen nobody saw. The dictionary will tell.
+                previous["breaks"].append(len(joined))
                 previous["text"] = f"{joined} {text}"
             previous["words"] += line["words"]
             previous["lines"] += 1
@@ -5202,7 +5204,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             # Extra room above, in points, rounded to 6 so equal gaps stay equal.
             "before": min(36, max(0, round((gap - pitch) / body * DOCX_FONT_PT / 6) * 6)),
             "simple": simple, "lines": 1, "last_x1": line["x1"], "last_y0": line["y0"],
-            "continuation": continuation, "top": line["y0"], "right": line["right"],
+            "continuation": continuation, "top": line["y0"], "right": line["right"], "breaks": [],
             "words": (line["words"][1:] if label and shown == "•" else []) or list(line["words"]),
         }
         paragraphs.append(previous)
@@ -5217,7 +5219,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         tabs = paragraph["tabs"] + ([("left", left, None)] if paragraph["label"] else [])
         result.append({"text": paragraph["text"], "heading": paragraph["heading"], "formulas": formulas,
                        "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
-                       "left": left, "first": first, "before": paragraph["before"],
+                       "left": left, "first": first, "before": paragraph["before"], "breaks": paragraph["breaks"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
     mend_section_numbers(result)
     for paragraph, source in zip(result, paragraphs):
@@ -7245,6 +7247,29 @@ def page_dictionaries(text, ocr_lang):
     return (turkish, list(found.values())) if len(words) >= 20 and known >= 0.7 * len(words) else (None, [])
 
 
+def join_cut_words(paragraph, turkish, dictionaries):
+    """'çıkarılmalı' at the end of a line and 'dır' on the next are one word whose hyphen was
+    lost beside the fold: together they are a word, and one of them alone is none."""
+    def known(word):
+        return any(speller.knows(word) for speller in dictionaries)
+
+    for place in reversed(paragraph.pop("breaks", ())):
+        text = paragraph["text"]
+        front, back = re.search(r"(?<![\w'’.-])[^\W\d_\ue000-\uf8ff]{2,}$", text[:place]), re.match(r"[a-zçğıöşü]{2,}(?![\w'’])", text[place + 1:])
+        if text[place:place + 1] != " " or not front or not back:
+            continue
+        whole = front.group() + back.group()
+        # Two words that are one together: 'işle|minde' is, 'ya|da' is not.
+        if not (known(whole) if not known(front.group()) or not known(back.group()) else turkish and len(whole) >= 8 and turkish.knows(whole)):
+            continue
+        start, end = front.start(), place + 1 + back.end()
+        paragraph["text"] = text[:place] + text[place + 1:]
+        paragraph["doubts"] = [span for span in paragraph["doubts"] if not (start <= span[0] and span[1] <= end)]
+        for key in ("styles", "doubts", "hints", "colors"):
+            if key in paragraph:
+                paragraph[key] = [(a - (a > place), b - (b > place), value) for a, b, value in paragraph[key]]
+
+
 def spelled(paragraphs, ocr_lang):
     """The paragraphs with lost accents put back, and what is no word marked as doubtful."""
     def texts():
@@ -7261,6 +7286,8 @@ def spelled(paragraphs, ocr_lang):
     turkish, dictionaries = page_dictionaries(whole, ocr_lang)
     if not dictionaries:
         return paragraphs
+    for paragraph in paragraphs:
+        join_cut_words(paragraph, turkish, dictionaries)
     counted = collections.Counter(re.findall(r"[^\W\d_]+", whole))
     for holder, key, marks, mark in texts():
         text, fresh = holder[key], []

@@ -1642,6 +1642,32 @@ class PaperExorcistTest(unittest.TestCase):
             # One of two readings that are both words is wanted, no word at all is for the dictionary.
             self.assertEqual(misread(_8="onü"), {})
 
+    @unittest.skipUnless(ctypes.util.find_library("hunspell-1.7"), "libhunspell is not installed")
+    def test_a_word_cut_without_a_hyphen_is_one_word(self):
+        words = "çok güzel bir öğle uykusu gölgesinde ağaçların sonra akşam oldu herkes evine döndü çarpma".split()
+        filler = " " + " ".join(words) + ". " + " ".join(words) + "."
+        halves = "çıkarılmalı çıkarılmalıdır türetilmiş işle minde işleminde ya da yada her bölüm olan the rapist therapist".split()
+
+        def joined(front, back, **more):
+            engine = {"__name__": "engine"}
+            exec(compile(engine_source(), "engine", "exec"), engine)
+            text = f"{front} {back}{filler}"
+            paragraph = dict({"text": text, "styles": [], "doubts": [], "hints": [], "colors": [], "breaks": [len(front)]}, **more)
+            result = engine["spelled"]([paragraph], "tur+eng")[0]
+            return result["text"][:-len(filler)], result
+
+        with self.small_dictionary(words + halves):
+            for front, back, whole in (("Tablo çıkarılmalı", "dır.", "Tablo çıkarılmalıdır."), ("ve türetil", "miş", "ve türetilmiş"),
+                                       ("çarpma işle", "minde", "çarpma işleminde"), ("ya", "da", "ya da"), ("her", "bölüm", "her bölüm"),
+                                       ("çıkarılmalı", "Dır", "çıkarılmalı Dır"), ("türetil.", "miş", "türetil. miş")):
+                with self.subTest(whole):
+                    self.assertEqual(joined(front, back)[0], whole)
+            # Only where a line ended, and what was marked moves along.
+            self.assertEqual(joined("ve türetil", "miş", breaks=[])[0], "ve türetil miş")
+            text, result = joined("ve türetil", "miş olan", styles=[(3, 10, "b"), (15, 19, "i")], doubts=[(11, 14, "?")])
+            self.assertEqual([(result["text"][a:b], style) for a, b, style in result["styles"]], [("türetil", "b"), ("olan", "i")])
+            self.assertEqual(result["doubts"], [])
+
     def test_sentences_go_on_over_the_end_of_a_page(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

@@ -743,6 +743,8 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             elif re.search(r"\w-$", joined):
                 previous["text"] = joined + text
             else:
+                # A word may go on here whose hyphen nobody saw. The dictionary will tell.
+                previous["breaks"].append(len(joined))
                 previous["text"] = f"{joined} {text}"
             previous["words"] += line["words"]
             previous["lines"] += 1
@@ -773,7 +775,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
             # Extra room above, in points, rounded to 6 so equal gaps stay equal.
             "before": min(36, max(0, round((gap - pitch) / body * DOCX_FONT_PT / 6) * 6)),
             "simple": simple, "lines": 1, "last_x1": line["x1"], "last_y0": line["y0"],
-            "continuation": continuation, "top": line["y0"], "right": line["right"],
+            "continuation": continuation, "top": line["y0"], "right": line["right"], "breaks": [],
             "words": (line["words"][1:] if label and shown == "•" else []) or list(line["words"]),
         }
         paragraphs.append(previous)
@@ -788,7 +790,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         tabs = paragraph["tabs"] + ([("left", left, None)] if paragraph["label"] else [])
         result.append({"text": paragraph["text"], "heading": paragraph["heading"], "formulas": formulas,
                        "align": paragraph["align"] or ("both" if paragraph["lines"] >= 2 else None),
-                       "left": left, "first": first, "before": paragraph["before"],
+                       "left": left, "first": first, "before": paragraph["before"], "breaks": paragraph["breaks"],
                        "tabs": sorted(tabs, key=lambda tab: tab[1])})
     mend_section_numbers(result)
     for paragraph, source in zip(result, paragraphs):

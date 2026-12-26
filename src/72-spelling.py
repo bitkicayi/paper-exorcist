@@ -78,6 +78,29 @@ def page_dictionaries(text, ocr_lang):
     return (turkish, list(found.values())) if len(words) >= 20 and known >= 0.7 * len(words) else (None, [])
 
 
+def join_cut_words(paragraph, turkish, dictionaries):
+    """'çıkarılmalı' at the end of a line and 'dır' on the next are one word whose hyphen was
+    lost beside the fold: together they are a word, and one of them alone is none."""
+    def known(word):
+        return any(speller.knows(word) for speller in dictionaries)
+
+    for place in reversed(paragraph.pop("breaks", ())):
+        text = paragraph["text"]
+        front, back = re.search(r"(?<![\w'’.-])[^\W\d_\ue000-\uf8ff]{2,}$", text[:place]), re.match(r"[a-zçğıöşü]{2,}(?![\w'’])", text[place + 1:])
+        if text[place:place + 1] != " " or not front or not back:
+            continue
+        whole = front.group() + back.group()
+        # Two words that are one together: 'işle|minde' is, 'ya|da' is not.
+        if not (known(whole) if not known(front.group()) or not known(back.group()) else turkish and len(whole) >= 8 and turkish.knows(whole)):
+            continue
+        start, end = front.start(), place + 1 + back.end()
+        paragraph["text"] = text[:place] + text[place + 1:]
+        paragraph["doubts"] = [span for span in paragraph["doubts"] if not (start <= span[0] and span[1] <= end)]
+        for key in ("styles", "doubts", "hints", "colors"):
+            if key in paragraph:
+                paragraph[key] = [(a - (a > place), b - (b > place), value) for a, b, value in paragraph[key]]
+
+
 def spelled(paragraphs, ocr_lang):
     """The paragraphs with lost accents put back, and what is no word marked as doubtful."""
     def texts():
@@ -94,6 +117,8 @@ def spelled(paragraphs, ocr_lang):
     turkish, dictionaries = page_dictionaries(whole, ocr_lang)
     if not dictionaries:
         return paragraphs
+    for paragraph in paragraphs:
+        join_cut_words(paragraph, turkish, dictionaries)
     counted = collections.Counter(re.findall(r"[^\W\d_]+", whole))
     for holder, key, marks, mark in texts():
         text, fresh = holder[key], []
