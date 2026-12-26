@@ -13,6 +13,8 @@ the rectangle's medical history.
   - the crop no longer runs through the first letters of the lines, and the edge of the neighboring page is painted over before anybody reads it.
   - letters squeezed beside the fold are given their width back, where they are narrow enough to be misread.
   - `8.3*te` is `8.3'te` and `I-bitlik` is `1-bitlik`. empty grids and lone big signs are not formulas. a word cut at the end of a line finds its other half on a bent page too.
+- running heads vote word by word. a publisher's logo that was `yöbel`, `Zr` or `hohj 2h`, depending on the page, is `nobel` on all of them, and the head is in the header instead of the text. a word spoiled by a bent corner is looked up in the rest of the book. a head so bent that it became a small picture is text again.
+- the 9 of `chapter 9` is not the page number anymore. every right-hand page of such a book was page 9, and sentences cut by the end of a page stayed cut. a page number left at the end of the text finds its way to the footer when the next page counts on from it.
 
 ## 1.9.0
 

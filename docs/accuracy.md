@@ -39,8 +39,7 @@ Book 4 has 129 lines of program code on the measured pages. 100 of them are exac
 
 - Program code: an `if` was read as `Gf`, and `uyg83` as `uygs3`. An underscore in normal text gets lost: `ara_reg` became `ara reg`.
 - A small drawing can be lost when it is read as a word. In book 2, this happened to one logic gate.
-- A running head that bends with the page can come out as a small picture. This happened on three of the 19 pages of book 3.
-- A publisher's logo beside the running head is read as a word.
+- Running heads are mended by comparing pages with each other. A misread head stays as it is when there is only one page with it. A logo beside it becomes the word most pages take it for, so it can still be a wrong one. The check page, and the hidden text of a PDF, show each head as it was read on its own page.
 - Words at the edge of a page that bends into the binding are the first to be misread.
 - Text that wraps closely around a picture can end up in the wrong order.
 - Small indices in table cells are misread: `m₅` becomes `ms`, and `m₆` becomes `M6`.

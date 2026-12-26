@@ -22,7 +22,7 @@ The document is only as good as the OCR behind it. See [Accuracy](accuracy.md) f
 - **Bold and italic.** Both are measured in the photo. Words of one or two letters are too short to measure and follow their neighbors.
 - **Colors.** Colored text gets the nearest of eight colors. Only blue has been tested on real photos. `--no-colors` makes all text black.
 - **Lists.** Bulleted lists are kept, with a hanging indent.
-- **Headers and footers.** Running heads and page numbers move into Word's header and footer.
+- **Headers and footers.** Running heads and page numbers move into Word's header and footer. The pages of a book compare their running heads word by word, so a head that is misread on one page is mended from the others.
 - **Printed tables of contents.** They keep their dot leaders and right-aligned page numbers.
 - **Pages.** Each photo starts a new page. If the text is a few lines too long, line spacing and then letter size are reduced slightly. The estimate was checked in LibreOffice; Word may differ by a line or two.
 
