@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import ast
 import ctypes.util
@@ -335,6 +336,31 @@ class PaperExorcistTest(unittest.TestCase):
         # Everything that the program itself tells people to install when it is missing.
         asked = set(re.findall(r"python3-(?:opencv|pil|reportlab)|tesseract-ocr(?:-(?:tur|eng|osd))?|fonts-dejavu-core", engine_source()))
         self.assertLessEqual(asked, set(re.split(r"[ ,]+", field("Depends"))))
+
+    def test_an_hdr_photo_with_a_second_picture_inside_is_one_photo(self):
+        with Image.open(self.photo) as photo:
+            first, second = io.BytesIO(), io.BytesIO()
+            photo.convert("RGB").save(first, "JPEG", quality=90)
+            photo.convert("RGB").resize((200, 250)).save(second, "JPEG")
+        first, second = first.getvalue(), second.getvalue()
+
+        def index(offset):
+            # What an iPhone writes: a table of both pictures, in a segment of its own.
+            entries = struct.pack("<LLLHH", 0x030000, len(first) + 90, 0, 0, 0) + struct.pack("<LLLHH", 0, len(second), offset, 0, 0)
+            table = struct.pack("<2sHLH", b"II", 42, 8, 3) + struct.pack("<HHL4s", 0xB000, 7, 4, b"0100")
+            table += struct.pack("<HHLL", 0xB001, 4, 1, 2) + struct.pack("<HHLLL", 0xB002, 7, len(entries), 50, 0) + entries
+            return b"\xff\xe2" + struct.pack(">H", len(table) + 6) + b"MPF\0" + table
+
+        # Offsets count from the start of the table, eight bytes into the segment.
+        cut = 4 + int.from_bytes(first[4:6], "big")
+        size = len(index(0))
+        hdr = self.work / "hdr.jpeg"
+        hdr.write_bytes(first[:cut] + index(len(first) + size - cut - 8) + first[cut:] + second)
+        with Image.open(hdr) as photo:
+            self.assertEqual((photo.format, photo.n_frames), ("MPO", 2))
+        output = self.work / "hdr.pdf"
+        self.run_script("--no-ocr", "-o", output, hdr)
+        self.assertEqual(page_count(output), 1)
 
     def shrunk_and_blurred(self):
         from PIL import Image, ImageFilter

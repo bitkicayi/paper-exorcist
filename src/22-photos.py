@@ -106,9 +106,12 @@ def read_rgb(path, label=None):
         warnings.simplefilter("error", Image.DecompressionBombWarning)
         with Image.open(path) as source:
             expected = IMAGE_FORMATS.get(path.suffix.lower())
-            if source.format != expected:
+            # An iPhone hides a second picture behind an HDR photo, a map of what shines.
+            # Pillow calls the pair an MPO; the first one is the photo.
+            several = source.format == "MPO" and expected == "JPEG"
+            if source.format != expected and not several:
                 raise ValueError(say("Content is not {format}: {label}", format=expected, label=label))
-            if getattr(source, "n_frames", 1) > 1:
+            if getattr(source, "n_frames", 1) > 1 and not several:
                 raise ValueError(say("Animated or multi-page images are not supported: {label}", label=label))
             if min(source.size) < 2:
                 raise ValueError(say("The image must be at least 2 x 2 pixels: {label}", label=label))
