@@ -146,8 +146,8 @@ class Checker:
                        for number in range(len(book.record(entry["name"])["sheets"]))]
         if not self.places:
             raise ValueError(say("The book is still empty: {path}", path=book.folder))
-        # Of the sheets looked at so far: doubtful places and page number; the texts; the
-        # corrections without a place. And words that shall not be corrected elsewhere.
+        # Of the sheets looked at so far: doubtful places, page number and how badly it needs a
+        # look; the texts; the corrections without a place. And words that shall not be corrected elsewhere.
         self.seen, self.spots, self.lost, self.refused = {}, {}, {}, set()
 
     def paragraphs(self, index):
@@ -167,7 +167,13 @@ class Checker:
         # A number of its own comes before the 9 of 'CHAPTER 9'.
         heads = sorted((paragraph["text"] for paragraph in paragraphs if "zone" in paragraph), key=lambda text: not text.strip().isdigit())
         number = next(filter(None, (re.search(r"(?<!\S)\d{1,4}(?!\S)", text) for text in heads)), None)
-        self.seen[index] = content.count("<mark>"), number and number.group()
+        doubts = content.count("<mark>")
+        # A long page has more yellow for no fault of its own, and on a page of three words one
+        # is no disaster. Running heads are settled later, by all pages together.
+        words = sum(len(spot[1].split()) for spot in self.spots[index] if spot[3] in ("text", "cell"))
+        heads = sheet_html([paragraph for paragraph in paragraphs if "zone" in paragraph]).count("<mark>")
+        rank = (doubts - heads) / (words + 100) + 0.02 * bool(self.places[index][0].get("poor"))
+        self.seen[index] = doubts, number and number.group(), rank
         return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index)}
 
     def retake(self, index):
@@ -188,11 +194,11 @@ class Checker:
     def title(self, index):
         entry, number = self.places[index]
         name = Path(entry["member"].replace("\\", "/") or entry["file"]).stem + (f" ({number + 1})" if number else "")
-        page = self.seen.get(index, (None, None))[1]
+        page = self.seen.get(index, (None, None, 0))[1]
         return f"{name} · {say('p. {page}', page=page)}" if page else name
 
     def pages(self):
-        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden")),
+        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None, 0))[0], "rank": self.seen.get(index, (None, None, 0))[2], "hidden": bool(entry.get("hidden")),
                            "poor": bool(entry.get("poor"))}
                           for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
 
@@ -360,7 +366,7 @@ class Checker:
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}
-        fields = {"lang": LANGUAGE, "title": self.book.folder.name, "nonce": nonce, "back": say("Previous page"), "on": say("Next page"),
+        fields = {"lang": LANGUAGE, "title": self.book.folder.name, "nonce": nonce, "back": say("Previous page"), "on": say("Next page"), "sort": say("Most doubtful first"),
                   "pages": say("Pages"), "next": say("Next doubtful place (N)"), "download": say("Download .docx"), "less": say("Smaller"),
                   "more": say("Bigger"), "photo": say("The page in the photo")}
         page = CHECK_PAGE

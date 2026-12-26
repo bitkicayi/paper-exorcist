@@ -439,6 +439,8 @@ TURKISH = {
         ".docx veya .tex içindeki renkli metni siyah yaz",
     "{count} photos stay out of the document, as chosen on the check page.":
         "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
+    "Most doubtful first":
+        "En şüpheliden başla",
     "poor photo":
         "fotoğraf kötü",
     "The letters are small in this photo, so words may be missing. Take it again from closer up.":
@@ -8134,7 +8136,7 @@ body{margin:0;height:100vh;display:grid;grid-template-rows:auto minmax(0,1fr);ba
 header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 14px;border-bottom:1px solid var(--line);background:var(--paper)}
 header b{margin-right:6px}#left{color:var(--quiet);margin-left:auto;font-variant-numeric:tabular-nums}
 button,select,a.button{font:inherit;color:var(--ink);background:none;border:1px solid var(--line);border-radius:6px;padding:4px 11px;cursor:pointer;text-decoration:none}
-button:hover,a.button:hover{border-color:var(--act)}button.main,a.main{background:var(--act);border-color:var(--act);color:var(--act-ink)}
+button:hover,a.button:hover{border-color:var(--act)}button[aria-pressed=true]{border-color:var(--act);color:var(--act)}button.main,a.main{background:var(--act);border-color:var(--act);color:var(--act-ink)}
 :focus-visible{outline:2px solid var(--act);outline-offset:2px}button:disabled{opacity:.4;cursor:default}
 main{display:grid;grid-template-columns:1fr 1fr;min-height:0}
 #photo,#text{overflow:auto;min-height:0}#photo{border-right:1px solid var(--line);position:relative}
@@ -8167,19 +8169,21 @@ textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans
 #says{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--paper);padding:8px 16px;border-radius:8px;display:none}
 @media (max-width:800px){main{grid-template-columns:1fr;grid-template-rows:40vh minmax(0,1fr)}#photo{border-right:0;border-bottom:1px solid var(--line)}}
 </style></head><body>
-<header><b>@title@</b><button id="back" aria-label="@back@">←</button><select id="pages" aria-label="@pages@"></select><button id="on" aria-label="@on@">→</button>
+<header><b>@title@</b><button id="back" aria-label="@back@">←</button><select id="pages" aria-label="@pages@"></select><button id="on" aria-label="@on@">→</button><button id="sort" aria-pressed="false" title="S">@sort@</button>
 <button id="next" class="main">@next@</button><span id="left"></span><button id="hide"></button><a class="button" href="docx" download>@download@</a></header>
 <main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="retake"></div><div id="body"></div></div></main>
 <div id="says" role="status"></div>
 <script id="words" type="application/json">@words@</script>
 <script nonce="@nonce@">
 const $=id=>document.getElementById(id),W=JSON.parse($("words").textContent),photo=$("photo"),text=$("text"),page=$("body"),image=document.querySelector("#sheet img");
-let list=[],at=-1,wide=1,open=null;
+let list=[],at=-1,wide=1,open=null,order=[],worst=false,settled=false;
+// The pages as the book has them, or the most doubtful first. That order stands still while one works through it.
+function arrange(){order=list.map((_,i)=>i);if(worst)order.sort((a,b)=>list[a].hidden-list[b].hidden||list[b].rank-list[a].rank||a-b);settled=list.every(p=>p.doubts!==null);$("sort").setAttribute("aria-pressed",worst)}
 const fill=(s,v)=>s.replace(/\{(\w+)\}/g,(_,k)=>v[k]);
 function tell(s){$("says").textContent=s;$("says").style.display="block";clearTimeout(tell.t);tell.t=setTimeout(()=>$("says").style.display="none",6000)}
 async function ask(path,body){const r=await fetch(path,body&&{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).catch(()=>null);
  if(!r||!r.ok){tell(r?await r.text():W.lost);throw Error(path)}return r.json()}
-async function pages(){const r=await ask("pages");list=r.pages;const s=$("pages"),fresh=list.map((p,i)=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":"")+(p.poor&&!p.hidden?" · "+W.poor:""),i));
+async function pages(){const r=await ask("pages");list=r.pages;if(!settled)arrange();ends();const s=$("pages"),fresh=order.map(i=>[list[i],i]).map(([p,i])=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":"")+(p.poor&&!p.hidden?" · "+W.poor:""),i));
  s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.hidden?0:p.doubts||0),0);suggest(r.offer);$("left").textContent=n?fill(W.left,{count:n}):W.none;
  if(list.some(p=>p.doubts===null))setTimeout(pages,1500)}
 function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;$("retake").textContent=r.retake;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
@@ -8188,8 +8192,11 @@ function suggest(o){const b=$("offer");if(!o){b.style.display="none";b.dataset.k
  for(const p of o.places.slice(0,60)){const li=document.createElement("li"),a=document.createElement("a");a.textContent=p.title;a.onclick=async()=>{if(p.sheet!=at)await go(p.sheet);const e=page.querySelector(`[data-place="${p.place}"]`);if(e){e.scrollIntoView({block:"center"});light(e,true)}};li.append(a," "+p.text);ul.append(li)}
  const yes=document.createElement("button"),no=document.createElement("button");yes.className="main";yes.textContent=fill(W.all,{count:o.places.length});no.textContent=W.no;
  yes.onclick=async()=>{if(open)return tell(W.first);await ask("everywhere",{old:o.old,new:o.new});const y=text.scrollTop;show(await ask("sheet/"+at));text.scrollTop=y;pages()};no.onclick=async()=>{await ask("refuse",{old:o.old,new:o.new});pages()};b.replaceChildren(line,ul,yes,no)}
+function ends(){const k=order.indexOf(at);$("back").disabled=k<1;$("on").disabled=k==order.length-1;if(at>=0)history.replaceState(null,"","#"+(at+1)+(worst?"w":""))}
+function step(d){const n=order[order.indexOf(at)+d];if(n!==undefined)go(n)}
+async function sort(){if(open)return tell(W.first);worst=!worst;arrange();if(worst)await go(order[0]);pages()}
 async function go(n){if(n<0||n>=list.length)return;at=n;const r=await ask("sheet/"+n);image.src="image/"+n;$("spot").style.display="none";show(r);text.scrollTop=photo.scrollTop=0;
- $("pages").value=n;$("back").disabled=!n;$("on").disabled=n==list.length-1;history.replaceState(null,"","#"+(n+1))}
+ $("pages").value=n;ends()}
 function light(p,move){document.querySelectorAll(".p.on").forEach(e=>e.classList.remove("on"));p.classList.add("on");const b=(p.dataset.box||"").split(",").map(Number),s=$("spot");
  if(b.length<4){s.style.display="none";return}s.style.cssText=`display:block;left:${b[0]*100-.5}%;top:${b[1]*100-.3}%;width:${(b[2]-b[0])*100+1}%;height:${(b[3]-b[1])*100+.6}%`;
  if(move){const y=s.offsetTop,h=s.offsetHeight;if(y<photo.scrollTop+20||y+h>photo.scrollTop+photo.clientHeight-20)photo.scrollTop=y-Math.max(20,(photo.clientHeight-h)/3);
@@ -8227,15 +8234,15 @@ page.onkeydown=e=>{const g=e.target.closest(".grip");if(!g||e.key!="ArrowUp"&&e.
  if(up?i>0:i<all.length-1)move(+g.parentNode.dataset.item,up?+all[i-1].dataset.item:i+2<all.length?+all[i+2].dataset.item:null)};
 async function next(){const all=[...page.querySelectorAll("mark")],i=all.findIndex(m=>m.classList.contains("on"));all.forEach(m=>m.classList.remove("on"));
  const m=all[i+1];if(m){m.classList.add("on");m.scrollIntoView({block:"center"});light(m.closest(".p"),true);return}
- for(let k=1;k<list.length;k++){const n=(at+k)%list.length;if(list[n].doubts!==0&&!list[n].hidden){await go(n);if(text.querySelector("mark"))return next()}}
+ for(let k=1;k<list.length;k++){const n=order[(order.indexOf(at)+k)%list.length];if(list[n].doubts!==0&&!list[n].hidden){await go(n);if(text.querySelector("mark"))return next()}}
  if(all.length)return next.call(null,all.forEach(m=>m.classList.remove("on")));tell(W.none)}
 text.onclick=e=>{if(e.target.closest(".grip"))return;const p=e.target.closest(".p");if(!p||p.dataset.was===undefined)return;const c=e.target.className;if(c=="hint")(async()=>{const y=text.scrollTop;show(await ask("hint",{sheet:at,place:+p.dataset.place,was:p.dataset.was,number:+e.target.dataset.number}));text.scrollTop=y;pages()})();else if(c=="ok")save(p,p.dataset.now??p.dataset.was,true);else if(c=="drop")save(p,"");else if(c=="undo")save(p,null);else if(p.classList.contains("picture"))light(p,true);else if(!String(getSelection()))edit(p)};
 text.onmouseover=e=>{const p=e.target.closest(".p");if(p&&!open)light(p)};
-$("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>go(at-1);$("on").onclick=()=>go(at+1);$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
+$("pages").onchange=e=>go(+e.target.value);$("back").onclick=()=>step(-1);$("on").onclick=()=>step(1);$("sort").onclick=sort;$("next").onclick=next;$("hide").onclick=async()=>{show(await ask("hide",{sheet:at,hidden:!list[at].hidden}));pages()};
 const zoom=f=>{wide=Math.min(4,Math.max(1,wide*f));$("sheet").style.width=wide*100+"%"};$("more").onclick=()=>zoom(1.4);$("less").onclick=()=>zoom(1/1.4);
-onkeydown=e=>{if(/TEXTAREA|SELECT/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key=="n"||e.key=="N")next();if(e.key=="ArrowRight")go(at+1);if(e.key=="ArrowLeft")go(at-1)};
+onkeydown=e=>{if(/TEXTAREA|SELECT/.test(e.target.tagName)||e.ctrlKey||e.metaKey||e.altKey)return;if(e.key=="n"||e.key=="N")next();if(e.key=="s"||e.key=="S")sort();if(e.key=="ArrowRight")step(1);if(e.key=="ArrowLeft")step(-1)};
 onbeforeunload=e=>{if(open&&text.querySelector("textarea").value!==text.querySelector("textarea").defaultValue)e.preventDefault()};
-pages().then(()=>go(Math.min(list.length,Math.max(1,parseInt(location.hash.slice(1))||1))-1));
+worst=location.hash.endsWith("w");pages().then(()=>go(Math.min(list.length,Math.max(1,parseInt(location.hash.slice(1))||1))-1));
 </script></body></html>
 '''
 
@@ -8382,8 +8389,8 @@ class Checker:
                        for number in range(len(book.record(entry["name"])["sheets"]))]
         if not self.places:
             raise ValueError(say("The book is still empty: {path}", path=book.folder))
-        # Of the sheets looked at so far: doubtful places and page number; the texts; the
-        # corrections without a place. And words that shall not be corrected elsewhere.
+        # Of the sheets looked at so far: doubtful places, page number and how badly it needs a
+        # look; the texts; the corrections without a place. And words that shall not be corrected elsewhere.
         self.seen, self.spots, self.lost, self.refused = {}, {}, {}, set()
 
     def paragraphs(self, index):
@@ -8403,7 +8410,13 @@ class Checker:
         # A number of its own comes before the 9 of 'CHAPTER 9'.
         heads = sorted((paragraph["text"] for paragraph in paragraphs if "zone" in paragraph), key=lambda text: not text.strip().isdigit())
         number = next(filter(None, (re.search(r"(?<!\S)\d{1,4}(?!\S)", text) for text in heads)), None)
-        self.seen[index] = content.count("<mark>"), number and number.group()
+        doubts = content.count("<mark>")
+        # A long page has more yellow for no fault of its own, and on a page of three words one
+        # is no disaster. Running heads are settled later, by all pages together.
+        words = sum(len(spot[1].split()) for spot in self.spots[index] if spot[3] in ("text", "cell"))
+        heads = sheet_html([paragraph for paragraph in paragraphs if "zone" in paragraph]).count("<mark>")
+        rank = (doubts - heads) / (words + 100) + 0.02 * bool(self.places[index][0].get("poor"))
+        self.seen[index] = doubts, number and number.group(), rank
         return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index)}
 
     def retake(self, index):
@@ -8424,11 +8437,11 @@ class Checker:
     def title(self, index):
         entry, number = self.places[index]
         name = Path(entry["member"].replace("\\", "/") or entry["file"]).stem + (f" ({number + 1})" if number else "")
-        page = self.seen.get(index, (None, None))[1]
+        page = self.seen.get(index, (None, None, 0))[1]
         return f"{name} · {say('p. {page}', page=page)}" if page else name
 
     def pages(self):
-        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden")),
+        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None, 0))[0], "rank": self.seen.get(index, (None, None, 0))[2], "hidden": bool(entry.get("hidden")),
                            "poor": bool(entry.get("poor"))}
                           for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
 
@@ -8596,7 +8609,7 @@ class Checker:
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}
-        fields = {"lang": LANGUAGE, "title": self.book.folder.name, "nonce": nonce, "back": say("Previous page"), "on": say("Next page"),
+        fields = {"lang": LANGUAGE, "title": self.book.folder.name, "nonce": nonce, "back": say("Previous page"), "on": say("Next page"), "sort": say("Most doubtful first"),
                   "pages": say("Pages"), "next": say("Next doubtful place (N)"), "download": say("Download .docx"), "less": say("Smaller"),
                   "more": say("Bigger"), "photo": say("The page in the photo")}
         page = CHECK_PAGE

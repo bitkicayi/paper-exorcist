@@ -1990,6 +1990,21 @@ class PaperExorcistTest(unittest.TestCase):
         # Books of earlier versions do not know it.
         del checker.places[1][0]["poor"]
         self.assertEqual((checker.pages()["pages"][1]["poor"], checker.sheet(1)["retake"]), (False, ""))
+        # The more yellow for its length, the sooner a page is due; a poor photo weighs too, and
+        # a running head does not, because the pages settle it among themselves.
+        def rank(marks, words=300, zone=None, poor=()):
+            paragraph = {"text": " ".join(["word"] * words), "heading": 0, "formulas": [], "align": None, "styles": [], "colors": [], "box": None,
+                         "doubts": [(5 * place, 5 * place + 4, "?") for place in range(0, 2 * marks, 2)], "spot": (0, "word " * words, None), "settled": False,
+                         **({"zone": zone} if zone else {})}
+            checker.places[0][0]["poor"] = poor
+            checker.spots[0] = engine["sheet_spots"]([paragraph])
+            with unittest.mock.patch.object(checker, "paragraphs", return_value=[paragraph]):
+                checker.sheet(0)
+            return checker.pages()["pages"][0]["rank"]
+
+        ranks = [rank(20, 100), rank(20), rank(2, poor=["blurry"]), rank(2), rank(0, 3), rank(3, 5, zone="header")]
+        self.assertEqual(ranks, sorted(ranks, reverse=True))
+        self.assertEqual(ranks[-2:], [0, 0])
         os.close(checker.book.lock)
 
     def test_check_page_moves_things_and_reshapes_tables(self):

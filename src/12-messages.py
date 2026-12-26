@@ -292,6 +292,8 @@ TURKISH = {
         ".docx veya .tex içindeki renkli metni siyah yaz",
     "{count} photos stay out of the document, as chosen on the check page.":
         "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
+    "Most doubtful first":
+        "En şüpheliden başla",
     "poor photo":
         "fotoğraf kötü",
     "The letters are small in this photo, so words may be missing. Take it again from closer up.":
