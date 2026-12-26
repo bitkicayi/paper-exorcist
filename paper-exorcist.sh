@@ -7448,6 +7448,27 @@ def running_head(paragraphs):
     return head
 
 
+def head_in_picture(paragraph, heads):
+    """The running head that a bent page made a picture of: low and wide, at the top, where the
+    pages around have the same words. `heads` are (box, paragraph), the nearest page first."""
+    if "pictures" not in paragraph or len(paragraph["pictures"]) != 1 or not paragraph.get("box"):
+        return None
+    left, top, right, bottom = paragraph["box"]
+    if bottom > 0.12 or bottom - top > 0.05 or right - left < 3 * (bottom - top):
+        return None
+    near = [head for box, head in heads if abs(box[0] - left) < 0.05 and abs(box[2] - right) < 0.05 and abs(box[1] - top) < 0.04][:2]
+    if len(near) < 2 or bare(near[0]["text"]) != bare(near[1]["text"]):
+        return None
+    # What could be read of it must not say something else.
+    seen = bare(paragraph["pictures"][0].get("about", ""))
+    if len(seen) >= 3 and alike(seen, bare(near[0]["text"])) < 0.6:
+        return None
+    # A number that is another one on the next page is unknown here.
+    text = near[0]["text"] if near[0]["text"] == near[1]["text"] else " ".join(
+        word for word in near[0]["text"].split() if not re.search(r"\d", word))
+    return dict(near[0], text=text, box=paragraph["box"], styles=[], hints=[], colors=[], doubts=[(0, len(text), "?")], words=[])
+
+
 def settle_running_heads(pages):
     """Running heads say the same on page after page. Where a bent corner made 'pYRİŞİMSEL
     AĞLAR' of one, a logo beside it is a new word each time, or it was left among the text,
@@ -7514,6 +7535,14 @@ def settle_running_heads(pages):
                 # Word wants the heads behind the text.
                 place = next(i for i, paragraph in enumerate(paragraphs) if paragraph is head)
                 paragraphs.append(paragraphs.pop(place))
+    settled = [(number, member["head"]) for members, _ in families for member in members if member["head"].get("box")
+               and not FORMULA_MARKS.search(member["head"]["text"]) for number, paragraphs in enumerate(pages) if paragraphs is member["page"]]
+    for number, paragraphs in enumerate(pages):
+        if paragraphs and "zone" not in paragraphs[0] and not any(paragraph.get("zone") == "header" for paragraph in paragraphs):
+            near = sorted(settled, key=lambda item: abs(item[0] - number))
+            head = head_in_picture(paragraphs[0], [(head["box"], head) for _, head in near])
+            if head:
+                paragraphs[:] = paragraphs[1:] + [head]
 
 
 def joined_pages(pages, whole):

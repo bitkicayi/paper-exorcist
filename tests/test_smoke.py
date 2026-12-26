@@ -905,6 +905,19 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertEqual([p["text"] for p in engine["joined_pages"](pages, False)[0]], ["Text.", "The Great Book"])
         self.assertEqual(settled(*(paragraph(f"Exercise 5.{number}") for number in range(1, 5))), [None] * 4)
 
+        def picture(about, box=(0.01, 0.01, 0.41, 0.05)):
+            return dict(paragraph(""), box=box, pictures=[{"about": about, "data": b"", "size": [9, 9]}])
+
+        # A bent head that was taken for a picture stands where the others stand.
+        left, right = paragraph("DEEP WATERS", "header"), dict(paragraph("CHAPTER 9", "header"), box=(0.5, 0.02, 0.7, 0.04))
+        around = [left, right, None, right, left, right]
+        for drawn, found in ((picture("yEEP WAT"), "DEEP WATERS"), (picture(""), "DEEP WATERS"), (picture("Softmax output"), None),
+                             (picture("", (0.01, 0.01, 0.41, 0.2)), None), (picture("", (0.3, 0.01, 0.9, 0.05)), None)):
+            with self.subTest(drawn["pictures"][0]["about"], box=drawn["box"]):
+                self.assertEqual(settled(*(head or drawn for head in around))[2], found)
+        # The page number of a neighbor is not the page number here.
+        self.assertEqual(settled(paragraph("DEEP WATERS 11", "header"), picture(""), paragraph("DEEP WATERS 15", "header"))[1], "DEEP WATERS")
+
     def test_a_column_of_digits_has_no_room_for_a_j(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
