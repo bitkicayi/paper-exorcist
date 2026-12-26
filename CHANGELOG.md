@@ -15,6 +15,7 @@ the rectangle's medical history.
   - `8.3*te` is `8.3'te` and `I-bitlik` is `1-bitlik`. empty grids and lone big signs are not formulas. a word cut at the end of a line finds its other half on a bent page too.
 - running heads vote word by word. a publisher's logo that was `yöbel`, `Zr` or `hohj 2h`, depending on the page, is `nobel` on all of them, and the head is in the header instead of the text. a word spoiled by a bent corner is looked up in the rest of the book. a head so bent that it became a small picture is text again.
 - the 9 of `chapter 9` is not the page number anymore. every right-hand page of such a book was page 9, and sentences cut by the end of a page stayed cut. a page number left at the end of the text finds its way to the footer when the next page counts on from it.
+- a word cut at the end of a line is whole again when its hyphen vanished beside the fold: `işle minde` is `işleminde`. it needs hunspell's dictionaries, and books read before get it without being read again.
 - the check page knows where to look first: `S` puts the most doubtful pages at the front, `D` says that you are done with a page and goes to the next. the book remembers both the pages you are done with and the photos that were too blurry or too small, and says how to take them again.
 
 ## 1.9.0
