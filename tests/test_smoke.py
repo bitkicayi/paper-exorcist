@@ -1161,6 +1161,19 @@ class PaperExorcistTest(unittest.TestCase):
         self.assertIn('<w:t xml:space="preserve">8.          sum : out std_logic_vector(3 downto 0)</w:t>', body)
         self.assertIn("Courier New", body)
 
+    def test_prose_around_an_ornament_is_no_program_code(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        prose = ["Herkesin eşit ve özgür olduğu inancı ve hepsinden çok", "doğayı bilip anlayarak yaşamaya çalışmasıyla, her şeyin",
+                 "değişiminin ve var oluşunun ortasına insanı koymasıyla", "gösterişten uzak sade bir hayat yaşadığı söylenebilir."]
+        page = Image.new("RGB", (1240, 1200), "white")
+        draw, font, mono = ImageDraw.Draw(page), ImageFont.truetype(FONT, 30), ImageFont.truetype(MONO, 30)
+        for i, text in enumerate(prose * 3):
+            draw.text((110, 60 + 84 * i), text, fill="black", font=font)
+            draw.text((110, 102 + 84 * i), "HxHxHxHxHxHxHxHx", fill="black", font=mono)
+        self.assertFalse(engine["find_code"](engine["reading_view"](np.asarray(page))))
+
     def test_code_is_mended_where_it_can_only_mean_one_thing(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)

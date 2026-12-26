@@ -82,6 +82,12 @@ def find_code(view):
         # A rule at the fold may tie the frame to what stands below it: print of another kind ends the code.
         first, last = min(span(chain)[1] for chain in proofs), max(span(chain)[3] for chain in proofs)
         prose = [span(chain) for chain in others if not any(chain is proof for proof in proofs)]
+        # The leaves of an ornament grow evenly too, and a few lines of prose by chance: no
+        # code has more of other print between its lines than of its own.
+        between = sum(len(chain) for chain in chains if len(chain) >= 12 and not any(chain is proof for proof in proofs)
+                      and first < (span(chain)[1] + span(chain)[3]) / 2 < last and span(chain)[0] < x1 and span(chain)[2] > x0)
+        if between > sum(map(len, proofs)):
+            continue
         y0 = max([y0] + [box[3] + 0.5 * letter for box in prose if box[3] < first + 0.3 * letter])
         y1 = min([y1] + [box[1] - 0.5 * letter for box in prose if box[1] > last - 0.3 * letter])
         middles = [(span(chain)[1] + span(chain)[3]) / 2 for chain in proofs]
