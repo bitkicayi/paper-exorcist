@@ -48,6 +48,8 @@ This opens the book in your browser, with the photo on the left and the text on 
 | To do this | Do that |
 | :--- | :--- |
 | Go to the next doubtful place | Press `N` |
+| See the most doubtful pages first, or the pages in order | Press `S` or click **Most doubtful first** |
+| Call a page done and go to the next one | Press `D` or click **Done with this page** |
 | Correct a paragraph, heading, formula or table cell | Click it |
 | Confirm that a marked place is right | Click **Right as it is** |
 | Save or cancel | `Ctrl+Enter` or `Esc` |
@@ -65,6 +67,12 @@ Inside a text box, `$x^2$` is a formula, `**bold**` and `*italic*` set the style
 Everything can be undone. For tables, the last added or removed row or column is undone first.
 
 If you correct a word that no dictionary knows, the page lists the other places in the book with the same word and offers to correct them all. It never does so for words that exist.
+
+**Where to look first.** The order goes by yellow places for the length of the page, and a blurry photo or tiny letters count too. On the eleven measured pages of one book, the two pages with the most missing words came first and the page without a mistake last. On eight pages of two other books the order said little, because the words missing there had left no yellow behind. So a page at the end of the list is not proven right.
+
+A page you are done with goes to the end of that order, `N` skips it, and its yellow places no longer count. The book remembers it until the page is read again.
+
+**Poor photos.** If a photo was blurry or its letters small, a note above the text says how to take a better one. Give the new photo the same file name and it replaces the page. Pages read with 1.9.0 or earlier have no such note until they are read again.
 
 **Limits.** Things can only be moved within their page. Cells cannot be merged or split. The page has only been tested in Brave, and its equations need a browser from 2023 or later.
 
