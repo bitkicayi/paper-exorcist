@@ -1965,6 +1965,33 @@ class PaperExorcistTest(unittest.TestCase):
         self.run_script(*common, "--reread", "-f", "-o", output, photos)
         self.assertEqual(sum("fox" in text for text in texts()), 1)
 
+    def test_check_page_says_where_to_look_first(self):
+        small, blurry = self.shrunk_and_blurred()
+        photos, book = self.work / "photos", self.work / "book"
+        photos.mkdir()
+        shutil.copy(self.photo, photos / "p1.jpg")
+        small.rename(photos / "p2.jpg")
+        blurry.rename(photos / "p3.jpg")
+        common = ("--ocr-lang", "eng", "--book", book)
+        self.run_script(*common, "-o", self.work / "out.docx", photos)
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        args = types.SimpleNamespace(ocr_lang="eng", paper="a4", margin_mm=5, dpi=300, contents=False)
+        checker = engine["Checker"](engine["Book"](str(book)), args)
+        checker.look_ahead()
+        # The book remembers which photos were poor, and the page says how to take a better one.
+        self.assertEqual([page["poor"] for page in checker.pages()["pages"]], [False, True, True])
+        notes = [checker.sheet(index)["retake"] for index in range(3)]
+        self.assertEqual(notes[0], "")
+        self.assertIn("dosya olarak gönder", notes[1])
+        self.assertIn("bulanık", notes[2])
+        self.assertIn("p3.jpg", notes[2])
+        # Books of earlier versions do not know it.
+        del checker.places[1][0]["poor"]
+        self.assertEqual((checker.pages()["pages"][1]["poor"], checker.sheet(1)["retake"]), (False, ""))
+        os.close(checker.book.lock)
+
     def test_check_page_moves_things_and_reshapes_tables(self):
         photos, book = self.work / "photos", self.work / "book"
         photos.mkdir()

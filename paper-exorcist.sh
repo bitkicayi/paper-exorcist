@@ -439,6 +439,16 @@ TURKISH = {
         ".docx veya .tex içindeki renkli metni siyah yaz",
     "{count} photos stay out of the document, as chosen on the check page.":
         "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
+    "poor photo":
+        "fotoğraf kötü",
+    "The letters are small in this photo, so words may be missing. Take it again from closer up.":
+        "Bu fotoğrafta harfler küçük, eksik sözcük olabilir. Daha yakından yeniden çek.",
+    "This photo is small, so words may be missing. Messaging apps shrink photos; send the original as a file.":
+        "Bu fotoğraf küçük, eksik sözcük olabilir. Mesajlaşma uygulamaları fotoğrafı küçültür, aslını dosya olarak gönder.",
+    "This photo is blurry, so words may be missing. Take it again and hold still.":
+        "Bu fotoğraf bulanık, eksik sözcük olabilir. Telefonu sabit tutup yeniden çek.",
+    "Under the same name, {name}, the new photo takes the place of this one.":
+        "Yeni fotoğraf aynı adla, {name} olarak verilirse bunun yerine geçer.",
     "Put it back":
         "Geri koy",
     "Take it out":
@@ -1785,7 +1795,7 @@ def solid_bullets(gray, height, words):
 
 
 def photo_quality(rgb, megapixels):
-    """Warnings for photos OCR will struggle with: tiny letters or blur."""
+    """Warnings for photos OCR will struggle with, tiny letters or blur: (kind, message)."""
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     ink = ink_mask(gray)
     height = letter_height(gray, ink)
@@ -1795,20 +1805,20 @@ def photo_quality(rgb, megapixels):
     warnings = []
     if height < SMALL_LETTER_PX:
         if megapixels < 2:
-            warnings.append(say("Warning: small text (letters about {height:.0f} px, photo {megapixels:.1f} MP): "
-                                "OCR will miss words. Messaging apps shrink photos; send the original as a file.",
-                                height=height, megapixels=megapixels))
+            warnings.append(("shrunk", say("Warning: small text (letters about {height:.0f} px, photo {megapixels:.1f} MP): "
+                                           "OCR will miss words. Messaging apps shrink photos; send the original as a file.",
+                                           height=height, megapixels=megapixels)))
         else:
-            warnings.append(say("Warning: small text (letters about {height:.0f} px): OCR will miss words. "
-                                "Get closer to the page.", height=height))
+            warnings.append(("small", say("Warning: small text (letters about {height:.0f} px): OCR will miss words. "
+                                          "Get closer to the page.", height=height)))
     # Judge blur at a common letter size, so big soft letters are not punished.
     factor = 20 / height
     size = (max(2, round(gray.shape[1] * factor)), max(2, round(gray.shape[0] * factor)))
     resized = cv2.resize(gray, size, interpolation=cv2.INTER_AREA if factor < 1 else cv2.INTER_CUBIC)
     near = cv2.resize(cv2.dilate(ink, np.ones((5, 5), np.uint8)), size, interpolation=cv2.INTER_NEAREST)
     if near.any() and cv2.Laplacian(resized, cv2.CV_64F)[near > 0].var() < BLURRY_SHARPNESS:
-        warnings.append(say("Warning: the photo looks blurry: OCR will miss words. "
-                            "Hold still and let the camera focus."))
+        warnings.append(("blurry", say("Warning: the photo looks blurry: OCR will miss words. "
+                                       "Hold still and let the camera focus.")))
     return warnings
 
 
@@ -1925,7 +1935,7 @@ def process_page(index, path, label, args, messages):
     if rotate:
         rgb = np.ascontiguousarray(np.rot90(rgb, -(rotate // 90)))
     quality = photo_quality(rgb, original_w * original_h / 1e6)
-    messages.extend(quality)
+    messages.extend(message for _, message in quality)
     halves = [rgb]
     if args.split:
         gutter = find_gutter(rgb)
@@ -1950,7 +1960,7 @@ def process_page(index, path, label, args, messages):
         messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, images, args)))
     sizes = " + ".join(f"{image.width}x{image.height}" for image in images)
     messages.insert(0, f"{original_w}x{original_h} -> {sizes}; {status}")
-    return images, bool(quality)
+    return images, [kind for kind, _ in quality]
 
 
 def finish_page(rgb, args):
@@ -7677,9 +7687,11 @@ def file_digest(path):
 
 def keep_page(index, path, label, args):
     """render_page for a book: what was read goes to the folder before anything else can
-    happen. Returns (the book's entry, messages, whether the photo looks poor)."""
+    happen. Returns (the book's entry, messages, what is poor about the photo)."""
     entry = photo_entry(path, label, file_digest(path), args)
     sheets, source_format, messages, doubtful = render_page(index, path, label, args)
+    if doubtful:
+        entry["poor"] = doubtful
     folder, name = Path(args.book) / "pages", entry["name"]
     kept, files = [], {f"{name}.json"}
 
@@ -8147,6 +8159,7 @@ mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.
 #offer{display:none;position:sticky;top:-18px;z-index:3;margin:-18px -10px 14px;padding:12px;background:var(--paper);border:1px solid var(--act);border-radius:0 0 8px 8px;font:14px system-ui,sans-serif}
 #offer ul{max-height:9em;overflow:auto;margin:8px 0;padding-left:18px;color:var(--quiet)}#offer button{margin-right:6px}#offer a{color:var(--act);cursor:pointer}
 #text.hidden #body{opacity:.35}
+#retake{border-left:3px solid var(--act);padding:4px 10px;margin:0 -10px 14px;color:var(--quiet);font:14px/1.45 system-ui,sans-serif}#retake:empty{display:none}
 .edit{margin:0 -10px 10px;padding:10px;border:1px solid var(--act);border-radius:8px;font:14px system-ui,sans-serif}
 textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans Mono",monospace;color:var(--ink);background:none;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical;tab-size:5;white-space:pre-wrap;overflow-wrap:break-word}
 .edit .field{display:block;position:relative;margin:0;background:var(--desk);border-radius:6px}textarea{position:relative}.edit .marks{position:absolute;inset:0;display:block;margin:0;overflow:hidden;color:transparent;border-color:transparent}.marks mark{padding:0}
@@ -8156,7 +8169,7 @@ textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans
 </style></head><body>
 <header><b>@title@</b><button id="back" aria-label="@back@">←</button><select id="pages" aria-label="@pages@"></select><button id="on" aria-label="@on@">→</button>
 <button id="next" class="main">@next@</button><span id="left"></span><button id="hide"></button><a class="button" href="docx" download>@download@</a></header>
-<main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="body"></div></div></main>
+<main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="retake"></div><div id="body"></div></div></main>
 <div id="says" role="status"></div>
 <script id="words" type="application/json">@words@</script>
 <script nonce="@nonce@">
@@ -8166,10 +8179,10 @@ const fill=(s,v)=>s.replace(/\{(\w+)\}/g,(_,k)=>v[k]);
 function tell(s){$("says").textContent=s;$("says").style.display="block";clearTimeout(tell.t);tell.t=setTimeout(()=>$("says").style.display="none",6000)}
 async function ask(path,body){const r=await fetch(path,body&&{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).catch(()=>null);
  if(!r||!r.ok){tell(r?await r.text():W.lost);throw Error(path)}return r.json()}
-async function pages(){const r=await ask("pages");list=r.pages;const s=$("pages"),fresh=list.map((p,i)=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":""),i));
+async function pages(){const r=await ask("pages");list=r.pages;const s=$("pages"),fresh=list.map((p,i)=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":"")+(p.poor&&!p.hidden?" · "+W.poor:""),i));
  s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.hidden?0:p.doubts||0),0);suggest(r.offer);$("left").textContent=n?fill(W.left,{count:n}):W.none;
  if(list.some(p=>p.doubts===null))setTimeout(pages,1500)}
-function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
+function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;$("retake").textContent=r.retake;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
 function suggest(o){const b=$("offer");if(!o){b.style.display="none";b.dataset.key="";return}const key=JSON.stringify(o);if(b.dataset.key===key)return;b.dataset.key=key;b.style.display="block";
  const line=document.createElement("div"),ul=document.createElement("ul");line.textContent=fill(W.again,{old:o.old,new:o.new,count:o.places.length});
  for(const p of o.places.slice(0,60)){const li=document.createElement("li"),a=document.createElement("a");a.textContent=p.title;a.onclick=async()=>{if(p.sheet!=at)await go(p.sheet);const e=page.querySelector(`[data-place="${p.place}"]`);if(e){e.scrollIntoView({block:"center"});light(e,true)}};li.append(a," "+p.text);ul.append(li)}
@@ -8391,7 +8404,17 @@ class Checker:
         heads = sorted((paragraph["text"] for paragraph in paragraphs if "zone" in paragraph), key=lambda text: not text.strip().isdigit())
         number = next(filter(None, (re.search(r"(?<!\S)\d{1,4}(?!\S)", text) for text in heads)), None)
         self.seen[index] = content.count("<mark>"), number and number.group()
-        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden"))}
+        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index)}
+
+    def retake(self, index):
+        """What to do about a poor photo. Books read before 1.10 know nothing about it."""
+        entry, _ = self.places[index]
+        name = (entry["member"] or entry["file"]).replace("\\", "/").split("/")[-1]
+        tips = {"shrunk": say("This photo is small, so words may be missing. Messaging apps shrink photos; send the original as a file."),
+                "small": say("The letters are small in this photo, so words may be missing. Take it again from closer up."),
+                "blurry": say("This photo is blurry, so words may be missing. Take it again and hold still.")}
+        found = [tips[kind] for kind in entry.get("poor", ()) if kind in tips]
+        return " ".join([*found, say("Under the same name, {name}, the new photo takes the place of this one.", name=name)]) if found else ""
 
     def look_ahead(self):
         for index in range(len(self.places)):
@@ -8405,7 +8428,8 @@ class Checker:
         return f"{name} · {say('p. {page}', page=page)}" if page else name
 
     def pages(self):
-        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden"))}
+        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden")),
+                           "poor": bool(entry.get("poor"))}
                           for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
 
     def offer(self):
@@ -8568,7 +8592,7 @@ class Checker:
                  "save": say("Save (Ctrl+Enter)"), "cancel": say("Cancel (Esc)"), "undo": say("Back to what was read"),
                  "hint": say("$x^2$ is a formula, **bold**, *italic*, ## heading. A new line starts a new paragraph; empty removes it."),
                  "join": say("Join to the one before"), "above": say("Row above"), "below": say("Row below"), "norow": say("Take this row out"),
-                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
+                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "poor": say("poor photo"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}
@@ -8783,7 +8807,7 @@ def finished_pages(pages, args, work):
             print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
             for message in messages[1:]:
                 print(f"    {message}", file=sys.stderr)
-            args.doubtful += suspicious
+            args.doubtful += bool(suspicious)
             yield place, outcome
 
 

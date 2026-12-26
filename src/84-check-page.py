@@ -168,7 +168,17 @@ class Checker:
         heads = sorted((paragraph["text"] for paragraph in paragraphs if "zone" in paragraph), key=lambda text: not text.strip().isdigit())
         number = next(filter(None, (re.search(r"(?<!\S)\d{1,4}(?!\S)", text) for text in heads)), None)
         self.seen[index] = content.count("<mark>"), number and number.group()
-        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden"))}
+        return {"html": content, "doubts": self.seen[index][0], "hidden": bool(self.places[index][0].get("hidden")), "retake": self.retake(index)}
+
+    def retake(self, index):
+        """What to do about a poor photo. Books read before 1.10 know nothing about it."""
+        entry, _ = self.places[index]
+        name = (entry["member"] or entry["file"]).replace("\\", "/").split("/")[-1]
+        tips = {"shrunk": say("This photo is small, so words may be missing. Messaging apps shrink photos; send the original as a file."),
+                "small": say("The letters are small in this photo, so words may be missing. Take it again from closer up."),
+                "blurry": say("This photo is blurry, so words may be missing. Take it again and hold still.")}
+        found = [tips[kind] for kind in entry.get("poor", ()) if kind in tips]
+        return " ".join([*found, say("Under the same name, {name}, the new photo takes the place of this one.", name=name)]) if found else ""
 
     def look_ahead(self):
         for index in range(len(self.places)):
@@ -182,7 +192,8 @@ class Checker:
         return f"{name} · {say('p. {page}', page=page)}" if page else name
 
     def pages(self):
-        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden"))}
+        return {"pages": [{"title": self.title(index), "doubts": self.seen.get(index, (None, None))[0], "hidden": bool(entry.get("hidden")),
+                           "poor": bool(entry.get("poor"))}
                           for index, (entry, _) in enumerate(self.places)], "offer": self.offer()}
 
     def offer(self):
@@ -345,7 +356,7 @@ class Checker:
                  "save": say("Save (Ctrl+Enter)"), "cancel": say("Cancel (Esc)"), "undo": say("Back to what was read"),
                  "hint": say("$x^2$ is a formula, **bold**, *italic*, ## heading. A new line starts a new paragraph; empty removes it."),
                  "join": say("Join to the one before"), "above": say("Row above"), "below": say("Row below"), "norow": say("Take this row out"),
-                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
+                 "before": say("Column before"), "after": say("Column after"), "nocolumn": say("Take this column out"), "step": say("Undo the last row or column"), "out": say("left out"), "poor": say("poor photo"), "leave": say("Leave this page out"), "back": say("Take this page back in"),
                  "again": say("You made “{old}” into “{new}”. It stands in {count} more places:", old="{old}", new="{new}", count="{count}"),
                  "all": say("Correct all {count}", count="{count}"), "no": say("No, leave them"), "first": say("Finish the paragraph you are editing first."),
                  "lost": say("paper-exorcist is not running anymore. Start it again with --check.")}

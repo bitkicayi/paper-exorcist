@@ -292,6 +292,16 @@ TURKISH = {
         ".docx veya .tex içindeki renkli metni siyah yaz",
     "{count} photos stay out of the document, as chosen on the check page.":
         "{count} fotoğraf, kontrol sayfasında seçildiği gibi belgenin dışında kalıyor.",
+    "poor photo":
+        "fotoğraf kötü",
+    "The letters are small in this photo, so words may be missing. Take it again from closer up.":
+        "Bu fotoğrafta harfler küçük, eksik sözcük olabilir. Daha yakından yeniden çek.",
+    "This photo is small, so words may be missing. Messaging apps shrink photos; send the original as a file.":
+        "Bu fotoğraf küçük, eksik sözcük olabilir. Mesajlaşma uygulamaları fotoğrafı küçültür, aslını dosya olarak gönder.",
+    "This photo is blurry, so words may be missing. Take it again and hold still.":
+        "Bu fotoğraf bulanık, eksik sözcük olabilir. Telefonu sabit tutup yeniden çek.",
+    "Under the same name, {name}, the new photo takes the place of this one.":
+        "Yeni fotoğraf aynı adla, {name} olarak verilirse bunun yerine geçer.",
     "Put it back":
         "Geri koy",
     "Take it out":

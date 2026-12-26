@@ -59,9 +59,11 @@ def file_digest(path):
 
 def keep_page(index, path, label, args):
     """render_page for a book: what was read goes to the folder before anything else can
-    happen. Returns (the book's entry, messages, whether the photo looks poor)."""
+    happen. Returns (the book's entry, messages, what is poor about the photo)."""
     entry = photo_entry(path, label, file_digest(path), args)
     sheets, source_format, messages, doubtful = render_page(index, path, label, args)
+    if doubtful:
+        entry["poor"] = doubtful
     folder, name = Path(args.book) / "pages", entry["name"]
     kept, files = [], {f"{name}.json"}
 

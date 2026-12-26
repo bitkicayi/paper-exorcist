@@ -551,7 +551,7 @@ def solid_bullets(gray, height, words):
 
 
 def photo_quality(rgb, megapixels):
-    """Warnings for photos OCR will struggle with: tiny letters or blur."""
+    """Warnings for photos OCR will struggle with, tiny letters or blur: (kind, message)."""
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     ink = ink_mask(gray)
     height = letter_height(gray, ink)
@@ -561,20 +561,20 @@ def photo_quality(rgb, megapixels):
     warnings = []
     if height < SMALL_LETTER_PX:
         if megapixels < 2:
-            warnings.append(say("Warning: small text (letters about {height:.0f} px, photo {megapixels:.1f} MP): "
-                                "OCR will miss words. Messaging apps shrink photos; send the original as a file.",
-                                height=height, megapixels=megapixels))
+            warnings.append(("shrunk", say("Warning: small text (letters about {height:.0f} px, photo {megapixels:.1f} MP): "
+                                           "OCR will miss words. Messaging apps shrink photos; send the original as a file.",
+                                           height=height, megapixels=megapixels)))
         else:
-            warnings.append(say("Warning: small text (letters about {height:.0f} px): OCR will miss words. "
-                                "Get closer to the page.", height=height))
+            warnings.append(("small", say("Warning: small text (letters about {height:.0f} px): OCR will miss words. "
+                                          "Get closer to the page.", height=height)))
     # Judge blur at a common letter size, so big soft letters are not punished.
     factor = 20 / height
     size = (max(2, round(gray.shape[1] * factor)), max(2, round(gray.shape[0] * factor)))
     resized = cv2.resize(gray, size, interpolation=cv2.INTER_AREA if factor < 1 else cv2.INTER_CUBIC)
     near = cv2.resize(cv2.dilate(ink, np.ones((5, 5), np.uint8)), size, interpolation=cv2.INTER_NEAREST)
     if near.any() and cv2.Laplacian(resized, cv2.CV_64F)[near > 0].var() < BLURRY_SHARPNESS:
-        warnings.append(say("Warning: the photo looks blurry: OCR will miss words. "
-                            "Hold still and let the camera focus."))
+        warnings.append(("blurry", say("Warning: the photo looks blurry: OCR will miss words. "
+                                       "Hold still and let the camera focus.")))
     return warnings
 
 

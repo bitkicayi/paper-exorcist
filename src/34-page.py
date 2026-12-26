@@ -76,7 +76,7 @@ def process_page(index, path, label, args, messages):
     if rotate:
         rgb = np.ascontiguousarray(np.rot90(rgb, -(rotate // 90)))
     quality = photo_quality(rgb, original_w * original_h / 1e6)
-    messages.extend(quality)
+    messages.extend(message for _, message in quality)
     halves = [rgb]
     if args.split:
         gutter = find_gutter(rgb)
@@ -101,7 +101,7 @@ def process_page(index, path, label, args, messages):
         messages.append(say("Debug: {path}", path=save_debug(index, label, source, corners, note, images, args)))
     sizes = " + ".join(f"{image.width}x{image.height}" for image in images)
     messages.insert(0, f"{original_w}x{original_h} -> {sizes}; {status}")
-    return images, bool(quality)
+    return images, [kind for kind, _ in quality]
 
 
 def finish_page(rgb, args):

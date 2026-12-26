@@ -124,7 +124,7 @@ def finished_pages(pages, args, work):
             print(f"{prefix} {label}: {messages[0]}", file=sys.stderr)
             for message in messages[1:]:
                 print(f"    {message}", file=sys.stderr)
-            args.doubtful += suspicious
+            args.doubtful += bool(suspicious)
             yield place, outcome
 
 

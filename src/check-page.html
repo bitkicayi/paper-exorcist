@@ -34,6 +34,7 @@ mark{background:var(--doubt);color:inherit;border-radius:3px;padding:0 1px}mark.
 #offer{display:none;position:sticky;top:-18px;z-index:3;margin:-18px -10px 14px;padding:12px;background:var(--paper);border:1px solid var(--act);border-radius:0 0 8px 8px;font:14px system-ui,sans-serif}
 #offer ul{max-height:9em;overflow:auto;margin:8px 0;padding-left:18px;color:var(--quiet)}#offer button{margin-right:6px}#offer a{color:var(--act);cursor:pointer}
 #text.hidden #body{opacity:.35}
+#retake{border-left:3px solid var(--act);padding:4px 10px;margin:0 -10px 14px;color:var(--quiet);font:14px/1.45 system-ui,sans-serif}#retake:empty{display:none}
 .edit{margin:0 -10px 10px;padding:10px;border:1px solid var(--act);border-radius:8px;font:14px system-ui,sans-serif}
 textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans Mono",monospace;color:var(--ink);background:none;border:1px solid var(--line);border-radius:6px;padding:8px;resize:vertical;tab-size:5;white-space:pre-wrap;overflow-wrap:break-word}
 .edit .field{display:block;position:relative;margin:0;background:var(--desk);border-radius:6px}textarea{position:relative}.edit .marks{position:absolute;inset:0;display:block;margin:0;overflow:hidden;color:transparent;border-color:transparent}.marks mark{padding:0}
@@ -43,7 +44,7 @@ textarea,.marks{display:block;width:100%;font:15px/1.5 ui-monospace,"DejaVu Sans
 </style></head><body>
 <header><b>@title@</b><button id="back" aria-label="@back@">←</button><select id="pages" aria-label="@pages@"></select><button id="on" aria-label="@on@">→</button>
 <button id="next" class="main">@next@</button><span id="left"></span><button id="hide"></button><a class="button" href="docx" download>@download@</a></header>
-<main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="body"></div></div></main>
+<main><div id="photo"><div id="zoom"><button id="less" aria-label="@less@">−</button><button id="more" aria-label="@more@">+</button></div><div id="sheet"><img alt="@photo@"><div id="spot"></div></div></div><div id="text"><div id="offer"></div><div id="retake"></div><div id="body"></div></div></main>
 <div id="says" role="status"></div>
 <script id="words" type="application/json">@words@</script>
 <script nonce="@nonce@">
@@ -53,10 +54,10 @@ const fill=(s,v)=>s.replace(/\{(\w+)\}/g,(_,k)=>v[k]);
 function tell(s){$("says").textContent=s;$("says").style.display="block";clearTimeout(tell.t);tell.t=setTimeout(()=>$("says").style.display="none",6000)}
 async function ask(path,body){const r=await fetch(path,body&&{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).catch(()=>null);
  if(!r||!r.ok){tell(r?await r.text():W.lost);throw Error(path)}return r.json()}
-async function pages(){const r=await ask("pages");list=r.pages;const s=$("pages"),fresh=list.map((p,i)=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":""),i));
+async function pages(){const r=await ask("pages");list=r.pages;const s=$("pages"),fresh=list.map((p,i)=>new Option(p.title+(p.hidden?" · "+W.out:p.doubts?" · "+p.doubts:p.doubts===0?" ✓":"")+(p.poor&&!p.hidden?" · "+W.poor:""),i));
  s.replaceChildren(...fresh);s.value=at;const n=list.reduce((a,p)=>a+(p.hidden?0:p.doubts||0),0);suggest(r.offer);$("left").textContent=n?fill(W.left,{count:n}):W.none;
  if(list.some(p=>p.doubts===null))setTimeout(pages,1500)}
-function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
+function show(r){open=null;page.innerHTML=r.html;list[at].doubts=r.doubts;list[at].hidden=r.hidden;$("retake").textContent=r.retake;text.classList.toggle("hidden",r.hidden);$("hide").textContent=r.hidden?W.back:W.leave}
 function suggest(o){const b=$("offer");if(!o){b.style.display="none";b.dataset.key="";return}const key=JSON.stringify(o);if(b.dataset.key===key)return;b.dataset.key=key;b.style.display="block";
  const line=document.createElement("div"),ul=document.createElement("ul");line.textContent=fill(W.again,{old:o.old,new:o.new,count:o.places.length});
  for(const p of o.places.slice(0,60)){const li=document.createElement("li"),a=document.createElement("a");a.textContent=p.title;a.onclick=async()=>{if(p.sheet!=at)await go(p.sheet);const e=page.querySelector(`[data-place="${p.place}"]`);if(e){e.scrollIntoView({block:"center"});light(e,true)}};li.append(a," "+p.text);ul.append(li)}
