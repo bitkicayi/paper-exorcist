@@ -42,10 +42,9 @@ To update, run `git pull && make install`. To remove everything, including the f
 
 ### As a package
 
-On Ubuntu and Debian you can build a package instead. `apt` then installs everything the program needs, including the dictionaries:
+On Ubuntu and Debian you can install a package instead. Download the `.deb` file from the [releases page](https://github.com/bitkicayi/paper-exorcist/releases/latest), or build it yourself with `make deb`. `apt` then installs everything the program needs, including the dictionaries:
 
 ```bash
-make deb
 sudo apt install ./paper-exorcist_*_all.deb
 ```
 
