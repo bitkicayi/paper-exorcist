@@ -747,6 +747,35 @@ class PaperExorcistTest(unittest.TestCase):
             "No letter ——— since the postman ——— a duck.", "B) arrives / becomes")]
         self.assertEqual(places, sorted(places))
 
+    def test_question_numbers_are_read_in_the_margin_of_their_column(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        args = types.SimpleNamespace(tesseract=shutil.which("tesseract"), ocr_lang="eng", ocr_timeout=60)
+        page = Image.new("RGB", (1300, 1700), (225, 225, 220))
+        draw = ImageDraw.Draw(page)
+        font = ImageFont.truetype(FONT, 26)
+        words, options = [], []
+        for number in range(4):
+            left, top = 150 + 610 * (number // 2), 150 + 720 * (number % 2)
+            draw.text((left - 60, top), f"{number + 6}.", font=font, fill=(190, 90, 130))  # pale, and in color
+            for row, letter in enumerate("ABC"):
+                y = top + 46 * (row + 2)
+                draw.text((left, y), f"{letter})", font=font, fill="black")
+                options.append((f"{letter})", left / 1300, y / 1700, 0.02, 0.014, ("1", str(number), "1", str(row))))
+        # Print from the back of the sheet beside a number is none.
+        draw.text((90, 500), "3.", font=font, fill=(205, 205, 200))
+        # One was read as another number, one with a comma, and two are missing. '20th' stands on the page before this one.
+        words = [("4.", 90 / 1300, 155 / 1700, 0.024, 0.012, ("1", "9", "1", "1")), ("7,", 90 / 1300, 875 / 1700, 0.024, 0.012, ("1", "9", "1", "2")),
+                 ("20th", 5 / 1300, 155 / 1700, 0.02, 0.012, ("1", "8", "1", "1")), *options]
+        read = engine["question_numbers"](words, np.asarray(page), (0.05, 0.95, 0.5, 0.0), 19, args, 150)
+        self.assertEqual([word for word in read if word[0][0].isupper()], options)
+        numbers = sorted((word for word in read if not word[0][0].isupper()), key=lambda word: (word[1] > 0.5, word[2]))
+        self.assertEqual([word[0] for word in numbers], ["6.", "7.", "8.", "9."])
+        self.assertEqual(numbers[0][5], ("1", "9", "1", "1"))
+        # Without answers to show where the margin is, nothing changes.
+        self.assertEqual(engine["question_numbers"](words[:5], np.asarray(page), (0.05, 0.95, 0.5, 0.0), 19, args, 150), words[:5])
+
     def test_letters_below_each_other_are_no_rule_between_columns(self):
         engine = {"__name__": "engine"}
         exec(compile(engine_source(), "engine", "exec"), engine)
@@ -1116,6 +1145,15 @@ class PaperExorcistTest(unittest.TestCase):
         # Page numbers of a contents page end before the rim, and stay.
         numbers = [(str(i), 0.92, 0.1 + 0.05 * i, 0.03, 0.02, (str(i),)) for i in range(8)]
         self.assertEqual(engine["without_neighbors"](page + numbers), page + numbers)
+        # The numbers of a list in the margin go with their page, not with the one before it.
+        hanging = [(f"{i + 1}.", 0.06, 0.1 + 0.15 * i, 0.02, 0.02, ("8", str(i))) for i in range(3)]
+        before = [(f"cut{i}", 0.0, 0.12 + 0.07 * i, 0.03, 0.02, ("9", str(i))) for i in range(5)]
+        lines = [(f"line{i}", 0.1, 0.1 + 0.05 * i, 0.73, 0.02, (str(i),)) for i in range(8)]
+        self.assertEqual(engine["without_neighbors"](lines + hanging + before), lines + hanging)
+        # On the right they are those of the next page.
+        following = [(f"{i + 1}.", 0.88, 0.1 + 0.15 * i, 0.02, 0.02, ("8", str(i))) for i in range(3)]
+        after = [(f"cut{i}", 0.95, 0.12 + 0.07 * i, 0.05, 0.02, ("9", str(i))) for i in range(5)]
+        self.assertEqual(engine["without_neighbors"](lines + following + after), lines)
 
     def test_a_hand_is_not_the_page_but_a_colored_light_is(self):
         engine = {"__name__": "engine"}

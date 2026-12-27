@@ -39,7 +39,7 @@ Most of these problems have been fixed since. The table shows the same pages wit
 
 All six books were read again from the original photos on 27 December 2026, after the work on book 6. Books 1, 3 and 4 gave the same words on the measured pages as before it, and books 2 and 5 two more each, because words that had run together were parted.
 
-Of the 20 questions on the measured pages of book 6, 19 are now completely right, with all their answers, and all 35 blanks are there. The other eight pages were not typed out, only looked through. Their questions and answers came out in the right order, with all blanks and slashes, but some answers contain a misread word. Of the 60 question numbers in the whole book, four were lost and one is wrong.
+Of the 20 questions on the measured pages of book 6, 19 are now completely right, with all their answers, and all 35 blanks are there. The other eight pages were not typed out, only looked through. Their questions and answers came out in the right order, with all blanks and slashes, but some answers contain a misread word. All 60 question numbers in the whole book are right. At first four of them were lost and one was wrong; this was corrected with these same pages in view, so another book may do worse.
 
 The 39 numbered footnotes of book 5 are all linked to the right place in the text.
 

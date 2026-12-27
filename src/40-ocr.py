@@ -44,10 +44,12 @@ def prepare_tools(args):
     pdfmetrics.registerFont(TTFont(args.ocr_font, str(font_path)))
 
 
-def run_tesseract(path, args, psm, dpi, language=None):
-    """The words Tesseract reads: (text, left, top, width, height, line, confidence)."""
+def run_tesseract(path, args, psm, dpi, language=None, only=None):
+    """The words Tesseract reads: (text, left, top, width, height, line, confidence).
+    `only` are the characters it may choose from."""
     command = [args.tesseract, str(path), "stdout", "-l", language or args.ocr_lang, "--psm", str(psm),
-               "--dpi", str(max(70, min(2400, round(dpi)))), "-c", "tessedit_create_tsv=1"]
+               "--dpi", str(max(70, min(2400, round(dpi)))), "-c", "tessedit_create_tsv=1",
+               *(["-c", f"tessedit_char_whitelist={only}"] if only else [])]
     try:
         result = subprocess.run(command, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=args.ocr_timeout)
@@ -89,7 +91,7 @@ def turkish_signs(text):
     return re.sub(r"^(\W*?)[Il|](?=-[a-zçğıöşü]{3})", r"\g<1>1", text)
 
 
-def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
+def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None, only=None):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
     tallest = max(y1 - y0 for _, y0, _, y1 in patches)
@@ -100,7 +102,7 @@ def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, langua
     path = Path(directory) / "pieces.pnm"
     sheet = cv2.resize(sheet, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
     Image.fromarray(sheet).save(path, format="PPM")
-    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language):
+    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language, only):
         x, y, width, height = (side / zoom for side in box)
         i = int((y + height / 2 - margin + 0.5 * letter) // step)
         if 0 <= i < len(patches):
@@ -435,6 +437,12 @@ def without_neighbors(words):
         for number, (start, end, _) in enumerate(spans):
             if start > max(0.75, reach + 0.012) and reach > 0.5:
                 rest = spans[number:]
+                # The numbers of a list hang in the left margin and belong to the page: '1.', '2.', '3.'.
+                # At the right rim they belong to the text of the next page.
+                ends = [end for _, end, i in rest if re.fullmatch(r"\(?\d{1,3}[.,:;)]", words[i][0])]
+                beyond = [span for span in rest if span[0] > max(ends, default=0)]
+                if mirrored and len(ends) >= 2 and len(rest) - len(beyond) == len(ends) and beyond and beyond[0][0] > max(ends) + 0.012:
+                    rest = beyond
                 rows = {}
                 for _, right, i in rest:
                     place = next((other for other in rows if abs(other - words[i][2]) < 0.008), words[i][2])

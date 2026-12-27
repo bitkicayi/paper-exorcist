@@ -2043,10 +2043,12 @@ def prepare_tools(args):
     pdfmetrics.registerFont(TTFont(args.ocr_font, str(font_path)))
 
 
-def run_tesseract(path, args, psm, dpi, language=None):
-    """The words Tesseract reads: (text, left, top, width, height, line, confidence)."""
+def run_tesseract(path, args, psm, dpi, language=None, only=None):
+    """The words Tesseract reads: (text, left, top, width, height, line, confidence).
+    `only` are the characters it may choose from."""
     command = [args.tesseract, str(path), "stdout", "-l", language or args.ocr_lang, "--psm", str(psm),
-               "--dpi", str(max(70, min(2400, round(dpi)))), "-c", "tessedit_create_tsv=1"]
+               "--dpi", str(max(70, min(2400, round(dpi)))), "-c", "tessedit_create_tsv=1",
+               *(["-c", f"tessedit_char_whitelist={only}"] if only else [])]
     try:
         result = subprocess.run(command, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace", timeout=args.ocr_timeout)
@@ -2088,7 +2090,7 @@ def turkish_signs(text):
     return re.sub(r"^(\W*?)[Il|](?=-[a-zçğıöşü]{3})", r"\g<1>1", text)
 
 
-def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None):
+def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, language=None, only=None):
     """Read pieces of the page as (piece, text, left, top, width, height, confidence)."""
     # All of them on one sheet, a line each, so that Tesseract starts only once.
     tallest = max(y1 - y0 for _, y0, _, y1 in patches)
@@ -2099,7 +2101,7 @@ def read_patches(patches, pixels, letter, args, dpi, directory, zoom=1.5, langua
     path = Path(directory) / "pieces.pnm"
     sheet = cv2.resize(sheet, None, fx=zoom, fy=zoom, interpolation=cv2.INTER_CUBIC)
     Image.fromarray(sheet).save(path, format="PPM")
-    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language):
+    for text, *box, _, confidence in run_tesseract(path, args, 6, zoom * dpi, language, only):
         x, y, width, height = (side / zoom for side in box)
         i = int((y + height / 2 - margin + 0.5 * letter) // step)
         if 0 <= i < len(patches):
@@ -2434,6 +2436,12 @@ def without_neighbors(words):
         for number, (start, end, _) in enumerate(spans):
             if start > max(0.75, reach + 0.012) and reach > 0.5:
                 rest = spans[number:]
+                # The numbers of a list hang in the left margin and belong to the page: '1.', '2.', '3.'.
+                # At the right rim they belong to the text of the next page.
+                ends = [end for _, end, i in rest if re.fullmatch(r"\(?\d{1,3}[.,:;)]", words[i][0])]
+                beyond = [span for span in rest if span[0] > max(ends, default=0)]
+                if mirrored and len(ends) >= 2 and len(rest) - len(beyond) == len(ends) and beyond and beyond[0][0] > max(ends) + 0.012:
+                    rest = beyond
                 rows = {}
                 for _, right, i in rest:
                     place = next((other for other in rows if abs(other - words[i][2]) < 0.008), words[i][2])
@@ -4544,6 +4552,92 @@ def read_columns(path, args, psm, dpi, language, rule):
             yield text, x + left, max(0, y + first - 20), width, height, (line[0], f"{part}|{line[1]}", *line[2:]), sure
 
 
+def question_numbers(words, rgb, rule, letter, args, dpi):
+    """The words with the numbers of the questions, which hang in the margin of a column, read
+    once more by themselves. Often they are printed in a pale color with the back of the sheet
+    shining through beside them, and go missing or become other numbers. The answers, A) to E),
+    tell where the margin is. `letter` is the letter height in pixels."""
+    rows, columns = rgb.shape[:2]
+    # A colored number is darkest in one of the three colors.
+    dark = rgb.min(axis=2)
+    spots, patches = [], []
+    for part in (1, 2):
+        def is_here(word):
+            middle = word[2] + word[4] / 2
+            return rule[0] < middle < rule[1] and (word[1] + word[3] / 2 < column_edge(rule, middle)) == (part == 1)
+        here = [word for word in words if is_here(word)]
+        answers = [(word[2] * rows, word[1] * columns) for word in here if re.fullmatch(r"[A-E]\)", word[0])]
+        if len(answers) < 4:
+            continue
+        # The margin leans a little when the page does.
+        down, left = np.array(answers).T
+        close = np.abs(left - np.median(left)) < 3 * letter
+        slope, start = np.polyfit(down[close], left[close], 1) if close.sum() > 3 and np.ptp(down[close]) > 0.2 * rows else (0, np.median(left))
+        # One group of digits per place, darker by far than the back of the sheet.
+        reach = round(5.5 * letter)
+        top, bottom = max(0, int(rule[0] * rows)), min(rows, math.ceil(rule[1] * rows))
+        edges = np.rint(start + slope * np.arange(top, bottom)).astype(int)
+        places = (edges[:, None] + np.arange(-reach, -round(0.3 * letter))).clip(0, columns - 1)
+        band = dark[np.arange(top, bottom)[:, None], places]
+        paper = cv2.blur(cv2.morphologyEx(cv2.medianBlur(band, 5), cv2.MORPH_CLOSE, np.ones((round(2.5 * letter),) * 2, np.uint8)), (round(letter),) * 2)
+        ink = (band < 0.72 * paper).astype(np.uint8)
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+        x, y, wide, tall, area = stats.T
+        digits = (tall > 0.8 * letter) & (tall < 2 * letter) & (wide < 1.6 * letter) & (wide > 0.15 * letter) & (x > 0) & (area > 0.15 * wide * tall)
+        digits[0] = False
+        groups = cv2.connectedComponentsWithStats(cv2.dilate(digits[labels].astype(np.uint8), np.ones((1, round(0.7 * letter) | 1), np.uint8)), 8)[2][1:]
+        for gx, gy, gw, gh, _ in groups.tolist():
+            marks = [number for number in np.flatnonzero(digits) if gx <= x[number] + wide[number] / 2 <= gx + gw and gy <= y[number] + tall[number] / 2 <= gy + gh]
+            if not 1 <= len(marks) <= 3 or gh > 2 * letter:
+                continue
+            x0, x1 = min(x[marks]), max(x[marks] + wide[marks])
+            # The dot behind it: without one it is no number of a question.
+            dots = (x >= x1 - 0.1 * letter) & (x < x1 + 0.7 * letter) & (wide < 0.55 * letter) & (tall < 0.7 * letter) & (tall > 0.1 * letter) & (
+                np.abs(y + tall / 2 - gy - gh) < 0.4 * letter)
+            dots[0] = False
+            if not dots.any():
+                continue
+            shift = int(places[min(gy + gh // 2, len(places) - 1), 0])
+            clean = np.where(cv2.dilate(np.isin(labels, marks).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0, band, 255)
+            box = clean[max(0, gy - 3):gy + gh + 3, max(0, x0 - 3):x1 + 3].astype(np.float32)
+            box = np.clip((box - box.min()) * 255 / max(1, 0.8 * np.median(paper[gy:gy + gh, x0:x1]) - box.min()), 0, 255).astype(np.uint8)
+            end = max((x + wide)[dots])
+            spots.append((part, (shift + x0) / columns, (top + gy) / rows, (end - x0) / columns, gh / rows))
+            patches.append(box)
+    if not patches:
+        return words
+    # On one sheet, a line each.
+    tallest, widest = (max(box.shape[side] for box in patches) for side in (0, 1))
+    sheet = np.full((tallest * len(patches), widest), 255, np.uint8)
+    for number, box in enumerate(patches):
+        sheet[number * tallest:number * tallest + box.shape[0], :box.shape[1]] = box
+    found = {}
+    with tempfile.TemporaryDirectory(prefix="paper-exorcist-ocr-") as directory:
+        boxes = [(0, number * tallest, box.shape[1], number * tallest + box.shape[0]) for number, box in enumerate(patches)]
+        for number, text, *_, sure in read_patches(boxes, sheet, letter, args, dpi, directory, 2 * OCR_LETTER_PX / letter, only="0123456789"):
+            found.setdefault(number, []).append((text, sure))
+    result = list(words)
+    signs = "".join(word[0][-1] for word in words if re.fullmatch(r"\d{1,3}[.)]", word[0]))
+    sign = ")" if signs.count(")") > signs.count(".") else "."
+    for number, (part, x, y, width, height) in enumerate(spots):
+        read = found.get(number, ())
+        if len(read) != 1 or read[0][1] < 80:
+            continue
+        there = [word for word in result if min(word[1] + word[3], x + width) - max(word[1], x) > 0.3 * min(word[3], width)
+                 and abs(word[2] + word[4] / 2 - y - height / 2) < 0.6 * max(height, word[4])]
+        # Run together with the word behind it, it stays as it was read.
+        if any(re.search(r"\w{3}|[^\W\d_]{2}", word[0]) for word in there):
+            continue
+        line = there[0][5] if there else (OVERLOOKED, f"number{number}", "0", "0")
+        place = next(i for i, word in enumerate(result) if word is there[0]) if there else len(result)
+        result = [word for word in result if not any(word is other for other in there)]
+        result.insert(place, (read[0][0] + sign, x, y, width, height, line))
+        # Left of the first column's numbers is only the page before this one.
+        if part == 1:
+            result = [word for word in result if not (word[1] + word[3] < x - 1.5 * letter / columns and abs(word[2] + word[4] / 2 - y - height / 2) < 1.5 * height)]
+    return result
+
+
 def column_paragraphs(words, size, formulas, figures, tables, styles):
     """page_paragraphs for a page in columns: each with margins of its own, one after the other."""
     spots = {}
@@ -4701,6 +4795,8 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=(), rule=None
     if len(real) < 4 or spellers(args.ocr_lang) and len(known) < 0.5 * len(real):
         words = [word for word in words if word not in beside]
     words = without_neighbors(words)
+    if rule and height:
+        words = question_numbers(words, np.asarray(image.convert("RGB")), rule, height, args, effective_dpi)
     if rule:
         words = in_columns(words, rule)
     # Read without a doubt elsewhere on the page, a word is a word.

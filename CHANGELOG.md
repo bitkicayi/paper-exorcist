@@ -8,6 +8,7 @@ the rectangle's medical history.
   - two columns with a rule between them are read one after the other. the address printed along the rule stays out of it.
   - blanks to fill in stay blanks: `the planet ——— 58% of its species`. one broken in two by the end of a line is one again.
   - `has lost / loses` keeps its slash, which used to be an `f`, a dotless `ı` or a formula.
+  - the numbers of the questions are read once more by themselves. they hang in the margin, printed in pale red, and used to vanish together with the page next door, or turn from `1.` into `4.`. all sixty are there now.
 - words that ran together are parted where the photo shows a gap and a dictionary knows the pieces: `hadfound` is `had found`, `yaşaralığına` is `yaş aralığına`. `foodborne` stays one word.
 - a colored strip down the side of a page, or print shining through, is not a figure.
 

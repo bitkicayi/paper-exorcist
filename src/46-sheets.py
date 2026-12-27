@@ -125,6 +125,8 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=(), rule=None
     if len(real) < 4 or spellers(args.ocr_lang) and len(known) < 0.5 * len(real):
         words = [word for word in words if word not in beside]
     words = without_neighbors(words)
+    if rule and height:
+        words = question_numbers(words, np.asarray(image.convert("RGB")), rule, height, args, effective_dpi)
     if rule:
         words = in_columns(words, rule)
     # Read without a doubt elsewhere on the page, a word is a word.

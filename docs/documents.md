@@ -63,6 +63,8 @@ If a solid or dashed line separates two columns of text, the left column is read
 
 Blanks to fill in are kept as `———`, and so are the slashes in answers such as "has lost / loses". Both are found by their shape, and only on pages that have at least three of them.
 
+The numbers of the questions are read a second time by themselves, because they are often printed in a pale color. The program finds them to the left of the answers `A)` to `E)`, so this works only on pages with such answers in two columns.
+
 ## Tables
 
 Tables with ruled lines become Word tables with the same columns, borders, merged cells and alignment. Every cell is read a second time by itself, which makes numbers more reliable. Zeros and ones in truth tables are recognized by their shape. Check the numbers anyway, because a wrong digit is hard to notice.
