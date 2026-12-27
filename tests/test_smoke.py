@@ -27,7 +27,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import (FONT, make_curved_photo, make_document_photo, make_figure_page, make_lit_desk_photo,  # noqa: E402
+from synthetic import (FONT, make_curved_photo, make_document_photo, make_exam_page, make_figure_page, make_lit_desk_photo,  # noqa: E402
                        make_colored_photo, make_logic_page, make_open_table_page, make_shaded_page,
                        make_overflowing_photo, make_page, make_photo, make_spread_photo, make_styled_page,
                        make_table_page)
@@ -730,6 +730,54 @@ class PaperExorcistTest(unittest.TestCase):
         # Contents keep their dots and tabs.
         entry = next(p for p in document.iter(f"{WORD}p") if "badgers" in "".join(p.itertext()))
         self.assertEqual([tab.get(f"{WORD}leader") for tab in entry.iter(f"{WORD}tab") if tab.get(f"{WORD}val") == "right"], ["dot"])
+
+    def test_exam_questions_are_read_column_by_column_with_their_blanks(self):
+        page = make_exam_page(self.work / "exam.png")
+        output = self.work / "exam.md"
+        result = self.run_script("--no-auto-crop", "--ocr-lang", "eng", "-o", output, page)
+        self.assertIn("İki sütun, sırayla okundu", result.stderr)
+        self.assertIn("Doldurulacak boşluk: 8", result.stderr)
+        text = re.sub(r"\s+", " ", output.read_text(encoding="utf-8").replace("\\", ""))
+        self.assertNotIn("|", text)
+        # The left column to its end, then the right one.
+        places = [text.index(sentence) for sentence in (
+            "The badger ——— its hat in the river, and nobody ——— to look for it.", "A) has lost / wanted", "B) loses / was wanting",
+            "Every heron ——— for the ferry that ——— an hour ago.", "A) waits / left",
+            "The ghost ——— the piano while we ——— our soup.", "A) played / were eating",
+            "No letter ——— since the postman ——— a duck.", "B) arrives / becomes")]
+        self.assertEqual(places, sorted(places))
+
+    def test_letters_below_each_other_are_no_rule_between_columns(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        for text in ("the haunted rectangle signs a lease and leaves", "a small ghost will still fall ill in the hall", "Iliad Iliad Iliad Iliad Iliad Iliad Iliad"):
+            for pitch in (40, 46, 54):
+                page = Image.new("RGB", (1100, 1500), "white")
+                pen, font = ImageDraw.Draw(page), ImageFont.truetype(FONT, 32)
+                for y in range(100, 1400, pitch):
+                    pen.text((130, y), text, font=font, fill="black")
+                self.assertIsNone(engine["column_rule"](engine["reading_view"](np.asarray(page))), (text, pitch))
+        page = np.asarray(Image.open(make_exam_page(self.work / "exam.png")))
+        self.assertAlmostEqual(engine["column_rule"](engine["reading_view"](page))[2], 0.5, delta=0.01)
+
+    def test_glued_words_are_parted_where_the_photo_shows_a_gap(self):
+        engine = {"__name__": "engine"}
+        exec(compile(engine_source(), "engine", "exec"), engine)
+        engine["load_dependencies"]()
+        if "eng" not in engine["spellers"]("eng"):
+            self.skipTest("no dictionary")
+        image = Image.new("L", (900, 320), 255)
+        pen = ImageDraw.Draw(image)
+        font = ImageFont.truetype(FONT, 40)
+        found = []
+        for row, (printed, read) in enumerate((("had found", "hadfound"), ("foodborne", "foodborne"), ("Domitia", "Domitia"), ("into", "into"), ("onland", "onland"))):
+            pen.text((20, 10 + 60 * row), printed, font=font, fill=0)
+            left, top, right, bottom = pen.textbbox((20, 10 + 60 * row), printed, font=font)
+            found.append((read, left / 900, top / 320, (right - left) / 900, (bottom - top) / 320, ("1", "1", "1", str(row))))
+        words = engine["run_together"](found, np.asarray(image), "eng")
+        self.assertEqual([word[0] for word in words], ["had", "found", "foodborne", "Domitia", "into", "onland"])
+        self.assertLess(words[0][1] + words[0][3], words[1][1])
 
     def test_truth_tables_are_tables_and_karnaugh_maps_pictures(self):
         output = self.work / "logic.docx"

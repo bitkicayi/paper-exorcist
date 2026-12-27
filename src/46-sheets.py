@@ -1,6 +1,7 @@
-def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
+def recognize_words(image, args, effective_dpi, formulas=(), notes=(), rule=None, gaps=()):
     """The words on the page, with a mark for each formula, and which of them are in doubt.
-    Adds to the list of `formulas`. `notes` are the signs of page_notes."""
+    Adds to the list of `formulas`. `notes` are the signs of page_notes,
+    `rule` is what parts the page into columns, `gaps` are the blanks and slashes of gap_signs."""
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
     # photos of a table of contents the big dot leaders broke its lines into
@@ -57,7 +58,7 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
         with image.convert("L") as gray:
             photo = np.asarray(gray if size == gray.size else gray.resize(size, getattr(Image, "Resampling", Image).BILINEAR))
         words, doubted, trust = [], [], []
-        for text, left, top, width, tall, line, sure in run_tesseract(path, args, args.ocr_psm, effective_dpi * scale):
+        for text, left, top, width, tall, line, sure in read_columns(path, args, args.ocr_psm, effective_dpi * scale, None, rule):
             right, bottom = min(size[0], left + width), min(size[1], top + tall)
             if right <= left or bottom <= top:
                 continue
@@ -88,7 +89,7 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
             words, doubted = [word[:6] for word in read if word[6] >= 0], [word[:6] for word in read if word[6] < 0]
             trust = [word[6] for word in read if word[6] >= 0]
             doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
-            words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
+            words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale, rule)
             words = lone_signs(words, (letters / size[0], letters / size[1]), np.asarray(image.convert("L")))
             words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
@@ -99,8 +100,11 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
         words = square_brackets(words, np.asarray(image.convert("L")))
     if "tur" in args.ocr_lang.split("+"):
         words = name_endings(words)
+    words = run_together(words, np.asarray(image.convert("L")), args.ocr_lang)
     if notes and letters:
         words = with_notes(words, notes, (letters / size[0], letters / size[1]))
+    if gaps and letters:
+        words = with_gap_signs(words, *gaps, (letters / size[0], letters / size[1]), rule)
     if args.formulas and args.docx:
         # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
         boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
@@ -121,6 +125,8 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
     if len(real) < 4 or spellers(args.ocr_lang) and len(known) < 0.5 * len(real):
         words = [word for word in words if word not in beside]
     words = without_neighbors(words)
+    if rule:
+        words = in_columns(words, rule)
     # Read without a doubt elsewhere on the page, a word is a word.
     clear = {word[0].strip(".,;:()“”").lower() for word in words if word[1:3] not in doubts}
     doubts -= {word[1:3] for word in words if len(word[0]) > 1 and word[0].strip(".,;:()“”").lower() in clear}
@@ -199,11 +205,30 @@ def render_page(index, path, label, args):
                                       for looks in (colors, sheets))
                     if any(codes):
                         messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
+                rules = [column_rule(view) if view else None for rgb in colors for view in [reading_view(rgb)]]
+                for number, rule in enumerate(rules):
+                    if rule:
+                        for looks in (colors, sheets):
+                            looks[number] = without_column_rule(looks[number], rule, letter_height(cv2.cvtColor(photos[number], cv2.COLOR_RGB2GRAY)))
+                        messages.append(say("Two columns, read one after the other"))
+                gaps = [()] * len(images)
+                for number, rgb in enumerate(colors):
+                    blanks, slashes, marks = gap_signs(rgb, rules[number])
+                    if marks:
+                        size = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+                        gaps[number] = blanks, slashes
+                        colors[number], sheets[number] = (without_boxes_of_ink(look, marks, size) for look in (rgb, sheets[number]))
+                    if blanks:
+                        messages.append(say("Blanks to fill in: {count}", count=len(blanks)))
                 notes = [page_notes(rgb, args) for rgb in colors]
                 if args.formulas:
                     formulas = [without_notes(page_formulas(rgb, args), found) for rgb, found in zip(colors, notes)]
+                    # Whatever is read where a blank was is the back of the sheet.
+                    formulas = [[formula for formula in found if not any(share_within(box, formula[0]) > 0.3 for box, _ in blanks)]
+                                for found, (blanks, *_) in zip(formulas, [found or ((),) for found in gaps])]
+                    formulas = [[] if all(is_piece_of_word(latex) for _, _, latex, _ in found) else found for found in formulas]
                 words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], *found)
-                                      for image, photo, rgb, layout, *found in zip(images, photos, colors, layouts, formulas, notes))))
+                                      for image, photo, rgb, layout, *found in zip(images, photos, colors, layouts, formulas, notes, rules, gaps))))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
@@ -219,7 +244,9 @@ def render_page(index, path, label, args):
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
                                                   lambda number, early=early: "b" in early()[number], *sketches) if view else ())
-                    tables = [[table for table in found if share_painted(table["box"], there) < 0.4] for found, there in zip(tables, beyond)]
+                    tables = [[table for table in found if share_painted(table["box"], there) < 0.4 and not (
+                        rule and rule[0] < (table["box"][1] + table["box"][3]) / 2 < rule[1] and table["box"][0] < column_edge(rule, table["box"][1]) < table["box"][2])]
+                              for found, there, rule in zip(tables, beyond, rules)]
                     titled = [[] for _ in images]
                     if args.figures:
                         for number, (view, found, equations, code) in enumerate(zip(views, words, formulas, codes)):

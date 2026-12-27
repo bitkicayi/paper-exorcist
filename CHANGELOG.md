@@ -2,6 +2,15 @@
 
 the rectangle's medical history.
 
+## not released yet
+
+- a sixth stranger: an english exam book, two columns, with the back of the sheet shining through. first date: 81.6% of the words and not one of twenty questions whole, because it was read straight across both columns.
+  - two columns with a rule between them are read one after the other. the address printed along the rule stays out of it.
+  - blanks to fill in stay blanks: `the planet ——— 58% of its species`. one broken in two by the end of a line is one again.
+  - `has lost / loses` keeps its slash, which used to be an `f`, a dotless `ı` or a formula.
+- words that ran together are parted where the photo shows a gap and a dictionary knows the pieces: `hadfound` is `had found`, `yaşaralığına` is `yaş aralığına`. `foodborne` stays one word.
+- a colored strip down the side of a page, or print shining through, is not a figure.
+
 ## 1.10.0
 
 - on the check page a word stays yellow until it is corrected or somebody says that it is right. until now, correcting one word took the yellow off the whole paragraph. the text field shows it too. paragraphs corrected with 1.9.0 may turn yellow in places again: those are the places nobody was told about.

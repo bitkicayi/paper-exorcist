@@ -154,6 +154,80 @@ def name_endings(words):
     return result
 
 
+# The words of one or two letters that may be glued to a neighbor.
+SHORT_WORDS = {"eng": set("a i am an as at be by do go he if in is it me my no of on or so to up us we".split()),
+               "tur": set("o ve de da bu şu ki ne mi mı mu mü ya iç üç en az on iki".split())}
+
+
+# The commonest little words.
+SMALL_WORDS = {"eng": SHORT_WORDS["eng"] | set("the and for was has had his her its are not but".split()), "tur": SHORT_WORDS["tur"] | set("bir ile için".split())}
+
+
+def run_together(words, gray, ocr_lang):
+    """'hadfound' is 'had found': no word itself, but two or more, and the photo shows its
+    widest gaps where they meet. Tight print makes Tesseract overlook the spaces."""
+    dictionaries = spellers(ocr_lang)
+    rows, columns = gray.shape
+
+    @functools.lru_cache(None)
+    def parts(text, language):
+        """The fewest known words that make up the text."""
+        if len(text) > 2 and dictionaries[language].knows(text) or text.lower() in SHORT_WORDS.get(language, ()):
+            return (text,)
+        best = None
+        for place in range(1, len(text)):
+            front = text[:place]
+            if len(front) > 2 and dictionaries[language].knows(front) or front.lower() in SHORT_WORDS.get(language, ()):
+                rest = parts(text[place:], language)
+                if rest and (best is None or len(rest) + 1 < len(best)):
+                    best = (front, *rest)
+        return best
+
+    result = []
+    for word in words:
+        text, x, y, width, height, line = word
+        core = re.fullmatch(r"([^\W\d_]{5,40})([.,;:?!]?)", text)
+        if not core or any(speller.knows(core[1]) for speller in dictionaries.values()):
+            result.append(word)
+            continue
+        part = gray[max(0, int(y * rows)):math.ceil((y + height) * rows), max(0, int(x * columns)):math.ceil((x + width) * columns)]
+        used = np.flatnonzero((part < 0.6 * np.percentile(part, 90)).sum(axis=0) > 0) if part.size else []
+        if len(used) < 2:
+            result.append(word)
+            continue
+        steps = np.diff(used)
+        places = np.flatnonzero(steps > 1)
+        gaps = sorted(((int(steps[i]), (used[i] + used[i + 1]) / 2, used[i], used[i + 1]) for i in places), reverse=True)
+        for language in dictionaries:
+            found = parts(core[1], language)
+            if not found or len(found) > 6 or len(gaps) < len(found):
+                continue
+            # Names and endings fall apart into crumbs as well: 'His to ria', 'kernel i'.
+            if len(found[-1]) == 1 or max(map(len, found)) < 4 and not all(piece.lower() in SMALL_WORDS.get(language, ()) for piece in found):
+                continue
+            # The gaps between words are the widest ones, clearly wider than the next.
+            wide, rest = sorted(gaps[:len(found) - 1], key=lambda gap: gap[1]), gaps[len(found) - 1]
+            # 'foodborne' may be one word after all; 'andwhite' may not.
+            small = any(piece.lower() in SMALL_WORDS.get(language, ()) for piece in found)
+            if wide and min(gap[0] for gap in wide) < max((1.25 if small else 1.7) * rest[0], 0.2 * height * rows):
+                continue
+            centers = letter_centers(core[1], used[0], used[-1] - used[0])
+            ends = list(itertools.accumulate(map(len, found)))[:-1]
+            if any(not centers[end - 1] - 0.02 * height * rows < gap[1] < centers[end] + 0.02 * height * rows and abs(
+                    gap[1] - (centers[end - 1] + centers[end]) / 2) > 0.45 * height * rows for end, gap in zip(ends, wide)):
+                continue
+            edges = [used[0], *(side for gap in wide for side in gap[2:]), used[-1]]
+            for number, piece in enumerate(found):
+                start, stop = edges[2 * number], edges[2 * number + 1]
+                last = number + 1 == len(found)
+                result.append((piece + core[2] * last, x + start / columns if number else x, y,
+                               (x + width if last else x + (stop + 1) / columns) - (x + start / columns if number else x), height, line))
+            break
+        else:
+            result.append(word)
+    return result
+
+
 def overlooked_words(pixels, letter, words, args, dpi, directory):
     """Read what Tesseract skipped. In a table of contents it drops whole columns of
     page numbers and lone chapter digits that it reads well when shown by themselves."""
@@ -280,7 +354,7 @@ def letter_shapes(text):
     return text.replace("’", "'").replace("ii", "u").translate(LOOKALIKE_LETTERS).lower()
 
 
-def turkish_words(path, words, sure, doubts, args, dpi):
+def turkish_words(path, words, sure, doubts, args, dpi, rule=None):
     """Given two languages, Tesseract reads some Turkish words as English and drops their
     accents: 'cokca kullanilir'. A page in Turkish is read once more in Turkish only, and
     the two readings settle it word by word. `sure` holds the confidence of each word; those
@@ -295,7 +369,7 @@ def turkish_words(path, words, sure, doubts, args, dpi):
     with Image.open(path) as image:
         columns, rows = image.size
     again = [(text, left / columns, top / rows, width / columns, height / rows, confidence)
-             for text, left, top, width, height, _, confidence in run_tesseract(path, args, args.ocr_psm, dpi, "tur")]
+             for text, left, top, width, height, _, confidence in read_columns(path, args, args.ocr_psm, dpi, "tur", rule)]
     result, icons = [], []
     for word, trust in zip(words, sure):
         old, left, top, width, height, line = word

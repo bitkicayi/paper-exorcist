@@ -278,6 +278,8 @@ def ones_not_ells(readings):
 
 def is_piece_of_word(latex):
     """Upright, bold or accented letters without anything to calculate, or a row of dots."""
+    # '3. At' in bold, and the o of 'of' and a bold E, which are no Greek letters.
+    latex = re.sub(r"^\d+ ?\.(?=.*[A-Za-z]{2})|~|\\omicron\b|\\(?=bf )", "", re.sub(r"\\mathbf \{ \\epsilon \}", r"\\mathbf { E }", latex))
     tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
     return any(token.startswith("\\") for token in tokens) and all(
         re.fullmatch(r"\\(?:math(?:rm|it|bf|tt|sf)|text[a-z]*|breve|i|c|cdots|ldots)|[A-Za-z.,^-]", token) for token in tokens)
@@ -294,6 +296,9 @@ def keep_formulas(rgb, found, languages=""):
         # A drawing full of circles.
         if len(re.findall(r"\\(?:textcircled|boxed)\b", latex)) >= 3:
             continue
+        # The letters of the answers: 'D)' above 'E)'.
+        if re.fullmatch(r"(?:[A-E]\))+", re.sub(r"\\(?:begin|end) ?\{ ?array ?\}(?: \{ [lcr] \})?|\\(?:mathsf|mathrm|mathbf|textsc|text)\b|[\\\s{}]", "", latex)):
+            continue
         # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
         upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
         word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
@@ -304,7 +309,8 @@ def keep_formulas(rgb, found, languages=""):
             continue
         if share_in(strange, box) < 0.3:
             kept.append((box, alone, mended, confidence))
-    return kept
+    # The others may have been folds and shadows.
+    return [] if all(is_piece_of_word(latex) for _, _, latex, _ in kept) else kept
 
 
 def with_limits(boxes, letter, page=None):

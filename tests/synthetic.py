@@ -86,6 +86,35 @@ def make_table_page(path):
     return path
 
 
+def make_exam_page(path):
+    """Questions in two columns with a dashed rule between them; ——— is a drawn blank."""
+    page = Image.new("RGB", (1300, 1700), "white")
+    draw = ImageDraw.Draw(page)
+    font = ImageFont.truetype(FONT, 26)
+    questions = [
+        (["1. The badger ——— its hat in", "the river, and nobody ———", "to look for it."], ["A) has lost / wanted", "B) loses / was wanting", "C) lost / has wanted"]),
+        (["2. Every heron ——— for the", "ferry that ——— an hour", "ago."], ["A) waits / left", "B) waited / leaves", "C) wait / is leaving"]),
+        (["3. The ghost ——— the piano", "while we ——— our soup."], ["A) played / were eating", "B) plays / had eaten", "C) is playing / ate"]),
+        (["4. No letter ——— since the", "postman ——— a duck."], ["A) has arrived / became", "B) arrives / becomes", "C) arrived / had become"])]
+    for number, (stem, options) in enumerate(questions):
+        left, y = 90 + 610 * (number // 2), 150 + 720 * (number % 2)
+        for line in [*stem, "", *options]:
+            x = left
+            for word in line.split():
+                if word == "———":
+                    draw.line((x, y + 18, x + 84, y + 18), fill="black", width=3)
+                    x += 84
+                else:
+                    draw.text((x, y), word, font=font, fill="black")
+                    x += draw.textlength(word, font=font)
+                x += 12
+            y += 46
+    for y in range(130, 1500, 16):
+        draw.line((650, y, 650, y + 8), fill=(120, 120, 120), width=2)
+    page.save(path)
+    return path
+
+
 def make_open_table_page(path):
     """Two tables without rules between their columns, and contents that look like a third."""
     prose = ["The numbers below were counted by hand last winter, and", "nobody has asked for them ever since the snow melted."]

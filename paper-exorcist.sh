@@ -532,6 +532,10 @@ TURKISH = {
     "Letters squeezed beside the fold widened (down to {share:.0%} of their width).": "Cilt payında sıkışan harfler genişletildi (en dar yerde genişliklerinin {share:.0%} kadardı).",
     "Curved lines straightened (up to {bend:.1f} letter heights).":
         "Kavisli satırlar düzleştirildi (en çok {bend:.1f} harf boyu).",
+    "Blanks to fill in: {count}":
+        "Doldurulacak boşluk: {count}",
+    "Two columns, read one after the other":
+        "İki sütun, sırayla okundu",
     "Warning: no gutter found for --split; kept as one page.":
         "Uyarı: --split için cilt boşluğu bulunamadı; tek sayfa olarak bırakıldı.",
     "split at the gutter":
@@ -2149,6 +2153,80 @@ def name_endings(words):
     return result
 
 
+# The words of one or two letters that may be glued to a neighbor.
+SHORT_WORDS = {"eng": set("a i am an as at be by do go he if in is it me my no of on or so to up us we".split()),
+               "tur": set("o ve de da bu şu ki ne mi mı mu mü ya iç üç en az on iki".split())}
+
+
+# The commonest little words.
+SMALL_WORDS = {"eng": SHORT_WORDS["eng"] | set("the and for was has had his her its are not but".split()), "tur": SHORT_WORDS["tur"] | set("bir ile için".split())}
+
+
+def run_together(words, gray, ocr_lang):
+    """'hadfound' is 'had found': no word itself, but two or more, and the photo shows its
+    widest gaps where they meet. Tight print makes Tesseract overlook the spaces."""
+    dictionaries = spellers(ocr_lang)
+    rows, columns = gray.shape
+
+    @functools.lru_cache(None)
+    def parts(text, language):
+        """The fewest known words that make up the text."""
+        if len(text) > 2 and dictionaries[language].knows(text) or text.lower() in SHORT_WORDS.get(language, ()):
+            return (text,)
+        best = None
+        for place in range(1, len(text)):
+            front = text[:place]
+            if len(front) > 2 and dictionaries[language].knows(front) or front.lower() in SHORT_WORDS.get(language, ()):
+                rest = parts(text[place:], language)
+                if rest and (best is None or len(rest) + 1 < len(best)):
+                    best = (front, *rest)
+        return best
+
+    result = []
+    for word in words:
+        text, x, y, width, height, line = word
+        core = re.fullmatch(r"([^\W\d_]{5,40})([.,;:?!]?)", text)
+        if not core or any(speller.knows(core[1]) for speller in dictionaries.values()):
+            result.append(word)
+            continue
+        part = gray[max(0, int(y * rows)):math.ceil((y + height) * rows), max(0, int(x * columns)):math.ceil((x + width) * columns)]
+        used = np.flatnonzero((part < 0.6 * np.percentile(part, 90)).sum(axis=0) > 0) if part.size else []
+        if len(used) < 2:
+            result.append(word)
+            continue
+        steps = np.diff(used)
+        places = np.flatnonzero(steps > 1)
+        gaps = sorted(((int(steps[i]), (used[i] + used[i + 1]) / 2, used[i], used[i + 1]) for i in places), reverse=True)
+        for language in dictionaries:
+            found = parts(core[1], language)
+            if not found or len(found) > 6 or len(gaps) < len(found):
+                continue
+            # Names and endings fall apart into crumbs as well: 'His to ria', 'kernel i'.
+            if len(found[-1]) == 1 or max(map(len, found)) < 4 and not all(piece.lower() in SMALL_WORDS.get(language, ()) for piece in found):
+                continue
+            # The gaps between words are the widest ones, clearly wider than the next.
+            wide, rest = sorted(gaps[:len(found) - 1], key=lambda gap: gap[1]), gaps[len(found) - 1]
+            # 'foodborne' may be one word after all; 'andwhite' may not.
+            small = any(piece.lower() in SMALL_WORDS.get(language, ()) for piece in found)
+            if wide and min(gap[0] for gap in wide) < max((1.25 if small else 1.7) * rest[0], 0.2 * height * rows):
+                continue
+            centers = letter_centers(core[1], used[0], used[-1] - used[0])
+            ends = list(itertools.accumulate(map(len, found)))[:-1]
+            if any(not centers[end - 1] - 0.02 * height * rows < gap[1] < centers[end] + 0.02 * height * rows and abs(
+                    gap[1] - (centers[end - 1] + centers[end]) / 2) > 0.45 * height * rows for end, gap in zip(ends, wide)):
+                continue
+            edges = [used[0], *(side for gap in wide for side in gap[2:]), used[-1]]
+            for number, piece in enumerate(found):
+                start, stop = edges[2 * number], edges[2 * number + 1]
+                last = number + 1 == len(found)
+                result.append((piece + core[2] * last, x + start / columns if number else x, y,
+                               (x + width if last else x + (stop + 1) / columns) - (x + start / columns if number else x), height, line))
+            break
+        else:
+            result.append(word)
+    return result
+
+
 def overlooked_words(pixels, letter, words, args, dpi, directory):
     """Read what Tesseract skipped. In a table of contents it drops whole columns of
     page numbers and lone chapter digits that it reads well when shown by themselves."""
@@ -2275,7 +2353,7 @@ def letter_shapes(text):
     return text.replace("’", "'").replace("ii", "u").translate(LOOKALIKE_LETTERS).lower()
 
 
-def turkish_words(path, words, sure, doubts, args, dpi):
+def turkish_words(path, words, sure, doubts, args, dpi, rule=None):
     """Given two languages, Tesseract reads some Turkish words as English and drops their
     accents: 'cokca kullanilir'. A page in Turkish is read once more in Turkish only, and
     the two readings settle it word by word. `sure` holds the confidence of each word; those
@@ -2290,7 +2368,7 @@ def turkish_words(path, words, sure, doubts, args, dpi):
     with Image.open(path) as image:
         columns, rows = image.size
     again = [(text, left / columns, top / rows, width / columns, height / rows, confidence)
-             for text, left, top, width, height, _, confidence in run_tesseract(path, args, args.ocr_psm, dpi, "tur")]
+             for text, left, top, width, height, _, confidence in read_columns(path, args, args.ocr_psm, dpi, "tur", rule)]
     result, icons = [], []
     for word, trust in zip(words, sure):
         old, left, top, width, height, line = word
@@ -3661,6 +3739,197 @@ def read_cells(tables, bare, letter, words, formulas, args, dpi):
                                 for cell in row)]
 
 
+# ---------------------------------------------------------------------------
+# The gaps of an exam paper: 'The planet ——— 58% of its species', and answers
+# such as 'has lost / loses'. Tesseract throws the long dashes away as rules and
+# reads the lone slashes as f, l or nothing; the finder of formulas takes them
+# for an ı. So they are found by their shape, taken off the page before anybody
+# reads it, and put back between the words.
+
+BLANK = "———"
+
+
+def gap_signs(rgb, rule=None):
+    """The blanks and lone slashes in the text: ([(box of a blank, the full stop or comma right
+    behind it)], [box of a slash], [what to paint over]), boxes in page fractions. Nothing on
+    pages with fewer than three of a kind. `rule` is what parts the page into columns."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    letter = letter_height(gray)
+    if not letter:
+        return [], [], []
+    scale = min(1.0, 24 / letter)
+    small = cv2.resize(rgb, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    letter *= scale
+    ink = (without_back_side(even_ink(small, letter), letter) < 128).astype(np.uint8)
+    rows, columns = ink.shape
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    left, top, wide, tall, area = (stats[:, i].astype(float) for i in range(5))
+    right, bottom = left + wide, top + tall
+    letters = (tall > 0.6 * letter) & (tall < 2.4 * letter) & (wide < 6 * letter) & (wide > 0.1 * letter)
+    letters[0] = False
+    column = np.zeros(len(left), int)
+    if rule:
+        middles = (top + bottom) / 2 / rows
+        column = np.where((middles > rule[0]) & (middles < rule[1]), 1 + ((left + right) / 2 / columns > column_edge(rule, middles)), 0)
+
+    def shape(number):
+        """How far the ink strays from a straight line, and the lean of that line."""
+        x, y, w, h = stats[number, :4]
+        ys, xs = np.nonzero(labels[y:y + h, x:x + w] == number)
+        if w > h:
+            xs, ys = ys, xs
+        lean, start = np.polyfit(ys, xs, 1)
+        return float(np.percentile(np.abs(xs - start - lean * ys), 95)), float(lean)
+
+    def row(number, reach, count=False):
+        """How far the nearest letters level with a mark are from it: (on its left, on its right), None beyond `reach`."""
+        middle = (top[number] + bottom[number]) / 2
+        level = letters & (top + 0.15 * tall < middle) & (bottom + 0.35 * letter > middle)
+        level &= column == column[number]
+        level[number] = False
+        before = np.flatnonzero(level & (right < left[number] + 0.3 * letter) & (right > left[number] - reach))
+        after = np.flatnonzero(level & (left > right[number] - 0.3 * letter) & (left < right[number] + reach))
+        if count:
+            return len(before) + len(after)
+        return left[number] - right[before].max() if len(before) else None, left[after].min() - right[number] if len(after) else None
+
+    slashes = []
+    for number in np.flatnonzero(letters & (tall > 0.8 * letter) & (wide > 0.2 * tall) & (wide < 0.45 * tall)):
+        stray, lean = shape(number)
+        if stray > 0.1 * letter or not -0.7 < lean < -0.15:
+            continue
+        before, after = row(number, 1.6 * letter)
+        # 'and/or' and 1/2 are read well enough.
+        if before is not None and after is not None and min(before, after) > (0.3 if tall[number] > 1.05 * letter else 0.2) * letter:
+            slashes.append(number)
+    dashes = []
+    for number in np.flatnonzero((wide > 1.1 * letter) & (wide < 9 * letter) & (area < 0.3 * letter * wide) & (area > 0.03 * letter * wide)):
+        stray, lean = shape(number)
+        if number == 0 or stray > 0.15 * letter or abs(lean) > 0.15:
+            continue
+        # A bar in a fraction, or a line under a word.
+        near = letters & (left < right[number]) & (right > left[number]) & (
+            (np.abs(top[number] - bottom) < 0.45 * letter) | (np.abs(top - bottom[number]) < 0.8 * letter))
+        near |= letters & (left < right[number] - 0.2 * letter) & (right > left[number] + 0.2 * letter) & (top < bottom[number]) & (bottom > top[number])
+        if not near.any():
+            dashes.append(number)
+    long = [number for number in dashes if wide[number] > 2.2 * letter]
+    blanks, alone, gone = [], [], []
+    if len(long) >= 3:
+        usual = float(np.median(wide[long]))
+        halves = [number for number in dashes if wide[number] < 0.72 * usual]
+        for number in dashes:
+            before, after = row(number, 5 * letter)
+            if number in halves or wide[number] >= 2 * usual:
+                continue
+            if before is not None or after is not None:
+                # Beside a word, not among the grain of a wooden desk.
+                if row(number, 12 * letter, True) >= 3:
+                    blanks.append(number)
+            else:
+                alone.append(number)
+        # A blank at the end of a line may be broken in two: '... of animals — | — most on'.
+        for number in halves:
+            before, after = row(number, 2.5 * letter)
+            if before is None or after is not None:
+                continue
+            rest = [other for other in halves if other != number and column[other] == column[number] and 0.8 * letter < top[other] - top[number] < 3.5 * letter
+                    and right[other] < left[number] and left[number] - left[other] < 40 * letter
+                    and row(other, 2.5 * letter)[0] is None and row(other, 2.5 * letter)[1] is not None]
+            if rest:
+                blanks.append(number)
+                gone.append(max(rest, key=lambda other: left[other]))
+            elif wide[number] > 0.45 * usual:
+                # Farther from the lens, or cut short by the end of the line.
+                blanks.append(number)
+    blanks, gone = (blanks, gone) if len(blanks) >= 3 else ([], [])
+    # On a page with others, one may stand alone on the last line of its sentence.
+    for number in alone if blanks else ():
+        over = letters & (left < right[number] + letter) & (right > left[number])
+        if (over & (bottom < top[number]) & (bottom > top[number] - 2.2 * letter)).sum() >= 3 and not (
+                over & (top > bottom[number]) & (top < bottom[number] + 1.2 * letter)).any():
+            blanks.append(number)
+    # Smaller ones, farther from the lens, only among others.
+    slashes = slashes if sum(tall[number] > 1.05 * letter for number in slashes) >= 3 else []
+
+    def box(number):
+        return left[number] / columns, top[number] / rows, right[number] / columns, bottom[number] / rows
+
+    def stop(number):
+        middle = (top[number] + bottom[number]) / 2
+        near = np.flatnonzero((left > right[number]) & (left < right[number] + letter) & (np.maximum(wide, tall) < 0.6 * letter) & (np.maximum(wide, tall) > 0.12 * letter)
+                              & (top > middle) & (bottom < middle + 1.2 * letter))
+        return "" if len(near) != 1 else "," if tall[near[0]] > 1.45 * wide[near[0]] else "."
+
+    return [(box(number), stop(number)) for number in blanks], [box(number) for number in slashes], [box(number) for number in [*blanks, *slashes, *gone]]
+
+
+def without_boxes_of_ink(rgb, boxes, letter):
+    """The page with bare paper in place of these thin marks. `letter` is the letter height in pixels."""
+    if not boxes:
+        return rgb
+    rows, columns = rgb.shape[:2]
+    clean = rgb.copy()
+    air = max(2, round(0.12 * letter))
+    around = max(3, round(0.35 * letter))
+    for x0, y0, x1, y1 in boxes:
+        x0, y0, x1, y1 = max(0, int(x0 * columns) - air), max(0, int(y0 * rows) - air), math.ceil(x1 * columns) + air, math.ceil(y1 * rows) + air
+        frame = rgb[max(0, y0 - around):y1 + around, max(0, x0 - around):x1 + around].reshape(-1, 3)
+        clean[y0:y1, x0:x1] = np.percentile(frame, 80, axis=0)
+    return clean
+
+
+def with_gap_signs(words, blanks, slashes, letter, rule=None):
+    """Put the blanks and slashes back between the words. `letter` is the size of one in page fractions."""
+    words = list(words)
+
+    def side(x, y):
+        return 1 if not rule or not rule[0] < y < rule[1] else 2 + (x > column_edge(rule, y))
+
+    def level(x0, y0, x1, y1):
+        middle, here = (y0 + y1) / 2, side((x0 + x1) / 2, (y0 + y1) / 2)
+        found = [i for i, (_, x, y, width, height, _) in enumerate(words) if y - 0.4 * letter[1] < middle < y + height + 0.4 * letter[1]
+                 and abs(y + height / 2 - middle) < 1.1 * letter[1] and side(x + width / 2, y + height / 2) == here]
+        return found, middle, here
+
+    for x0, y0, x1, y1 in slashes:
+        beside, *_ = level(x0, y0, x1, y1)
+        before = [i for i in beside if words[i][1] + words[i][3] / 2 < x0]
+        if before:
+            place = max(before, key=lambda i: words[i][1])
+            text, x, y, width, height, line = words[place]
+            words[place] = f"{text} /", x, y, max(width, x1 - x), height, line
+    for number, ((x0, y0, x1, y1), stop) in enumerate(sorted(blanks, key=lambda blank: blank[0][1])):
+        beside, middle, here = level(x0, y0, x1, y1)
+        # Whatever was made of the dash itself.
+        for i in [i for i in beside if not re.search(r"\w", words[i][0]) and words[i][1] < x1 - 0.3 * letter[0] and words[i][1] + words[i][3] > x0 + 0.3 * letter[0]]:
+            words[i] = ("", *words[i][1:])
+            beside.remove(i)
+        text = BLANK
+        after = min((i for i in beside if words[i][1] > (x0 + x1) / 2), key=lambda i: words[i][1], default=None)
+        gone = None
+        if after is not None and re.fullmatch(r"[.,;:?!]", words[after][0]) and words[after][1] - x1 < letter[0]:
+            text += words[after][0]
+            gone = after
+        else:
+            text += stop
+        if beside:
+            near = min(beside, key=lambda i: max(x0 - words[i][1] - words[i][3], words[i][1] - x1))
+            _, _, top, _, height, line = words[near]
+            place = max((i for i in beside if words[i][5] == line and words[i][1] < x0), default=None)
+            place = near if place is None else place + 1
+        else:
+            top, height, line = middle - letter[1] / 2, letter[1], ("blank", str(number), "0", "0")
+            above = [i for i, word in enumerate(words) if word[2] + word[4] / 2 < middle and side(word[1] + word[3] / 2, word[2] + word[4] / 2) == here]
+            place = 1 + max(above, key=lambda i: (round(words[i][2] / letter[1]), i)) if above else 0
+            while 0 < place < len(words) and words[place][5] == words[place - 1][5]:
+                place += 1
+        if gone is not None:
+            words[gone] = ("", *words[gone][1:])
+        words.insert(place, (text, x0, top, x1 - x0, height, line))
+    return [word for word in words if word[0]]
+
+
 def off_page(rgb, dark=0.25):
     """What is not the page: a hand, the desk, the dark behind the book. A map of the photo,
     at most 500 pixels long. All of it comes in from the rim. `dark` is a share of the
@@ -3952,9 +4221,14 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
                 or covered[start].mean() > 0.6
                 or 1 - np.percentile(shade[inside], 5) < 0.5 * print_dark
+                # The same with a few printed words among it.
+                or 1 - np.percentile(shade[start], 5) < 0.4 * print_dark
                 or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
                 # Beside the text and higher than its first line: the corner of the page.
                 or len(text_x) and (x1 < text_x[0] or x0 > text_x[-1]) and y0 < text_y[0]
+                # A colored strip down the side of the page, with the text next to it.
+                or len(text_x) and (np.flatnonzero(start.any(axis=0))[0] > text_x[-1] and x0 < text_x[-1] - 4 * letter
+                                    or np.flatnonzero(start.any(axis=0))[-1] < text_x[0] and x1 > text_x[0] + 4 * letter)
                 # A frame around sentences is a definition in a box, not a drawing.
                 or prose[y0:y1, x0:x1].mean() > 0.25):
             continue
@@ -4080,9 +4354,230 @@ def word_colors(rgb, view, words, tables=()):
     return colors[:len(words) - len(cells)]
 
 
-def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
+# ---------------------------------------------------------------------------
+# Pages in two columns with a rule between them, such as exam papers. Tesseract
+# reads such a page line by line across the rule whenever the lines of both
+# columns happen to stand level.
+
+
+def column_rule(view):
+    """The upright rule, solid or dashed, that parts two columns of text:
+    (first row, last row, its place across at each row, letter height) in pixels of
+    `view`, a reading_view. None on every other page."""
+    colors, _, letter, _ = view
+    gray = cv2.cvtColor(colors, cv2.COLOR_RGB2GRAY)
+    rows, columns = gray.shape
+    if rows < 30 * letter or columns < 30 * letter:
+        return None
+    # Dashes melt into a rule, and only what is darker than the paper on both sides counts.
+    soft = cv2.blur(gray.astype(np.float32), (1, int(1.5 * letter) | 1))
+    away = round(0.45 * letter)
+    paper = np.maximum(np.minimum(np.roll(soft, away, 1), np.roll(soft, -away, 1)), 1)
+    dark = 1 - soft / paper
+    dark[:, :away] = dark[:, -away:] = 0
+    dark = (cv2.dilate(dark, np.ones((1, 3), np.uint8)) > 0.035).astype(np.int32)
+    level = np.arange(rows)
+    best = None
+    for slope in np.arange(-0.08, 0.081, 0.005):
+        places = np.arange(0.25 * columns, 0.75 * columns, 2)
+        across = np.rint(places[:, None] + slope * (level - rows / 2)).astype(int)
+        seen = dark[level, across.clip(0, columns - 1)].sum(axis=1)
+        number = int(seen.argmax())
+        if best is None or seen[number] > best[0]:
+            best = int(seen[number]), places[number], slope
+    _, place, slope = best
+    across = place + slope * (level - rows / 2)
+    # From where to where it runs: a gap costs three times what it is long.
+    total, start, run = 0, 0, (0, 0, 0)
+    for row, seen in enumerate(dark[level, np.rint(across).astype(int).clip(0, columns - 1)]):
+        total += 1 if seen else -3
+        if total <= 0:
+            total, start = 0, row + 1
+        run = max(run, (total, start, row), key=lambda found: found[0])
+    _, top, bottom = run
+    if bottom - top < 0.5 * rows:
+        return None
+    # No letter stands on it, apart from an address printed along it, and no rule of a table crosses it.
+    ink = (even_ink(colors, letter) < 128).astype(np.uint8)
+    reach = round(1.5 * letter)
+    beside = np.rint(across).astype(int)[:, None] + np.arange(-reach, reach + 1)
+    band = cv2.dilate(ink, np.ones((3, 1), np.uint8))[level[:, None], beside.clip(0, columns - 1)]
+    crossed = band[top + reach:bottom - reach].mean(axis=1) > 0.9
+    marks = cv2.connectedComponentsWithStats(ink, 8)[2][1:].astype(float)
+    left_all, high_all, wide_all, tall_all = marks[:, :4].T
+    middle_all = middle = high_all + tall_all / 2
+    marks = marks[(middle > top) & (middle < bottom)]
+    left, high, wide, tall = marks[:, 0], marks[:, 1], marks[:, 2], marks[:, 3]
+    here = np.interp(high + tall / 2, level, across)
+    letters = (tall > 0.5 * letter) & (tall < 2.2 * letter) & (wide < 4 * letter)
+    sides = left + wide < here - 0.3 * letter, left > here + 0.3 * letter
+    over = letters & ~sides[0] & ~sides[1] & (np.maximum(here - left, left + wide - here) > 0.9 * letter)
+    # Nor is it made of the stems of letters that happen to stand below each other, line after
+    # line. The letters of an address stand on it as well, but all in one place.
+    stems = np.sort(high[(tall > 0.5 * letter) & (tall < 2.2 * letter) & (wide > 0.3 * letter) & (left < here + 0.15 * letter) & (left + wide > here - 0.15 * letter)])
+    if len(stems) > 4 and np.percentile(stems, 90) - np.percentile(stems, 10) > 0.4 * (bottom - top):
+        return None
+    # Dashes follow each other closer than the lines of a text do: l below l is no rule.
+    # And the ink of a rule covers most of it.
+    dashes = (wide <= 0.5 * letter) & (np.abs(left + wide / 2 - here) < 0.4 * letter)
+    if tall[dashes].sum() < 0.4 * (bottom - top):
+        return None
+    starts = np.sort(high[dashes])
+    steps = np.diff(starts)
+    steps = np.diff(starts[np.r_[True, steps > 0.4 * letter]])
+    if tall[dashes].max() < 3 * letter and len(steps) and np.median(steps) > 1.2 * letter:
+        return None
+    lines = [len(np.unique(np.round((high + tall)[letters & side] / (1.2 * letter)))) for side in sides]
+    if crossed.any() or over.sum() > 2 or min((letters & side).sum() for side in sides) < 40 or min(lines) < 6:
+        return None
+    # A column may begin a line above the rule or end below it: as far as nothing stands across the
+    # gap between them. The cut goes through the first bare row on the way back.
+    text = letters & (sides[0] | sides[1])
+    # Only the letters count, not the shadow of the fold or the rule itself.
+    # Nor the text of the page beside this one.
+    first, last = np.percentile(left[text], 4), np.percentile((left + wide)[text], 96)
+    full = np.zeros(rows, bool)
+    numbers = (tall_all > 0.5 * letter) & (tall_all < 2.2 * letter) & (wide_all < 4 * letter) & (left_all > first - letter) & (
+        left_all + wide_all < last + letter) & (np.abs(left_all + wide_all / 2 - np.interp(middle_all, level, across)) > 0.5 * letter)
+    for start, size in zip(high_all[numbers].astype(int), tall_all[numbers].astype(int)):
+        full[start:start + size] = True
+    near = np.abs(np.arange(-reach, reach + 1))
+    gap = ink[level[:, None], beside[:, (near > 0.35 * letter) & (near < 0.8 * letter)].clip(0, columns - 1)].any(axis=1)
+
+    def cut(edge, step):
+        # The rule itself may fade a little before it ends.
+        row = int(edge + step * 0.5 * letter)
+        while 0 < row < rows - 1 and abs(row - edge) < 3.5 * letter and not gap[row]:
+            row += step
+        while row != edge and full[row]:
+            row -= step
+        return row
+
+    top = cut(top, -1)
+    bottom = cut(bottom, 1) if bottom < rows - 2 * letter else rows
+    return top / rows, bottom / rows, place / columns, slope * rows / columns
+
+
+def column_edge(rule, height):
+    """Where the rule stands across the page at this height, all in page fractions."""
+    return rule[2] + rule[3] * (height - 0.5)
+
+
+def without_column_rule(rgb, rule, letter):
+    """The page without the rule between its columns, and without what is printed along it.
+    `letter` is the letter height in pixels."""
+    rows, columns = rgb.shape[:2]
+    first, last = max(0, int(rule[0] * rows)), math.ceil(rule[1] * rows)
+    level = np.arange(first, last)
+    across = np.rint(column_edge(rule, level / rows) * columns).astype(int)
+    reach = round(1.1 * letter)
+    places = (across[:, None] + np.arange(-reach, reach + 1)).clip(0, columns - 1)
+    band = rgb[level[:, None], places]
+    gray = cv2.cvtColor(band, cv2.COLOR_RGB2GRAY)
+    size = round(2 * letter) | 1
+    paper = np.percentile(gray, 80, axis=1).astype(np.float32)
+    paper = cv2.blur(cv2.morphologyEx(paper[:, None], cv2.MORPH_CLOSE, np.ones((size, 1), np.uint8)), (1, size))
+    ink = (gray < 0.93 * paper).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
+    # What reaches the rim of the band is a letter of the text beside it.
+    gone = (stats[:, 0] > 0) & (stats[:, 0] + stats[:, 2] < band.shape[1])
+    gone[0] = False
+    mask = cv2.dilate(gone[labels].astype(np.uint8), np.ones((5, 5), np.uint8))
+    mask[:, reach - round(0.2 * letter):reach + round(0.2 * letter) + 1] = 1
+    bare = np.stack([np.percentile(band[row:row + 8], 80, axis=(0, 1)) for row in range(0, len(band), 8)]).astype(np.float32)
+    bare = cv2.resize(cv2.blur(cv2.morphologyEx(bare[:, None], cv2.MORPH_CLOSE, np.ones((9, 1), np.uint8)), (1, 9)).reshape(-1, 1, 3), (1, len(band)))
+    clean = rgb.copy()
+    clean[level[:, None], places] = np.where(mask[..., None] > 0, bare.reshape(-1, 1, 3), band).astype(np.uint8)
+    return clean
+
+
+def column_part(word):
+    """0 for what stands above the columns, 1 and 2 for them, 3 for what follows below; None on a page without."""
+    part, mark, _ = str(word[5][1]).partition("|")
+    return int(part) if mark else None
+
+
+def in_columns(words, rule):
+    """The words with the column they belong to in the key of their line, line below line."""
+    result = []
+    for word in words:
+        # The edge of the paper and what is left of the rule.
+        if re.fullmatch(r"[|¦!]+", word[0]):
+            continue
+        # Specks beside a word: 'A)_', 'was_'.
+        word = (word[0].strip("_") or word[0], *word[1:])
+        if column_part(word) is None:
+            middle = word[2] + word[4] / 2
+            part = 0 if middle < rule[0] else 3 if middle > rule[1] else 1 if word[1] + word[3] / 2 < column_edge(rule, middle) else 2
+            word = (*word[:5], (word[5][0], f"{part}|{word[5][1]}", *word[5][2:]))
+        result.append(word)
+    # Tesseract sorts its blocks in its own way; in a column they stand below each other.
+    lines = {}
+    for word in result:
+        lines.setdefault(word[5], []).append(word[2] + word[4] / 2)
+    return sorted(result, key=lambda word: (column_part(word), float(np.median(lines[word[5]]))) if column_part(word) in (1, 2) else (column_part(word), 0))
+
+
+def read_columns(path, args, psm, dpi, language, rule):
+    """run_tesseract, one column after the other where a page has a `rule` between them."""
+    if not rule:
+        yield from run_tesseract(path, args, psm, dpi, language)
+        return
+    with Image.open(path) as image:
+        page = np.asarray(image.convert("L"))
+    rows, columns = page.shape
+    top, bottom = round(rule[0] * rows), round(rule[1] * rows)
+    edge = column_edge(rule, np.arange(rows) / rows)[:, None] * columns
+    for part, (first, last) in enumerate(((0, top), (top, bottom), (top, bottom), (bottom, rows))):
+        view = page[first:last]
+        if part in (1, 2):
+            here = np.arange(columns) < edge[first:last]
+            view = np.where(here if part == 1 else ~here, view, 255).astype(np.uint8)
+        if view.shape[0] < 10 or (view < 128).sum() < 30:
+            continue
+        # Bare paper around it, as around a page.
+        used = np.flatnonzero((view < 128).any(axis=0))
+        left, right = max(0, used[0] - 40), min(columns, used[-1] + 41)
+        piece = Path(path).with_name(f"column{part}.pnm")
+        Image.fromarray(np.ascontiguousarray(np.pad(view[:, left:right], ((20, 20), (0, 0)), constant_values=255))).save(piece, format="PPM")
+        for text, x, y, width, height, line, sure in run_tesseract(piece, args, psm, dpi, language):
+            yield text, x + left, max(0, y + first - 20), width, height, (line[0], f"{part}|{line[1]}", *line[2:]), sure
+
+
+def column_paragraphs(words, size, formulas, figures, tables, styles):
+    """page_paragraphs for a page in columns: each with margins of its own, one after the other."""
+    spots = {}
+    for word in words:
+        spots.setdefault(column_part(word), []).append(word)
+    boxes = {part: (min(word[1] for word in found), min(word[2] for word in found), max(word[1] + word[3] for word in found),
+                    max(word[2] + word[4] for word in found)) for part, found in spots.items()}
+
+    def nearest(box):
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        return min(boxes, key=lambda part: max(boxes[part][0] - x, x - boxes[part][2], 0) + max(boxes[part][1] - y, y - boxes[part][3], 0))
+
+    result = []
+    for part in sorted(boxes):
+        found = page_paragraphs(words, size, formulas, [figure for figure in figures if nearest(figure[0]) == part],
+                                [table for table in tables if nearest(table["box"]) == part], styles, part)
+        written = sum(len(paragraph["text"].split()) for paragraph in found)
+        # A few words above the columns are the running head, a few below them the foot.
+        if part in (0, 3) and written <= 9 and not any({"pictures", "table", "code"} & paragraph.keys() for paragraph in found) and (
+                boxes[part][3] < 0.25 if part == 0 else boxes[part][1] > 0.8):
+            for paragraph in found:
+                middle = (paragraph["box"][0] + paragraph["box"][2]) / 2
+                paragraph.update(text=paragraph["text"].replace("\t", " "), zone="footer" if part else "header", heading=0, left=0, first=0, before=0, tabs=[],
+                                 align="left" if middle < 0.4 else "right" if middle > 0.6 else "center")
+        result.append(found)
+    # Word wants what belongs to the head and the foot of the page at the end.
+    result = [paragraph for found in result for paragraph in found]
+    return [paragraph for paragraph in result if "zone" not in paragraph] + [paragraph for paragraph in result if "zone" in paragraph]
+
+
+def recognize_words(image, args, effective_dpi, formulas=(), notes=(), rule=None, gaps=()):
     """The words on the page, with a mark for each formula, and which of them are in doubt.
-    Adds to the list of `formulas`. `notes` are the signs of page_notes."""
+    Adds to the list of `formulas`. `notes` are the signs of page_notes,
+    `rule` is what parts the page into columns, `gaps` are the blanks and slashes of gap_signs."""
     # Resize only the recognition input; the PDF's visible image is unchanged.
     # Tesseract reads best with letters about OCR_LETTER_PX tall: on 12 MP
     # photos of a table of contents the big dot leaders broke its lines into
@@ -4139,7 +4634,7 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
         with image.convert("L") as gray:
             photo = np.asarray(gray if size == gray.size else gray.resize(size, getattr(Image, "Resampling", Image).BILINEAR))
         words, doubted, trust = [], [], []
-        for text, left, top, width, tall, line, sure in run_tesseract(path, args, args.ocr_psm, effective_dpi * scale):
+        for text, left, top, width, tall, line, sure in read_columns(path, args, args.ocr_psm, effective_dpi * scale, None, rule):
             right, bottom = min(size[0], left + width), min(size[1], top + tall)
             if right <= left or bottom <= top:
                 continue
@@ -4170,7 +4665,7 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
             words, doubted = [word[:6] for word in read if word[6] >= 0], [word[:6] for word in read if word[6] < 0]
             trust = [word[6] for word in read if word[6] >= 0]
             doubts = {word[1:3] for word, sure in zip(words, trust) if sure < WORD_DOUBT}
-            words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale)
+            words, icons = turkish_words(path, words + doubted, trust + [-1] * len(doubted), doubts, args, effective_dpi * scale, rule)
             words = lone_signs(words, (letters / size[0], letters / size[1]), np.asarray(image.convert("L")))
             words = solid_bullets(pixels, letters, without_end_marks(pixels, letters, words))
             again = overlooked_words(pixels, letters, words + icons, args, effective_dpi * scale, directory)
@@ -4181,8 +4676,11 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
         words = square_brackets(words, np.asarray(image.convert("L")))
     if "tur" in args.ocr_lang.split("+"):
         words = name_endings(words)
+    words = run_together(words, np.asarray(image.convert("L")), args.ocr_lang)
     if notes and letters:
         words = with_notes(words, notes, (letters / size[0], letters / size[1]))
+    if gaps and letters:
+        words = with_gap_signs(words, *gaps, (letters / size[0], letters / size[1]), rule)
     if args.formulas and args.docx:
         # The finder overlooks faded ones, which come out of Tesseract as 'p(#)'.
         boxes = [(x * image.width, y * image.height, (letter_centers(text + " ", x, width)[text.index(")") + 1]) * image.width,
@@ -4203,6 +4701,8 @@ def recognize_words(image, args, effective_dpi, formulas=(), notes=()):
     if len(real) < 4 or spellers(args.ocr_lang) and len(known) < 0.5 * len(real):
         words = [word for word in words if word not in beside]
     words = without_neighbors(words)
+    if rule:
+        words = in_columns(words, rule)
     # Read without a doubt elsewhere on the page, a word is a word.
     clear = {word[0].strip(".,;:()“”").lower() for word in words if word[1:3] not in doubts}
     doubts -= {word[1:3] for word in words if len(word[0]) > 1 and word[0].strip(".,;:()“”").lower() in clear}
@@ -4281,11 +4781,30 @@ def render_page(index, path, label, args):
                                       for looks in (colors, sheets))
                     if any(codes):
                         messages.append(say("Program code: {count} pieces kept as code", count=sum(map(len, codes))))
+                rules = [column_rule(view) if view else None for rgb in colors for view in [reading_view(rgb)]]
+                for number, rule in enumerate(rules):
+                    if rule:
+                        for looks in (colors, sheets):
+                            looks[number] = without_column_rule(looks[number], rule, letter_height(cv2.cvtColor(photos[number], cv2.COLOR_RGB2GRAY)))
+                        messages.append(say("Two columns, read one after the other"))
+                gaps = [()] * len(images)
+                for number, rgb in enumerate(colors):
+                    blanks, slashes, marks = gap_signs(rgb, rules[number])
+                    if marks:
+                        size = letter_height(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+                        gaps[number] = blanks, slashes
+                        colors[number], sheets[number] = (without_boxes_of_ink(look, marks, size) for look in (rgb, sheets[number]))
+                    if blanks:
+                        messages.append(say("Blanks to fill in: {count}", count=len(blanks)))
                 notes = [page_notes(rgb, args) for rgb in colors]
                 if args.formulas:
                     formulas = [without_notes(page_formulas(rgb, args), found) for rgb, found in zip(colors, notes)]
+                    # Whatever is read where a blank was is the back of the sheet.
+                    formulas = [[formula for formula in found if not any(share_within(box, formula[0]) > 0.3 for box, _ in blanks)]
+                                for found, (blanks, *_) in zip(formulas, [found or ((),) for found in gaps])]
+                    formulas = [[] if all(is_piece_of_word(latex) for _, _, latex, _ in found) else found for found in formulas]
                 words, doubts = map(list, zip(*(recognize_words(image if rgb is photo else Image.fromarray(rgb), args, layout[2], *found)
-                                      for image, photo, rgb, layout, *found in zip(images, photos, colors, layouts, formulas, notes))))
+                                      for image, photo, rgb, layout, *found in zip(images, photos, colors, layouts, formulas, notes, rules, gaps))))
                 messages.append(say("OCR: {count} words; {languages}", languages=args.ocr_lang,
                                     count=" + ".join(str(len(found)) for found in words))
                                 if any(words)
@@ -4301,7 +4820,9 @@ def render_page(index, path, label, args):
                         early = functools.lru_cache(None)(lambda rgb=rgb, view=view, found=found: word_styles(rgb, view, found))
                         tables.append(find_tables(view, found, equations, args, layout[2] * view[3],
                                                   lambda number, early=early: "b" in early()[number], *sketches) if view else ())
-                    tables = [[table for table in found if share_painted(table["box"], there) < 0.4] for found, there in zip(tables, beyond)]
+                    tables = [[table for table in found if share_painted(table["box"], there) < 0.4 and not (
+                        rule and rule[0] < (table["box"][1] + table["box"][3]) / 2 < rule[1] and table["box"][0] < column_edge(rule, table["box"][1]) < table["box"][2])]
+                              for found, there, rule in zip(tables, beyond, rules)]
                     titled = [[] for _ in images]
                     if args.figures:
                         for number, (view, found, equations, code) in enumerate(zip(views, words, formulas, codes)):
@@ -5217,14 +5738,17 @@ def order_beside(lines, boxes, body):
     return result
 
 
-def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
-    """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
+def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=(), part=None):
+    """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width.
+    Of a page in columns, only those in this `part`."""
+    if part is None and any(column_part(word) is not None for word in words or ()):
+        return column_paragraphs(words, size, formulas, figures, tables, styles)
     every_word = words
     # The labels of a figure are in its picture, the words of a table in its cells.
     inside = {i for figure in figures for i in figure[2]} | {i for table in tables for i in table["words"]}
-    numbers = [i for i in range(len(words or ())) if i not in inside]
+    numbers = [i for i, word in enumerate(words or ()) if i not in inside and column_part(word) == part]
     words = [words[i] for i in numbers]
-    styles = [style for i, style in enumerate(styles) if i not in inside]
+    styles = [styles[i] for i in numbers if i < len(styles)]
 
     picture_titles = []
 
@@ -5269,7 +5793,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     # shows, and the page number after it becomes a tab stop.
     for line in lines:
         line["words"] = [w for w in line["words"]
-                         if FORMULA_MARKS.search(w["text"]) or not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
+                         if FORMULA_MARKS.search(w["text"]) or w["text"].startswith(BLANK) or not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
                          and w["x1"] - w["x0"] <= 1.5 * max(body, w["y1"] - w["y0"]) * max(2, len(w["text"]))
                          and not (len(w["text"]) <= 3 and (w["x0"] <= 0.01 * size[0]
                                                            or w["x1"] >= 0.99 * size[0]))
@@ -5287,7 +5811,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
     rows = sorted(line["mid"] for line in lines)
     steps = [b - a for a, b in zip(rows, rows[1:]) if 0.7 * body < b - a < 2.5 * body]
-    running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body)
+    running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body) if part is None else []
     picture_titles += take_titles(lines, figures, size, body)
     tab_gap = max(2.5 * body, 0.04 * size[0])
 
@@ -5453,7 +5977,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         short = (len(line["words"]) <= 8 and letters >= 3 and len(line["segments"]) == 1
                  and not PAGE_NUMBER.fullmatch(" ".join(texts))
                  and not re.search(r"[.,;:]$", line["words"][-1]["text"])
-                 and line["x1"] < text_right - 0.15 * text_width)
+                 and line["x1"] < text_right - 0.15 * text_width
+                 # Nor is an answer to a question one, or the middle of a sentence between two columns.
+                 and not (part in (1, 2) and re.match(r"\(?[A-Za-z]\)|[a-zçğıöşü]", line["words"][0]["text"])))
         ratio = line["height"] / body
         heading = 0
         if short and alone and ratio >= 1.8 and not line["label"]:
@@ -6859,6 +7385,8 @@ def ones_not_ells(readings):
 
 def is_piece_of_word(latex):
     """Upright, bold or accented letters without anything to calculate, or a row of dots."""
+    # '3. At' in bold, and the o of 'of' and a bold E, which are no Greek letters.
+    latex = re.sub(r"^\d+ ?\.(?=.*[A-Za-z]{2})|~|\\omicron\b|\\(?=bf )", "", re.sub(r"\\mathbf \{ \\epsilon \}", r"\\mathbf { E }", latex))
     tokens = re.findall(r"\\[A-Za-z]+|[^\s{}]", latex)
     return any(token.startswith("\\") for token in tokens) and all(
         re.fullmatch(r"\\(?:math(?:rm|it|bf|tt|sf)|text[a-z]*|breve|i|c|cdots|ldots)|[A-Za-z.,^-]", token) for token in tokens)
@@ -6875,6 +7403,9 @@ def keep_formulas(rgb, found, languages=""):
         # A drawing full of circles.
         if len(re.findall(r"\\(?:textcircled|boxed)\b", latex)) >= 3:
             continue
+        # The letters of the answers: 'D)' above 'E)'.
+        if re.fullmatch(r"(?:[A-E]\))+", re.sub(r"\\(?:begin|end) ?\{ ?array ?\}(?: \{ [lcr] \})?|\\(?:mathsf|mathrm|mathbf|textsc|text)\b|[\\\s{}]", "", latex)):
+            continue
         # A bent word at the end of a line: 'fizik_{sel}', 'tümle-'.
         upright = re.fullmatch(r"\\(?:mathrm|text|operatorname) \{ ((?:\\ |[a-zçğıöşü] )+(?:- )?(?:_ \{ (?:[A-Za-z] )+\} )?)\}", latex)
         word = re.sub(r"[\\\s{}_]", "", upright[1]).lower() if upright else ""
@@ -6885,7 +7416,8 @@ def keep_formulas(rgb, found, languages=""):
             continue
         if share_in(strange, box) < 0.3:
             kept.append((box, alone, mended, confidence))
-    return kept
+    # The others may have been folds and shadows.
+    return [] if all(is_piece_of_word(latex) for _, _, latex, _ in kept) else kept
 
 
 def with_limits(boxes, letter, page=None):

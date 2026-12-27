@@ -457,14 +457,17 @@ def order_beside(lines, boxes, body):
     return result
 
 
-def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
-    """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width."""
+def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=(), part=None):
+    """Paragraphs of one page, with indents and tab stops in twips of the DOCX text width.
+    Of a page in columns, only those in this `part`."""
+    if part is None and any(column_part(word) is not None for word in words or ()):
+        return column_paragraphs(words, size, formulas, figures, tables, styles)
     every_word = words
     # The labels of a figure are in its picture, the words of a table in its cells.
     inside = {i for figure in figures for i in figure[2]} | {i for table in tables for i in table["words"]}
-    numbers = [i for i in range(len(words or ())) if i not in inside]
+    numbers = [i for i, word in enumerate(words or ()) if i not in inside and column_part(word) == part]
     words = [words[i] for i in numbers]
-    styles = [style for i, style in enumerate(styles) if i not in inside]
+    styles = [styles[i] for i in numbers if i < len(styles)]
 
     picture_titles = []
 
@@ -509,7 +512,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
     # shows, and the page number after it becomes a tab stop.
     for line in lines:
         line["words"] = [w for w in line["words"]
-                         if FORMULA_MARKS.search(w["text"]) or not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
+                         if FORMULA_MARKS.search(w["text"]) or w["text"].startswith(BLANK) or not RULE_TOKEN.fullmatch(w["text"]) and strip_leader(w["text"])
                          and w["x1"] - w["x0"] <= 1.5 * max(body, w["y1"] - w["y0"]) * max(2, len(w["text"]))
                          and not (len(w["text"]) <= 3 and (w["x0"] <= 0.01 * size[0]
                                                            or w["x1"] >= 0.99 * size[0]))
@@ -527,7 +530,7 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         return [paragraph for _, paragraph in blocks(0.1 * size[0], 0.9 * size[0])]
     rows = sorted(line["mid"] for line in lines)
     steps = [b - a for a, b in zip(rows, rows[1:]) if 0.7 * body < b - a < 2.5 * body]
-    running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body)
+    running = take_running_heads(lines, size, body, statistics.median(steps) if steps else 1.5 * body) if part is None else []
     picture_titles += take_titles(lines, figures, size, body)
     tab_gap = max(2.5 * body, 0.04 * size[0])
 
@@ -693,7 +696,9 @@ def page_paragraphs(words, size, formulas=(), figures=(), tables=(), styles=()):
         short = (len(line["words"]) <= 8 and letters >= 3 and len(line["segments"]) == 1
                  and not PAGE_NUMBER.fullmatch(" ".join(texts))
                  and not re.search(r"[.,;:]$", line["words"][-1]["text"])
-                 and line["x1"] < text_right - 0.15 * text_width)
+                 and line["x1"] < text_right - 0.15 * text_width
+                 # Nor is an answer to a question one, or the middle of a sentence between two columns.
+                 and not (part in (1, 2) and re.match(r"\(?[A-Za-z]\)|[a-zçğıöşü]", line["words"][0]["text"])))
         ratio = line["height"] / body
         heading = 0
         if short and alone and ratio >= 1.8 and not line["label"]:

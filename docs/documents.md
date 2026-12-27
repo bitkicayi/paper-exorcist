@@ -4,6 +4,7 @@
 - [Text and headings](#text-and-headings)
 - [Formulas](#formulas)
 - [Pictures](#pictures)
+- [Two columns and exam questions](#two-columns-and-exam-questions)
 - [Tables](#tables)
 - [Program code](#program-code)
 - [Footnotes](#footnotes)
@@ -55,6 +56,12 @@ Known limits:
 - Word shows text and pictures one after the other, not side by side. Of what stands side by side on the page, the left side comes first. If nothing separates the two sides clearly, the order can be wrong.
 
 `--no-figures` leaves out all pictures.
+
+## Two columns and exam questions
+
+If a solid or dashed line separates two columns of text, the left column is read to its end before the right one. Columns without such a line are not recognized.
+
+Blanks to fill in are kept as `———`, and so are the slashes in answers such as "has lost / loses". Both are found by their shape, and only on pages that have at least three of them.
 
 ## Tables
 

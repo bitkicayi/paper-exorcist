@@ -385,6 +385,10 @@ TURKISH = {
     "Letters squeezed beside the fold widened (down to {share:.0%} of their width).": "Cilt payında sıkışan harfler genişletildi (en dar yerde genişliklerinin {share:.0%} kadardı).",
     "Curved lines straightened (up to {bend:.1f} letter heights).":
         "Kavisli satırlar düzleştirildi (en çok {bend:.1f} harf boyu).",
+    "Blanks to fill in: {count}":
+        "Doldurulacak boşluk: {count}",
+    "Two columns, read one after the other":
+        "İki sütun, sırayla okundu",
     "Warning: no gutter found for --split; kept as one page.":
         "Uyarı: --split için cilt boşluğu bulunamadı; tek sayfa olarak bırakıldı.",
     "split at the gutter":

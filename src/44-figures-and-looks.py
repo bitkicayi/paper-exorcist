@@ -289,9 +289,14 @@ def find_figures(view, rgb, words, formulas=(), tables=(), drawings=(), frames=(
                 or x0 < 0.008 * columns or x1 > 0.992 * columns or y0 < 0.005 * rows or y1 > 0.995 * rows
                 or covered[start].mean() > 0.6
                 or 1 - np.percentile(shade[inside], 5) < 0.5 * print_dark
+                # The same with a few printed words among it.
+                or 1 - np.percentile(shade[start], 5) < 0.4 * print_dark
                 or share_in(strange, (x0 / columns, y0 / rows, x1 / columns, y1 / rows)) > 0.25
                 # Beside the text and higher than its first line: the corner of the page.
                 or len(text_x) and (x1 < text_x[0] or x0 > text_x[-1]) and y0 < text_y[0]
+                # A colored strip down the side of the page, with the text next to it.
+                or len(text_x) and (np.flatnonzero(start.any(axis=0))[0] > text_x[-1] and x0 < text_x[-1] - 4 * letter
+                                    or np.flatnonzero(start.any(axis=0))[-1] < text_x[0] and x1 > text_x[0] + 4 * letter)
                 # A frame around sentences is a definition in a box, not a drawing.
                 or prose[y0:y1, x0:x1].mean() > 0.25):
             continue
